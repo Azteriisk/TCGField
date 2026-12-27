@@ -1,0 +1,66 @@
+{
+  "$schema": "../schema.json",
+  "id": "yugioh",
+  "name": "Yu-Gi-Oh!",
+  "startingLife": 8000,
+  "lifeVariants": {
+    "speed-duel": 4000,
+    "standard": 8000
+  },
+  "lifeLabel": "LP",
+  "zones": [
+    { "id": "monster", "label": "Monster Zone", "slots": 5 },
+    { "id": "spell-trap", "label": "Spell / Trap Zone", "slots": 5 },
+    { "id": "field", "label": "Field Zone", "slots": 1 }
+  ],
+  "statFields": [
+    { "key": "atk", "label": "ATK", "type": "number" },
+    { "key": "def", "label": "DEF", "type": "number" },
+    { "key": "level", "label": "LVL", "type": "number" },
+    { "key": "attribute", "label": "ATTR", "type": "string" }
+  ],
+  "voiceTriggers": {
+    "play": [
+      "i play",
+      "i summon",
+      "i normal summon",
+      "i special summon",
+      "i tribute summon",
+      "i set"
+    ],
+    "attack": [
+      "i attack with",
+      "attack directly",
+      "declare an attack"
+    ],
+    "defend": [
+      "i defend with",
+      "in defense position",
+      "switch to defense"
+    ],
+    "activate": [
+      "i activate",
+      "activate spell",
+      "activate trap"
+    ],
+    "counter": [
+      "you activated",
+      "you just activated",
+      "i chain"
+    ]
+  },
+  "cardSource": {
+    "type": "ygoprodeck",
+    "apiBaseUrl": "https://db.ygoprodeck.com/api/v7/cardinfo.php",
+    "cardBackHint": "dark-brown-swirl"
+  },
+  "vfxTheme": {
+    "primary": "#06b6d4",
+    "secondary": "#a855f7",
+    "accent": "#38bdf8",
+    "danger": "#ef4444",
+    "defaultSummonVfx": "summon-circle-rise",
+    "defaultAttackVfx": "arc-lightning-bolt"
+  },
+  "customCards": []
+}

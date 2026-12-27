@@ -1,0 +1,19 @@
+# Node / Web App
+app/node_modules/
+app/dist/
+*.tsbuildinfo
+
+# Python / CAD
+cad/__pycache__/
+*.py[cod]
+
+# Generated CAD export packs (~72 MB of .step/.stl).
+# Regenerate locally via `cad/duel_bridge.py` or attach zips to GitHub Releases / MakerWorld.
+cad/exports/
+
+# OS / Editor / Environment
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.*

@@ -1,0 +1,63 @@
+{
+  "$schema": "../schema.json",
+  "id": "pokemon",
+  "name": "Pokémon TCG",
+  "startingLife": 6,
+  "lifeVariants": {
+    "standard": 6,
+    "half-deck": 3
+  },
+  "lifeLabel": "PRIZES",
+  "zones": [
+    { "id": "active", "label": "Active Pokémon", "slots": 1 },
+    { "id": "bench", "label": "Bench", "slots": 5 },
+    { "id": "stadium", "label": "Stadium", "slots": 1 }
+  ],
+  "statFields": [
+    { "key": "hp", "label": "HP", "type": "number" },
+    { "key": "types", "label": "TYPE", "type": "string" },
+    { "key": "stage", "label": "STAGE", "type": "string" },
+    { "key": "attack", "label": "ATK", "type": "string" }
+  ],
+  "voiceTriggers": {
+    "play": [
+      "i play",
+      "i evolve",
+      "i attach",
+      "bench"
+    ],
+    "attack": [
+      "i attack with",
+      "i use",
+      "use attack"
+    ],
+    "defend": [
+      "retreat",
+      "switch"
+    ],
+    "activate": [
+      "i activate",
+      "trainer",
+      "supporter",
+      "ability"
+    ],
+    "counter": [
+      "knockout",
+      "prize card"
+    ]
+  },
+  "cardSource": {
+    "type": "pokemontcg",
+    "apiBaseUrl": "https://api.pokemontcg.io/v2/cards",
+    "cardBackHint": "blue-pokeball"
+  },
+  "vfxTheme": {
+    "primary": "#facc15",
+    "secondary": "#ef4444",
+    "accent": "#38bdf8",
+    "danger": "#f97316",
+    "defaultSummonVfx": "pokeball-flash-rise",
+    "defaultAttackVfx": "thunderbolt-burst"
+  },
+  "customCards": []
+}

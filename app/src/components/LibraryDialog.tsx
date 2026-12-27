@@ -1,0 +1,551 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { refreshCardFromApi } from '../games/adapters';
+import { BUILT_IN_GAMES, getGameById } from '../games/registry';
+import {
+  bindOrRemapNfcUid,
+  deleteLibraryCard,
+  exportLibraryJson,
+  importLibraryJson,
+  listLibraryCards,
+  removeNfcUid,
+  toActiveCard,
+  updateCardCategories,
+  upsertScannedCard,
+} from '../library/cardLibrary';
+import type { ActiveCard, LibraryCard } from '../types';
+
+interface NdefReadingEventLike {
+  serialNumber?: string;
+}
+
+interface NdefReaderLike {
+  scan(): Promise<void>;
+  onreading: ((ev: NdefReadingEventLike) => void) | null;
+}
+
+type NdefReaderCtor = new () => NdefReaderLike;
+
+interface LibraryDialogProps {
+  open: boolean;
+  onClose: () => void;
+  activeGameId: string;
+  canSyncPeer: boolean;
+  listeningForNfcCardId: string | null;
+  lastNfcNotice: string;
+  onRequestListenNfc: (cardId: string | null) => void;
+  onSyncPeer: (cards: LibraryCard[]) => void;
+  onSummonCard: (gameId: string, card: ActiveCard) => void;
+  onLibraryChanged: () => void;
+  refreshKey: number;
+}
+
+export function LibraryDialog({
+  open,
+  onClose,
+  activeGameId,
+  canSyncPeer,
+  listeningForNfcCardId,
+  lastNfcNotice,
+  onRequestListenNfc,
+  onSyncPeer,
+  onSummonCard,
+  onLibraryChanged,
+  refreshKey,
+}: LibraryDialogProps) {
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const [cards, setCards] = useState<LibraryCard[]>([]);
+  const [gameFilter, setGameFilter] = useState<string>('all');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [nfcOnly, setNfcOnly] = useState(false);
+  const [search, setSearch] = useState('');
+  const [notice, setNotice] = useState('');
+  const [uidDrafts, setUidDrafts] = useState<Record<string, string>>({});
+  const [catDrafts, setCatDrafts] = useState<Record<string, string>>({});
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
+
+  const loadCards = useCallback(async () => {
+    const all = await listLibraryCards();
+    setCards(all);
+  }, []);
+
+  useEffect(() => {
+    if (open) {
+      void loadCards();
+    }
+  }, [loadCards, open, refreshKey]);
+
+  useEffect(() => {
+    if (lastNfcNotice) setNotice(lastNfcNotice);
+  }, [lastNfcNotice]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open && !dialog.open) dialog.showModal();
+    else if (!open && dialog.open) dialog.close();
+  }, [open]);
+
+  // Progressive-enhancement light dismiss fallback for browsers lacking closedby="any"
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const handleClose = () => {
+      dialog.returnValue = '';
+      onRequestListenNfc(null);
+      onClose();
+    };
+    dialog.addEventListener('close', handleClose);
+
+    let cleanupPointer = () => {};
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      const outside = (e: PointerEvent) => {
+        const r = dialog.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let pressedOutside = false;
+      const onDown = (e: PointerEvent) => {
+        pressedOutside = outside(e);
+      };
+      const onUp = (e: PointerEvent) => {
+        if (pressedOutside && outside(e)) dialog.close();
+      };
+      dialog.addEventListener('pointerdown', onDown);
+      dialog.addEventListener('pointerup', onUp);
+      cleanupPointer = () => {
+        dialog.removeEventListener('pointerdown', onDown);
+        dialog.removeEventListener('pointerup', onUp);
+      };
+    }
+
+    return () => {
+      dialog.removeEventListener('close', handleClose);
+      cleanupPointer();
+    };
+  }, [onClose, onRequestListenNfc]);
+
+  const allCategories = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of cards) {
+      for (const cat of c.categories) set.add(cat);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [cards]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return cards.filter((c) => {
+      if (gameFilter !== 'all' && c.gameId !== gameFilter) return false;
+      if (categoryFilter !== 'all' && !c.categories.includes(categoryFilter)) return false;
+      if (nfcOnly && c.nfcUids.length === 0) return false;
+      if (q) {
+        const hit =
+          c.name.toLowerCase().includes(q) ||
+          (c.type?.toLowerCase().includes(q) ?? false) ||
+          c.categories.some((cat) => cat.toLowerCase().includes(q)) ||
+          c.nfcUids.some((u) => u.toLowerCase().includes(q));
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [cards, categoryFilter, gameFilter, nfcOnly, search]);
+
+  const handleBindUid = async (card: LibraryCard, explicitUid?: string) => {
+    const raw = (explicitUid ?? uidDrafts[card.id] ?? '').trim();
+    if (!raw) return;
+    const res = await bindOrRemapNfcUid(card.id, raw);
+    if (!res) return;
+    setUidDrafts((prev) => ({ ...prev, [card.id]: '' }));
+    if (res.reassignedFrom) {
+      setNotice(`Remapped ${raw.toUpperCase()} from "${res.reassignedFrom}" to "${card.name}".`);
+    } else {
+      setNotice(`Linked ${raw.toUpperCase()} to "${card.name}".`);
+    }
+    await loadCards();
+    onLibraryChanged();
+  };
+
+  const handleRemoveUid = async (card: LibraryCard, uid: string) => {
+    await removeNfcUid(card.id, uid);
+    setNotice(`Removed NFC tag ${uid} from "${card.name}".`);
+    await loadCards();
+    onLibraryChanged();
+  };
+
+  const handleListenTap = async (card: LibraryCard) => {
+    if (listeningForNfcCardId === card.id) {
+      onRequestListenNfc(null);
+      setNotice('Stopped listening for NFC tap.');
+      return;
+    }
+    onRequestListenNfc(card.id);
+    setNotice(`Listening for next NFC tap (ESP32 or phone) to bind to "${card.name}"...`);
+
+    const NdefCtor = (window as unknown as { NDEFReader?: NdefReaderCtor }).NDEFReader;
+    if (NdefCtor) {
+      try {
+        const reader = new NdefCtor();
+        reader.onreading = (ev) => {
+          if (ev.serialNumber) {
+            onRequestListenNfc(null);
+            void handleBindUid(card, ev.serialNumber);
+          }
+        };
+        await reader.scan();
+      } catch {
+        // Fallback silently to incoming ESP32 NFC_TAP messages
+      }
+    }
+  };
+
+  const handleAddCategory = async (card: LibraryCard) => {
+    const raw = (catDrafts[card.id] ?? '').trim();
+    if (!raw) return;
+    await updateCardCategories(card.id, [...card.categories, raw]);
+    setCatDrafts((prev) => ({ ...prev, [card.id]: '' }));
+    await loadCards();
+    onLibraryChanged();
+  };
+
+  const handleRemoveCategory = async (card: LibraryCard, cat: string) => {
+    await updateCardCategories(
+      card.id,
+      card.categories.filter((c) => c !== cat),
+    );
+    await loadCards();
+    onLibraryChanged();
+  };
+
+  const handleRefreshApi = async (card: LibraryCard) => {
+    setRefreshingId(card.id);
+    try {
+      const game = getGameById(card.gameId);
+      const fresh = await refreshCardFromApi(game, card);
+      if (fresh) {
+        await upsertScannedCard(game, fresh, { incrementScan: false });
+        setNotice(`Refreshed API data for "${card.name}".`);
+        await loadCards();
+        onLibraryChanged();
+      } else {
+        setNotice(`Could not reach API for "${card.name}". Kept cached data.`);
+      }
+    } finally {
+      setRefreshingId(null);
+    }
+  };
+
+  const handleDelete = async (card: LibraryCard) => {
+    await deleteLibraryCard(card.id);
+    setNotice(`Removed "${card.name}" from your library.`);
+    await loadCards();
+    onLibraryChanged();
+  };
+
+  const handleExport = async () => {
+    const json = await exportLibraryJson();
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tcgfield-library-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setNotice(`Exported ${cards.length} card(s) to JSON backup.`);
+  };
+
+  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const res = await importLibraryJson(text);
+      setNotice(`Imported library backup (+${res.added} new, ${res.updated} merged).`);
+      await loadCards();
+      onLibraryChanged();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to import JSON.');
+    }
+  };
+
+  const gameName = (id: string) => BUILT_IN_GAMES.find((g) => g.id === id)?.name ?? id;
+
+  return (
+    <dialog
+      ref={dialogRef}
+      id="library-dialog"
+      aria-labelledby="library-title"
+      className="tcg-dialog tcg-dialog-wide"
+      {...({ closedby: 'any' } as Record<string, string>)}
+    >
+      <div className="dialog-header">
+        <div className="row-gap wrap">
+          <h1 id="library-title">Card Library ({cards.length})</h1>
+          {gameFilter === 'all' && activeGameId && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setGameFilter(activeGameId)}
+            >
+              Active: {gameName(activeGameId)}
+            </button>
+          )}
+        </div>
+        <div className="row-gap wrap">
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={!canSyncPeer || cards.length === 0}
+            title={canSyncPeer ? 'Push library to paired phone' : 'Pair a second phone to sync'}
+            onClick={() => {
+              onSyncPeer(cards);
+              setNotice(`Sent ${cards.length} card(s) to paired device.`);
+            }}
+          >
+            Sync Peer
+          </button>
+          <button type="button" className="btn btn-sm" onClick={() => void handleExport()}>
+            Export
+          </button>
+          <label className="btn btn-sm file-btn">
+            Import
+            <input type="file" accept="application/json" hidden onChange={(e) => void handleImport(e)} />
+          </label>
+          <form method="dialog">
+            <button type="submit" className="btn btn-ghost" autoFocus>
+              Close
+            </button>
+          </form>
+        </div>
+      </div>
+
+      {notice && <p className="muted-note">{notice}</p>}
+
+      <div className="dialog-section stack">
+        <div className="segmented">
+          <button
+            type="button"
+            className={gameFilter === 'all' ? 'seg active' : 'seg'}
+            onClick={() => setGameFilter('all')}
+          >
+            All Games
+          </button>
+          {BUILT_IN_GAMES.map((g) => (
+            <button
+              key={g.id}
+              type="button"
+              className={gameFilter === g.id ? 'seg active' : 'seg'}
+              onClick={() => setGameFilter(g.id)}
+            >
+              {g.name}
+            </button>
+          ))}
+        </div>
+
+        <div className="row-gap wrap">
+          <input
+            type="search"
+            className="text-input grow"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search cards, categories, or NFC UIDs..."
+            aria-label="Search card library"
+          />
+          <label className="check-inline">
+            <input
+              type="checkbox"
+              checked={nfcOnly}
+              onChange={(e) => setNfcOnly(e.target.checked)}
+            />
+            <span>NFC Only</span>
+          </label>
+        </div>
+
+        {allCategories.length > 0 && (
+          <div className="chip-row">
+            <button
+              type="button"
+              className={categoryFilter === 'all' ? 'chip chip-active' : 'chip'}
+              onClick={() => setCategoryFilter('all')}
+            >
+              All Categories
+            </button>
+            {allCategories.map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                className={categoryFilter === cat ? 'chip chip-active' : 'chip'}
+                onClick={() => setCategoryFilter(cat)}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="dialog-section library-list">
+        {filtered.length === 0 ? (
+          <p className="muted-note">
+            No cards match yet. Every card you scan, summon, or tap with NFC is automatically added here.
+          </p>
+        ) : (
+          filtered.map((card) => {
+            const thumb = card.imageUrl ?? card.scanThumbUrl;
+            const canRefresh =
+              card.apiSource === 'ygoprodeck' ||
+              card.apiSource === 'scryfall' ||
+              card.apiSource === 'pokemontcg';
+            const isListening = listeningForNfcCardId === card.id;
+            const statPreview = Object.entries(card.stats)
+              .slice(0, 3)
+              .map(([k, v]) => `${k.toUpperCase()} ${v}`)
+              .join(' · ');
+
+            return (
+              <article key={card.id} className="lib-card">
+                <div className="lib-card-top">
+                  {thumb ? (
+                    <img src={thumb} alt="" className="lib-thumb" />
+                  ) : (
+                    <div
+                      className="lib-thumb lib-thumb-empty"
+                      style={{ borderColor: card.accentColor ?? 'var(--border)' }}
+                    >
+                      {card.name.slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
+
+                  <div className="stack grow" style={{ gap: 4 }}>
+                    <div className="row-between wrap">
+                      <strong className="lib-name">{card.name}</strong>
+                      <span className="badge">{gameName(card.gameId)}</span>
+                    </div>
+                    <div className="lib-meta">
+                      <span>{card.source === 'api' ? `API: ${card.apiSource}` : card.source}</span>
+                      <span>Scanned {card.scanCount}×</span>
+                      {statPreview && <span>{statPreview}</span>}
+                    </div>
+
+                    <div className="chip-row">
+                      {card.categories.map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          className="chip"
+                          title={`Remove category "${cat}"`}
+                          onClick={() => void handleRemoveCategory(card, cat)}
+                        >
+                          {cat} ×
+                        </button>
+                      ))}
+                      <form
+                        className="inline-add"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleAddCategory(card);
+                        }}
+                      >
+                        <input
+                          type="text"
+                          className="mini-input"
+                          value={catDrafts[card.id] ?? ''}
+                          onChange={(e) =>
+                            setCatDrafts((prev) => ({ ...prev, [card.id]: e.target.value }))
+                          }
+                          placeholder="+ category"
+                          aria-label={`Add category to ${card.name}`}
+                        />
+                      </form>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="lib-nfc-row">
+                  <div className="chip-row grow">
+                    <span className="label" style={{ alignSelf: 'center' }}>
+                      NFC:
+                    </span>
+                    {card.nfcUids.length === 0 ? (
+                      <span className="muted-note">Unlinked</span>
+                    ) : (
+                      card.nfcUids.map((uid) => (
+                        <button
+                          key={uid}
+                          type="button"
+                          className="chip chip-nfc"
+                          title="Click to unlink NFC tag"
+                          onClick={() => void handleRemoveUid(card, uid)}
+                        >
+                          {uid} ×
+                        </button>
+                      ))
+                    )}
+                  </div>
+                  <div className="row-gap wrap">
+                    <input
+                      type="text"
+                      className="mini-input uid-input"
+                      value={uidDrafts[card.id] ?? ''}
+                      onChange={(e) =>
+                        setUidDrafts((prev) => ({ ...prev, [card.id]: e.target.value }))
+                      }
+                      placeholder="04:AA:BB:..."
+                      aria-label={`NFC UID for ${card.name}`}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={!(uidDrafts[card.id] ?? '').trim()}
+                      onClick={() => void handleBindUid(card)}
+                    >
+                      Pair / Remap
+                    </button>
+                    <button
+                      type="button"
+                      className={isListening ? 'btn btn-sm btn-active' : 'btn btn-sm'}
+                      onClick={() => void handleListenTap(card)}
+                    >
+                      {isListening ? 'Listening...' : 'Listen Tap'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="row-between wrap">
+                  <div className="row-gap wrap">
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => {
+                        onSummonCard(card.gameId, toActiveCard(card));
+                        dialogRef.current?.close();
+                      }}
+                    >
+                      Summon
+                    </button>
+                    {canRefresh && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={refreshingId === card.id}
+                        onClick={() => void handleRefreshApi(card)}
+                      >
+                        {refreshingId === card.id ? '...' : 'Refresh API'}
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => void handleDelete(card)}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </article>
+            );
+          })
+        )}
+      </div>
+    </dialog>
+  );
+}

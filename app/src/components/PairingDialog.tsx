@@ -1,0 +1,482 @@
+import QRCode from 'qrcode';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { DirectP2PTransport, type ConnectionStatus } from '../sync/transport';
+import type { SyncMode } from '../types';
+
+interface DetectedBarcodeLike {
+  rawValue?: string;
+}
+
+interface BarcodeDetectorLike {
+  detect(source: HTMLVideoElement): Promise<DetectedBarcodeLike[]>;
+}
+
+type BarcodeDetectorCtor = new (opts?: { formats?: string[] }) => BarcodeDetectorLike;
+
+interface PairingDialogProps {
+  open: boolean;
+  onClose: () => void;
+  syncMode: SyncMode;
+  onSyncModeChange: (mode: SyncMode) => void;
+  roomCode: string;
+  onRoomCodeChange: (code: string) => void;
+  wsUrl: string;
+  onWsUrlChange: (url: string) => void;
+  connectionStatus: ConnectionStatus;
+  statusDetail: string;
+  onConnectLocal: () => void;
+  onConnectWs: () => void;
+  onAttachP2P: (transport: DirectP2PTransport) => void;
+}
+
+export function PairingDialog({
+  open,
+  onClose,
+  syncMode,
+  onSyncModeChange,
+  roomCode,
+  onRoomCodeChange,
+  wsUrl,
+  onWsUrlChange,
+  connectionStatus,
+  statusDetail,
+  onConnectLocal,
+  onConnectWs,
+  onAttachP2P,
+}: PairingDialogProps) {
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const p2pRef = useRef<DirectP2PTransport | null>(null);
+  const qrVideoRef = useRef<HTMLVideoElement | null>(null);
+  const qrStreamRef = useRef<MediaStream | null>(null);
+  const qrTimerRef = useRef<number | null>(null);
+  const [p2pRole, setP2pRole] = useState<'host' | 'join'>('host');
+  const [localToken, setLocalToken] = useState('');
+  const [remoteToken, setRemoteToken] = useState('');
+  const [qrDataUrl, setQrDataUrl] = useState('');
+  const [qrScanActive, setQrScanActive] = useState(false);
+  const [p2pMessage, setP2pMessage] = useState('');
+  const [copied, setCopied] = useState(false);
+
+  const stopQrScanner = useCallback(() => {
+    if (qrTimerRef.current !== null) {
+      window.clearInterval(qrTimerRef.current);
+      qrTimerRef.current = null;
+    }
+    if (qrStreamRef.current) {
+      for (const track of qrStreamRef.current.getTracks()) track.stop();
+      qrStreamRef.current = null;
+    }
+    if (qrVideoRef.current) {
+      qrVideoRef.current.srcObject = null;
+    }
+    setQrScanActive(false);
+  }, []);
+
+  const toggleQrScanner = useCallback(async () => {
+    if (qrScanActive) {
+      stopQrScanner();
+      return;
+    }
+    const Ctor = (window as unknown as { BarcodeDetector?: BarcodeDetectorCtor }).BarcodeDetector;
+    if (!Ctor) {
+      setP2pMessage('Live QR scan is unavailable in this browser — use copy/paste or a phone camera.');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setP2pMessage('Camera unavailable — paste the pairing code instead.');
+      return;
+    }
+    try {
+      const detector = new Ctor({ formats: ['qr_code'] });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+      qrStreamRef.current = stream;
+      setQrScanActive(true);
+      window.setTimeout(() => {
+        if (qrVideoRef.current && qrStreamRef.current) {
+          qrVideoRef.current.srcObject = qrStreamRef.current;
+          void qrVideoRef.current.play();
+        }
+      }, 40);
+      setP2pMessage('Point camera at the other phone’s pairing QR code...');
+      qrTimerRef.current = window.setInterval(() => {
+        const video = qrVideoRef.current;
+        if (!video || video.readyState < 2) return;
+        detector
+          .detect(video)
+          .then((codes) => {
+            const val = codes.find((c) => c.rawValue)?.rawValue?.trim();
+            if (val) {
+              setRemoteToken(val);
+              stopQrScanner();
+              setP2pMessage('QR code scanned! Tap the button below to complete pairing.');
+            }
+          })
+          .catch(() => {
+            // Keep scanning quietly
+          });
+      }, 260);
+    } catch {
+      stopQrScanner();
+      setP2pMessage('Camera permission denied — paste the pairing code instead.');
+    }
+  }, [qrScanActive, stopQrScanner]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open && !dialog.open) {
+      dialog.showModal();
+    } else if (!open && dialog.open) {
+      dialog.close();
+    }
+  }, [open]);
+
+  // Progressive-enhancement light dismiss fallback for browsers lacking closedby="any"
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+
+    const handleClose = () => {
+      dialog.returnValue = '';
+      stopQrScanner();
+      onClose();
+    };
+    dialog.addEventListener('close', handleClose);
+
+    let cleanupPointer = () => {};
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      const outside = (e: PointerEvent) => {
+        const r = dialog.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let pressedOutside = false;
+      const onDown = (e: PointerEvent) => {
+        pressedOutside = outside(e);
+      };
+      const onUp = (e: PointerEvent) => {
+        if (pressedOutside && outside(e)) dialog.close();
+      };
+      dialog.addEventListener('pointerdown', onDown);
+      dialog.addEventListener('pointerup', onUp);
+      cleanupPointer = () => {
+        dialog.removeEventListener('pointerdown', onDown);
+        dialog.removeEventListener('pointerup', onUp);
+      };
+    }
+
+    return () => {
+      dialog.removeEventListener('close', handleClose);
+      cleanupPointer();
+      stopQrScanner();
+    };
+  }, [onClose, stopQrScanner]);
+
+  useEffect(() => {
+    if (!localToken) {
+      setQrDataUrl('');
+      return;
+    }
+    let cancelled = false;
+    QRCode.toDataURL(localToken, {
+      margin: 2,
+      width: 240,
+      errorCorrectionLevel: 'L',
+      color: { dark: '#000000', light: '#ffffff' },
+    })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [localToken]);
+
+  const handleCreateOffer = async () => {
+    try {
+      setP2pMessage('Gathering local network candidates...');
+      const transport = new DirectP2PTransport();
+      p2pRef.current = transport;
+      onAttachP2P(transport);
+      const token = await transport.createHostOffer();
+      setLocalToken(token);
+      setP2pMessage('Share this code (or QR) with Player 2, then paste their Answer below.');
+    } catch (err) {
+      setP2pMessage(err instanceof Error ? err.message : 'Failed to create offer.');
+    }
+  };
+
+  const handleAcceptAnswer = async () => {
+    if (!p2pRef.current || !remoteToken.trim()) return;
+    try {
+      await p2pRef.current.acceptAnswer(remoteToken);
+      setP2pMessage('Answer accepted — connecting directly over local Wi-Fi!');
+    } catch (err) {
+      setP2pMessage(err instanceof Error ? err.message : 'Invalid answer code.');
+    }
+  };
+
+  const handleJoinOffer = async () => {
+    if (!remoteToken.trim()) return;
+    try {
+      setP2pMessage('Building direct Answer code...');
+      const transport = new DirectP2PTransport();
+      p2pRef.current = transport;
+      onAttachP2P(transport);
+      const answerToken = await transport.acceptOfferAndCreateAnswer(remoteToken);
+      setLocalToken(answerToken);
+      setP2pMessage('Send this Answer code back to Player 1 to complete the link.');
+    } catch (err) {
+      setP2pMessage(err instanceof Error ? err.message : 'Invalid offer code.');
+    }
+  };
+
+  const copyToken = async () => {
+    if (!localToken) return;
+    try {
+      await navigator.clipboard.writeText(localToken);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // Clipboard may be blocked on plain HTTP
+    }
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      id="pairing-dialog"
+      aria-labelledby="pairing-title"
+      className="tcg-dialog"
+      {...({ closedby: 'any' } as Record<string, string>)}
+    >
+      <div className="dialog-header">
+        <h1 id="pairing-title">Connect Phones</h1>
+        <form method="dialog">
+          <button type="submit" className="btn btn-ghost" autoFocus>
+            Close
+          </button>
+        </form>
+      </div>
+
+      <p className="status-line">
+        <span className={`dot dot-${connectionStatus}`} />
+        <span>{statusDetail || connectionStatus}</span>
+      </p>
+
+      <div className="segmented" role="tablist" aria-label="Sync mode">
+        <button
+          type="button"
+          className={syncMode === 'p2p' ? 'seg active' : 'seg'}
+          onClick={() => onSyncModeChange('p2p')}
+        >
+          Direct P2P (No Server)
+        </button>
+        <button
+          type="button"
+          className={syncMode === 'local' ? 'seg active' : 'seg'}
+          onClick={() => onSyncModeChange('local')}
+        >
+          2-Tab Local Test
+        </button>
+        <button
+          type="button"
+          className={syncMode === 'ws' ? 'seg active' : 'seg'}
+          onClick={() => onSyncModeChange('ws')}
+        >
+          WebSocket / ESP32
+        </button>
+      </div>
+
+      {syncMode === 'p2p' && (
+        <div className="dialog-section">
+          <p className="muted-note">
+            Pairs both phones directly over local Wi-Fi using WebRTC DataChannels. Zero internet relay server required.
+          </p>
+          <div className="row-gap">
+            <button
+              type="button"
+              className={p2pRole === 'host' ? 'btn btn-primary' : 'btn'}
+              onClick={() => {
+                stopQrScanner();
+                setP2pRole('host');
+                setLocalToken('');
+                setRemoteToken('');
+                setP2pMessage('');
+              }}
+            >
+              Host (Player 1)
+            </button>
+            <button
+              type="button"
+              className={p2pRole === 'join' ? 'btn btn-primary' : 'btn'}
+              onClick={() => {
+                stopQrScanner();
+                setP2pRole('join');
+                setLocalToken('');
+                setRemoteToken('');
+                setP2pMessage('');
+              }}
+            >
+              Join (Player 2)
+            </button>
+          </div>
+
+          {p2pRole === 'host' ? (
+            <div className="stack">
+              <button type="button" className="btn btn-primary" onClick={() => void handleCreateOffer()}>
+                1. Generate Host Offer Code
+              </button>
+              {localToken && (
+                <div className="stack">
+                  <div className="row-between">
+                    <span className="label">Offer Code</span>
+                    <button type="button" className="btn btn-sm" onClick={() => void copyToken()}>
+                      {copied ? 'Copied!' : 'Copy Offer'}
+                    </button>
+                  </div>
+                  <textarea readOnly className="code-box" value={localToken} rows={3} />
+                  {qrDataUrl && <img src={qrDataUrl} alt="WebRTC offer QR code" className="qr-preview" />}
+                </div>
+              )}
+              <div className="stack">
+                <div className="row-between">
+                  <span className="label">2. Paste or Scan Player 2 Answer Code</span>
+                  <button
+                    type="button"
+                    className={qrScanActive ? 'btn btn-sm btn-active' : 'btn btn-sm'}
+                    onClick={() => void toggleQrScanner()}
+                  >
+                    {qrScanActive ? 'Stop Camera' : 'Scan QR'}
+                  </button>
+                </div>
+                {qrScanActive && (
+                  <video ref={qrVideoRef} muted playsInline className="qr-video" />
+                )}
+                <textarea
+                  className="code-box"
+                  value={remoteToken}
+                  onChange={(e) => setRemoteToken(e.target.value)}
+                  placeholder="Paste answer token here..."
+                  rows={2}
+                />
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!localToken || !remoteToken.trim()}
+                onClick={() => void handleAcceptAnswer()}
+              >
+                Complete Direct Link
+              </button>
+            </div>
+          ) : (
+            <div className="stack">
+              <div className="stack">
+                <div className="row-between">
+                  <span className="label">1. Paste or Scan Host Offer Code</span>
+                  <button
+                    type="button"
+                    className={qrScanActive ? 'btn btn-sm btn-active' : 'btn btn-sm'}
+                    onClick={() => void toggleQrScanner()}
+                  >
+                    {qrScanActive ? 'Stop Camera' : 'Scan QR'}
+                  </button>
+                </div>
+                {qrScanActive && (
+                  <video ref={qrVideoRef} muted playsInline className="qr-video" />
+                )}
+                <textarea
+                  className="code-box"
+                  value={remoteToken}
+                  onChange={(e) => setRemoteToken(e.target.value)}
+                  placeholder="Paste offer token from Player 1..."
+                  rows={2}
+                />
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!remoteToken.trim()}
+                onClick={() => void handleJoinOffer()}
+              >
+                2. Generate Answer Code
+              </button>
+              {localToken && (
+                <div className="stack">
+                  <div className="row-between">
+                    <span className="label">Answer Code (send to Host)</span>
+                    <button type="button" className="btn btn-sm" onClick={() => void copyToken()}>
+                      {copied ? 'Copied!' : 'Copy Answer'}
+                    </button>
+                  </div>
+                  <textarea readOnly className="code-box" value={localToken} rows={3} />
+                  {qrDataUrl && <img src={qrDataUrl} alt="WebRTC answer QR code" className="qr-preview" />}
+                </div>
+              )}
+            </div>
+          )}
+
+          {p2pMessage && <p className="muted-note">{p2pMessage}</p>}
+        </div>
+      )}
+
+      {syncMode === 'local' && (
+        <div className="dialog-section stack">
+          <p className="muted-note">
+            Uses <code>BroadcastChannel</code> so two browser tabs on this device stay in sync instantly.
+          </p>
+          <label className="stack">
+            <span className="label">Room Code</span>
+            <input
+              type="text"
+              className="text-input"
+              value={roomCode}
+              onChange={(e) => onRoomCodeChange(e.target.value.toUpperCase())}
+              maxLength={12}
+            />
+          </label>
+          <button type="button" className="btn btn-primary" onClick={onConnectLocal}>
+            Activate Local Room
+          </button>
+        </div>
+      )}
+
+      {syncMode === 'ws' && (
+        <div className="dialog-section stack">
+          <p className="muted-note">
+            Use a LAN relay or hosted WebSocket server to bridge both phones and the optional Tier 3 ESP32-S3 Duel Console.
+          </p>
+          <label className="stack">
+            <span className="label">WebSocket Server URL</span>
+            <input
+              type="url"
+              className="text-input"
+              value={wsUrl}
+              onChange={(e) => onWsUrlChange(e.target.value)}
+              placeholder="ws://192.168.1.50:8787/ws"
+            />
+          </label>
+          <label className="stack">
+            <span className="label">Room Code</span>
+            <input
+              type="text"
+              className="text-input"
+              value={roomCode}
+              onChange={(e) => onRoomCodeChange(e.target.value.toUpperCase())}
+              maxLength={12}
+            />
+          </label>
+          <button type="button" className="btn btn-primary" onClick={onConnectWs}>
+            Connect WebSocket
+          </button>
+        </div>
+      )}
+    </dialog>
+  );
+}

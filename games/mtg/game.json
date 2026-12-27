@@ -1,0 +1,63 @@
+{
+  "$schema": "../schema.json",
+  "id": "mtg",
+  "name": "Magic: The Gathering",
+  "startingLife": 20,
+  "lifeVariants": {
+    "standard": 20,
+    "commander": 40
+  },
+  "lifeLabel": "LIFE",
+  "zones": [
+    { "id": "battlefield", "label": "Battlefield", "slots": 6 },
+    { "id": "stack", "label": "Stack", "slots": 3 },
+    { "id": "command", "label": "Command Zone", "slots": 1 }
+  ],
+  "statFields": [
+    { "key": "power", "label": "PWR", "type": "string" },
+    { "key": "toughness", "label": "TGH", "type": "string" },
+    { "key": "manaCost", "label": "MANA", "type": "string" },
+    { "key": "typeLine", "label": "TYPE", "type": "string" }
+  ],
+  "voiceTriggers": {
+    "play": [
+      "i cast",
+      "i play",
+      "i summon",
+      "cast my commander"
+    ],
+    "attack": [
+      "i attack with",
+      "swing with",
+      "move to combat"
+    ],
+    "defend": [
+      "i block with",
+      "block"
+    ],
+    "activate": [
+      "i activate",
+      "tap to activate"
+    ],
+    "counter": [
+      "in response",
+      "i counter",
+      "hold priority",
+      "you just activated"
+    ]
+  },
+  "cardSource": {
+    "type": "scryfall",
+    "apiBaseUrl": "https://api.scryfall.com",
+    "cardBackHint": "mtg-deckmaster-oval"
+  },
+  "vfxTheme": {
+    "primary": "#f59e0b",
+    "secondary": "#3b82f6",
+    "accent": "#22c55e",
+    "danger": "#ef4444",
+    "defaultSummonVfx": "mana-rune-burst",
+    "defaultAttackVfx": "ember-slash"
+  },
+  "customCards": []
+}

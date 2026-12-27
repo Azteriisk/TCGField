@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tcgfield.local/schema/game.json",
+  "title": "TCGField Game Definition",
+  "description": "Configuration schema for built-in and custom/homebrew card games running on TCGField.",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "startingLife",
+    "lifeLabel",
+    "zones",
+    "statFields",
+    "voiceTriggers",
+    "cardSource",
+    "vfxTheme"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+$",
+      "description": "Unique lowercase slug matching the folder name inside games/."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "startingLife": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "lifeVariants": {
+      "type": "object",
+      "description": "Optional alternate starting life totals (e.g. Commander 40).",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "lifeLabel": {
+      "type": "string",
+      "minLength": 1
+    },
+    "zones": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "label", "slots"],
+        "properties": {
+          "id": { "type": "string" },
+          "label": { "type": "string" },
+          "slots": { "type": "integer", "minimum": 1 }
+        },
+        "additionalProperties": false
+      }
+    },
+    "statFields": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["key", "label", "type"],
+        "properties": {
+          "key": { "type": "string" },
+          "label": { "type": "string" },
+          "type": { "type": "string", "enum": ["number", "string"] }
+        },
+        "additionalProperties": false
+      }
+    },
+    "voiceTriggers": {
+      "type": "object",
+      "properties": {
+        "play": { "type": "array", "items": { "type": "string" } },
+        "attack": { "type": "array", "items": { "type": "string" } },
+        "defend": { "type": "array", "items": { "type": "string" } },
+        "activate": { "type": "array", "items": { "type": "string" } },
+        "counter": { "type": "array", "items": { "type": "string" } }
+      },
+      "additionalProperties": {
+        "type": "array",
+        "items": { "type": "string" }
+      }
+    },
+    "cardSource": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["ygoprodeck", "scryfall", "pokemontcg", "playing-cards", "custom"]
+        },
+        "apiBaseUrl": { "type": "string" },
+        "cardBackHint": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "vfxTheme": {
+      "type": "object",
+      "required": ["primary", "secondary", "accent", "defaultSummonVfx", "defaultAttackVfx"],
+      "properties": {
+        "primary": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "secondary": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "accent": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "danger": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "defaultSummonVfx": { "type": "string" },
+        "defaultAttackVfx": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "customCards": {
+      "type": "array",
+      "description": "Local card catalog used when cardSource.type is 'custom' or to override/bind NFC UIDs.",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "stats"],
+        "properties": {
+          "id": { "type": "string" },
+          "nfcUid": { "type": "string" },
+          "name": { "type": "string" },
+          "type": { "type": "string" },
+          "image": { "type": "string" },
+          "stats": { "type": "object" },
+          "effect": { "type": "string" },
+          "summonVfx": { "type": "string" },
+          "attackVfx": { "type": "string" },
+          "ledColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

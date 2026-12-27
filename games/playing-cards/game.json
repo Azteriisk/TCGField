@@ -1,0 +1,78 @@
+{
+  "$schema": "../schema.json",
+  "id": "playing-cards",
+  "name": "Playing Cards (1v1)",
+  "startingLife": 26,
+  "lifeVariants": {
+    "war": 26,
+    "blackjack": 21,
+    "poker": 1000,
+    "gin-rummy": 100,
+    "cribbage": 121
+  },
+  "lifeLabel": "PTS",
+  "zones": [
+    { "id": "play", "label": "Active Card", "slots": 2 },
+    { "id": "war-stack", "label": "Side / War Pile", "slots": 3 }
+  ],
+  "statFields": [
+    { "key": "rank", "label": "RANK", "type": "string" },
+    { "key": "suit", "label": "SUIT", "type": "string" },
+    { "key": "value", "label": "VAL", "type": "number" },
+    { "key": "color", "label": "COLOR", "type": "string" }
+  ],
+  "voiceTriggers": {
+    "play": [
+      "i play",
+      "flip",
+      "hit me",
+      "hit",
+      "draw",
+      "deal",
+      "flop",
+      "turn",
+      "river"
+    ],
+    "attack": [
+      "war",
+      "i declare war",
+      "double down",
+      "go",
+      "raise",
+      "all in"
+    ],
+    "defend": [
+      "stand",
+      "stay",
+      "pass",
+      "fold",
+      "check",
+      "call"
+    ],
+    "activate": [
+      "blackjack",
+      "gin",
+      "knock",
+      "split",
+      "showdown"
+    ],
+    "counter": [
+      "bust",
+      "tie",
+      "snap"
+    ]
+  },
+  "cardSource": {
+    "type": "playing-cards",
+    "cardBackHint": "classic-bicycle-back"
+  },
+  "vfxTheme": {
+    "primary": "#10b981",
+    "secondary": "#f43f5e",
+    "accent": "#fbbf24",
+    "danger": "#ef4444",
+    "defaultSummonVfx": "card-flip-shimmer",
+    "defaultAttackVfx": "suit-clash-burst"
+  },
+  "customCards": []
+}

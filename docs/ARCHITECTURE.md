@@ -1,0 +1,154 @@
+# TCGField — Technical Architecture
+
+## 1. Dual-Glass Back-to-Back `/\` ("A-Frame") Pepper's Ghost Optics
+
+Two flat **`1.9 mm` tempered glass panes (`202 × 252 mm`, Portrait — both panes from the `$10` 2-pack)** with neutral **Silver static-cling mirror film** applied to each **underside face** sit back-to-back at **45° (`/\`)** inside a symmetrical elevated matte-black bridge (~7" open playmat clearance underneath). **Both phones sit screen-DOWN in the top hood**, giving Player 1 and Player 2 **100% identical viewing angles** and preventing either player from peeking directly at a glowing phone screen.
+
+```text
+    [ Phone 1 — Screen DOWN ]   │   [ Phone 2 — Screen DOWN ]
+                │               │               │
+                ▼               │               ▼
+  P1 ──►      ╱  (Pane 1, 45°)  │  (Pane 2, 45°)  ╲      ◄── P2
+              ▲                 │                 ▲
+        [ P1 Console ]   [Blackout Sheet]   [ P2 Console ]
+```
+
+- **Zero cross-talk & higher indoor contrast:** A removable **`1.5 mm` matte-black PLA center divider** slides straight down between the two panes at `Y = 0`, giving *both* players a pitch-black void behind their hologram (pull it out anytime for see-through mode).
+- **Zero peeking:** `20 mm` front/rear glare visor lips hang from the top decks between the cheeks, hiding both glowing OLED screens from low seated/kid eye lines while leaving generous clearance above normal seated rays (`Y = ±620 mm`, `Z = 430 mm`).
+- **Indoor brightness:** Neutral Silver static-cling mirror film (`~20% VLT`, glue-free) on each pane's underside boosts reflection dramatically while keeping bare scratch-proof tempered glass on top for card taps.
+- **Invisible black:** On OLED screens, `#000000` emits zero light, leaving only the glowing monster, attack VFX, and un-mirrored stat HUD floating upright at eye level.
+- **Focus clearance:** **~128 mm (`5.05"`)** vertical glass-to-phone distance keeps fixed-focus selfie cameras sharp during per-player glass-tap scans.
+
+### v3.3 A-Frame Reference Dimensions (Locked In)
+- **Optic panes:** **2× 8" × 10" Portrait** (`202 mm` wide × `252 mm` 45° slope, `1.9 mm` tempered glass + `~0.15 mm` film → **`2.45 mm`** CAD retention groove; do not cut tempered glass).
+- **Separate 3-tier hardware packs (all 0-collision, 0-support FDM, `<= 255 mm` Bambu Lab A1 bed):**
+  - **Tier 1 (`exports/tier1/`):** **`262 × 444 × 394 mm`**, `19` solids (`17` printable + `2` ref glass), **`5,186.7 cm³`** (`~2.23 kg` PLA), stability `42.7°` F/B · `29.6°/29.7°` L/R — core bridge + plain card ledges (`23_tier1_card_ledge`), zero power/controls/NFC.
+  - **Tier 2 (`exports/tier2/`):** **`262 × 480 × 394 mm`**, `21` solids (`19` printable + `2` ref glass), **`5,468.2 cm³`** (`~2.35 kg` PLA), stability `46.0°` F/B · `30.3°/30.6°` L/R — adds `15_power_plenum` + `16_power_plenum_lid` + hidden cable routes, keeps plain card ledges (zero physical controls/NFC).
+  - **Tier 3 (`exports/tier3/`):** **`262 × 480 × 394 mm`**, `25` solids (`23` printable + `2` ref glass), **`5,521.0 cm³`** (`~2.37 kg` PLA), stability `46.1°` F/B · `30.3°/30.6°` L/R — full dual consoles + Dual-PN532 NFC + LEDs + MX switches + EC11 dials.
+- **Zero-support FDM & consumer rounding:** Rounded Gothic-arch legs (`r = 12/18/5 mm` arch fillets, pill sled cutouts w/ 45° top chamfers, seamless `r = 5 mm` outer piers, `0.54%` overhang upright), 45° peaked pier pockets/AC roofs, upright top decks (`0.67%` overhang) with flat slide-in **`27_glare_visor`** blades, debossed face-down NFC console faceplates (`0.97%` overhang), and FDM-safe **2D fillets + ruled-loft 45° top chamfers** throughout.
+- **Grab-lip center divider (`10_center_blackout_divider`):** Rises **`14 mm` proud** (`Z = 394.0 mm`) with a rounded pull-tab and **`+Y` finger-hook top lip** (`6.0 mm` total depth) so it lifts out effortlessly and cannot be inserted upside down (`0.00%` overhang flat on `Y = -0.75`).
+- **Modular halves & quick breakdown:** Bolts together at `Y = 0` (`220 mm` deep per half; outer width `230 mm`). **Tool-free `Y = 0` leg dovetails** separate cleanly for flat travel packing; consoles/ledges ride on **45° sliding dovetail rails** for **5-second tool-free glass removal**; the upper hood lifts cleanly off **8× tapered alignment pegs**. All M3 fastener holes and counterbores maintain **`>= 3.3 mm` solid edge wall** (`5.9 mm` around top deck counterbores at `X = ±106 mm`).
+- **Optional tool-less slide-in side plates:** All 4 cheek quadrants across Tiers 1–3 carry integrated **45° top/bottom sliding dovetail retainer rails** (`X = ±115.0..±118.5 mm`) and a spine end-stop rib (`|Y| = 0..1.5 mm`). Cheeks remain open by default; the optional flat blank slide-in plate (**`29_side_faceplate_blank`**, `217.8 × 195.4 × 3.3 mm`, `0.00%` overhang) is bundled in all tier packs as a painting/sticker/remix canvas.
+- **Anti-tip arch-sled stance (zero side protrusions):** 4 symmetrical full-length legs (`150 mm` / `5.9"` open playmat clearance underneath) run continuously directly beneath both consoles (optional ballast pockets on both outer sled rails).
+- **100% hidden lay-in cable routing (Tier 2 & Tier 3):** Full-width wall-to-wall **`15_power_plenum` (`193.4 × 85 × 40 mm`)** sits cleanly beneath the un-notched blackout divider (`Z = 164–204 mm`), holding the UGREEN `X767` hub dead center with enclosed left/right wiring chambers. Two `2 ft` 90° USB-C cables pass directly into the **right cheeks' enclosed `9 × 28 mm` vertical chimneys**, then lie into **sealed open-bottom channels (`9 × 9.5 mm`) on the underside of `06/07_top_deck`** before popping into each phone cradle (`158 × 60 mm` aperture, `42 mm` `+X` 90° USB-C slot). The detachable AC cord drops straight down the hollow left leg and exits flat at tabletop level (`Z = 0..14 mm`).
+- **Dual-sided consoles (Tier 3):** Identical mirrored modular bays at `Y = ±184..±236 mm` (`194 × 52 mm`), keeping controls directly in front of each player.
+- **Per-player glass-tap scanning:** Each player taps their card on *their own* 45° pane — Phone 1's front camera only ever sees Player 1's card, and Phone 2's only sees Player 2's.
+
+### Voice-Triggered Glass-Tap Scanning (Tier 1)
+Instead of running an always-on camera feed (which throttles and dims OLED screens):
+1. Both phones stay **camera-off** (zero extra heat, symmetrical load) and listen passively for lightweight voice triggers from the active game config (`"I play"`, `"I attack with"`, `"I defend with"`, `"I activate"`, `"you just activated"`, etc.).
+2. On trigger, the room enters `SCANNING` for ~1.0–1.5 seconds: the active player rests their card against the 45° glass ledge facing themselves.
+3. Both front cameras snap a brief burst with an optional **150 ms white illumination pulse**. Because the glass sits at 45°, direct specular flash glare bounces **90° sideways** away from the lens.
+4. A fixed `1 / cos(45°) ≈ 1.41×` perspective unwarp flattens the card. The phone seeing **card artwork** (vs. card back) identifies the scanning player automatically, and voice transcript + art match resolve the card via the active game's API adapter.
+
+---
+
+## 2. Drop-In 65W Desktop Power Hub (Tier 2 — Zero Soldering)
+
+Instead of soldering multiple DC-DC buck boards, a single compact **UGREEN `X767` 65W 5-Port GaN Desktop Charging Station** (`73 × 69 × 29 mm` / `2.87" × 2.72" × 1.14"`, detachable rear 6.5 ft AC cord) snaps straight into a ventilated 3D-printed base bay (`75 × 71 × 31 mm` CAD pocket with rear AC cutout and front cable channels).
+
+```text
+[ Wall: 1× Detachable AC Cord ] ──► [ UGREEN X767 65W GaN Hub (73 × 69 × 29 mm) ]
+                                                  │
+                      ┌───────────────────────────┼───────────────────────────┐
+                      ▼                           ▼                           ▼
+           [ USB-C1 (45W Max) ]        [ USB-C2 (shared 20W) ]     [ USB-A (5V, shared 20W) ]
+             Phone 1 (PD fast)           Phone 2 (PD/USB-C)         Tier 3 ESP32-S3 + WS2812B
+          2 ft 90° USB-C in pillar    2 ft 90° USB-C in pillar      Short USB / JST lead
+```
+
+- **Zero-solder, UL-certified power:** One external cord powers both phones *and* the optional Tier 3 Summon Pad with zero high-current DIY soldering — and `USB-C1` (45W PD) doubles as the bench power supply for a Pinecil V2 soldering iron.
+- **Port wattage split:** `USB-C1` delivers a dedicated **45W**; `USB-C2/3/4 + USB-A` share **20W combined**. Cap WS2812B brightness modestly in firmware so simultaneous Phone 2 charging and bright summon flashes stay comfortably inside that 20W secondary rail, and keep a **330Ω resistor** in series on the LED data line.
+- **Cable length:** Use **`2 ft`** right-angle USB-C cables (`1 ft` is too short for the ~17" vertical run up an 8–9" pillar plus the ~7" viewing window to reach the top phone cradle).
+- **Why wired instead of Qi:** Wireless charging adds substantial waste heat directly behind a max-brightness OLED screen, accelerating thermal dimming.
+
+---
+
+## 3. Sync Transports & Three-Client Room Protocol
+
+The PWA (`app/`) supports **local-first direct phone-to-phone sync** without requiring an internet server, while sharing the exact same JSON message protocol with WebSocket relays and the Tier 3 ESP32-S3:
+
+- **`DirectP2PTransport` (Local-First, Zero Server):** Serverless WebRTC `RTCDataChannel` over local Wi-Fi using a QR/copy-paste SDP handshake between the two phones standing side by side — works offline or without cloud hosting.
+- **`SameDeviceTransport` (`BroadcastChannel`):** Instant two-tab dev/demo testing on one laptop or desktop.
+- **`WebSocketTransport` (`ws://` / `wss://`):** Connects both phones and the optional Tier 3 ESP32-S3 (`esp32-pad`) through a local LAN relay or Cloudflare Workers / PartyKit room (e.g., `DUEL-4821`).
+
+| Client ID | Role | Sends | Receives |
+| :--- | :--- | :--- | :--- |
+| `phone-p1` | Top display + P1 voice/scan | `VOICE_TRIGGER`, `CARD_SCANNED`, `LIFE_DELTA` | Synced `STATE_UPDATE`, `PLAY_VFX`, `SCAN_WINDOW` |
+| `phone-p2` | Bottom display + P2 voice/scan | `VOICE_TRIGGER`, `CARD_SCANNED`, `LIFE_DELTA` | Synced `STATE_UPDATE`, `PLAY_VFX`, `SCAN_WINDOW` |
+| `esp32-pad` | Tier 3 Duel Console (NFC + LEDs + Controls) | `NFC_TAP` (`uid`, `owner`), `CONSOLE_INPUT` (`player`, `control`, `delta` / `action`) | `LED_PULSE` (`color`, `pattern`, `durationMs`) |
+
+### Tier 3 Dual-Sided Duel Console Hardware & Pin Budget (13–15 GPIOs on One ESP32-S3)
+Player 1 (`-Y`) and Player 2 (`+Y`) each get an identical mirrored snap-in console right at their fingertips (`2×` MX switches with sculpted face-down printed `Action`/`Phase` keycaps, `1×` EC11 rotary dial w/ underside anti-rotation rails, `~8`-LED Matte White diffuser bar w/ `5.8 mm` diffusion air gap, and an elevated `Z = 185.5 mm` PN532 V3 NFC cradle sitting `0.9 mm` beneath the `1.5 mm` faceplate). One ESP32-S3 sits in Player 1's dedicated `64 × 29 × 18 mm` bay and feeds Player 2's console via a widened `14 mm` enclosed wire channel inside `08_base_frame_p1` / `09_base_frame_p2` — still powered by a **single `2 ft` USB-A → USB-C cable** routed down to Tier 2's UGREEN `USB-A` port:
+- **1× or 2× PN532 NFC Readers (I2C — 2 GPIOs for P1; +2 GPIOs on `Wire1` for optional 2nd P2 reader):** `SDA`/`SCL` (no I2C multiplexer needed on ESP32-S3). Maps card UIDs + `owner` (`p1`/`p2`) directly from each player's own tap zone.
+- **2× WS2812B LED Strips (~8 LEDs per player — 1 GPIO daisy-chained):** Driven via a **`330Ω` series data resistor** from the ESP32 `5V` USB rail, brightness capped ~40–50% in firmware (~350–500 mA max).
+- **2× EC11 Push-Button Rotary Encoders (1 per player — 6 GPIOs):** `CLK`, `DT`, `SW` × 2. Spin to adjust Life Points or select slots; click to confirm.
+- **4× MX Mechanical Switches (2 per player — 4 GPIOs, `INPUT_PULLUP`):** Silent/tactile MX switches snapped into `14 × 14 mm` cutouts in each `1.5 mm` printed faceplate, topped with sculpted face-down printed `24_mx_keycap_action` (bolt) and `25_mx_keycap_phase` (double-chevron) caps.
+
+### Deterministic Synced Animations
+Rather than streaming video, both phones run the exact same local 60 FPS Three.js scene and exchange compact JSON events carrying a shared trigger timestamp (`startAt: serverNow + 120ms`). Phone 1 renders from `Camera P1` (front view); Phone 2 renders from `Camera P2` (180° opposite/incoming view).
+
+### Core State Machine
+```text
+IDLE ──(voice trigger / NFC tap)──► SCANNING ──(match)──► SUMMONED / ACTIVATED
+  ▲                                                                │
+  └──────────────────(resolve / end turn)◄──── ATTACKING ◄─────────┘
+```
+
+---
+
+## 4. Multi-Game & Custom Game Plugin Model
+
+Every supported game lives in `games/<game-id>/game.json` conforming to [`games/schema.json`](../games/schema.json):
+
+- **`cardSource.type`:**
+  - `"ygoprodeck"` — fetches stats, archetype, and card art from the public YGOProDeck API.
+  - `"scryfall"` — fetches stats, mana cost, oracle text, and art from the public Scryfall API.
+  - `"pokemontcg"` — fetches Pokémon HP, attacks, types, and card art from the public Pokémon TCG API.
+  - `"playing-cards"` — built-in 52-card standard deck definitions (poker, blackjack, and custom 1v1 rulesets) with zero external API required.
+  - `"custom"` — loads locally defined cards (including NFC tag UID bindings, custom artwork, custom stats, and shader VFX themes) with zero external API required.
+- **`voiceTriggers`:** Maps natural phrases to state transitions (`play`, `attack`, `defend`, `activate`, `counter`).
+- **`zones` & `statFields`:** Controls how the floating HUD lays out life counters, monster slots, and primary/secondary card stats for each game.
+- **NFC Tagging Rule:** NTAG215 stickers slip **inside** clear penny sleeves behind physical cards or homebrew index cards — never adhered directly onto collectible cards.
+
+---
+
+## 5. Synced User Card Library & Parallax Window (Beta)
+
+### Synced User Card Library (Local-First + Cross-Device Sync)
+Every player builds a persistent, synced card library automatically simply by playing duels:
+
+- **Auto-Capture on Scan:** Any card resolved via camera/voice burst scan or Tier 3 NFC tap is automatically upserted into the user's library (incrementing `scanCount` and recording `firstScannedAt` / `lastScannedAt`).
+- **Organization & Filtering:** Automatically partitioned by `gameId` (`yugioh`, `mtg`, `pokemon`, `playing-cards`, `custom`), plus user-defined `categories`, `decks`, and custom tags so collections stay tidy across multiple card games.
+- **Linked Game API Data Cache:** Cards from API-backed games (`ygoprodeck`, `scryfall`, `pokemontcg`, `playing-cards`) stay linked to their canonical `apiSource` + `externalCardId`. Artwork URLs, stats, and metadata are cached locally in IndexedDB for instant offline hologram summons and can be refreshed anytime when online.
+- **NFC Tag Pairing, Remapping & Unlinking:** Each library entry stores an `nfcUids: string[]` array (supporting multiple sleeved copies or a single 1-to-1 binding). Right inside the Library UI, users can:
+  - **Pair** a new NTAG215 sleeve UID by tapping it on a Tier 3 console.
+  - **Remap** an existing UID to a different card (atomically clearing its prior binding so two cards never collide on the same UID).
+  - **Remove / unlink** an NFC binding without deleting the card's library entry or scan history.
+- **Sync Architecture:** Local-first **IndexedDB** storage for zero-latency offline play, paired with optional cross-device sync (encrypted cloud sync when signed in, LAN/P2P sync between paired phones, and portable JSON export/import backup).
+
+```ts
+export interface LibraryCard {
+  id: string;                 // Stable local UUID
+  gameId: string;             // 'yugioh' | 'mtg' | 'pokemon' | 'playing-cards' | 'custom'
+  apiSource?: string;         // 'ygoprodeck' | 'scryfall' | 'pokemontcg' | 'playing-cards' | 'custom'
+  externalCardId?: string;    // Canonical ID from linked game API
+  name: string;
+  imageUrl?: string;
+  stats: Record<string, string | number>;
+  metadata?: Record<string, unknown>;
+  categories: string[];       // User-defined groups/tags
+  decks: string[];            // Deck memberships
+  nfcUids: string[];          // 0..N bound NTAG215 sleeve UIDs (remappable/unlinkable)
+  scanCount: number;
+  firstScannedAt: number;
+  lastScannedAt: number;
+  customOverrides?: Partial<Pick<LibraryCard, 'name' | 'imageUrl' | 'stats'>>;
+}
+```
+
+### Parallax Window (Beta) — Optional Selfie-Camera Head Tracking
+Because both phones sit screen-DOWN behind reciprocal 45° optics, each phone's existing **front selfie camera already looks straight at its own player's eyes** (`$0` extra hardware):
+
+- **Off-Axis Kooima Frustum Projection:** Uses **MediaPipe BlazeFace** + a **One-Euro filter** (~15–25 ms latency at 60 FPS) to shift each phone's Three.js camera frustum in real time, turning the 45° glass into a subtle hologram "window" with depth parallax as a player leans left/right.
+- **Opt-In Beta Toggle & Thermal Safety:** Ships **OFF by default** behind a `"Parallax Window (Beta)"` toggle so players control battery/thermal draw, and automatically pauses head tracking during the ~1.0–1.5 second card-scan burst window before resuming cleanly.

@@ -1,0 +1,220 @@
+import type { SyncMessage, SyncMode } from '../types';
+
+export type ConnectionStatus = 'idle' | 'connecting' | 'connected' | 'disconnected' | 'error';
+
+export type MessageHandler = (msg: SyncMessage) => void;
+export type StatusHandler = (status: ConnectionStatus, detail?: string) => void;
+
+export interface RoomTransport {
+  readonly kind: SyncMode;
+  readonly status: ConnectionStatus;
+  send(msg: SyncMessage): void;
+  onMessage(handler: MessageHandler): () => void;
+  onStatus(handler: StatusHandler): () => void;
+  disconnect(): void;
+}
+
+class BaseTransport {
+  protected messageHandlers = new Set<MessageHandler>();
+  protected statusHandlers = new Set<StatusHandler>();
+  protected _status: ConnectionStatus = 'idle';
+
+  get status(): ConnectionStatus {
+    return this._status;
+  }
+
+  protected emitMessage(msg: SyncMessage): void {
+    for (const h of this.messageHandlers) h(msg);
+  }
+
+  protected setStatus(status: ConnectionStatus, detail?: string): void {
+    this._status = status;
+    for (const h of this.statusHandlers) h(status, detail);
+  }
+
+  onMessage(handler: MessageHandler): () => void {
+    this.messageHandlers.add(handler);
+    return () => this.messageHandlers.delete(handler);
+  }
+
+  onStatus(handler: StatusHandler): () => void {
+    this.statusHandlers.add(handler);
+    return () => this.statusHandlers.delete(handler);
+  }
+}
+
+/**
+ * Same-device multi-tab transport using BroadcastChannel.
+ * Ideal for instant split-tab testing on one laptop/desktop.
+ */
+export class SameDeviceTransport extends BaseTransport implements RoomTransport {
+  readonly kind: SyncMode = 'local';
+  private channel: BroadcastChannel;
+
+  constructor(roomCode: string) {
+    super();
+    this.channel = new BroadcastChannel(`tcgfield-room-${roomCode.toUpperCase()}`);
+    this.channel.onmessage = (event: MessageEvent<SyncMessage>) => {
+      if (event.data && typeof event.data === 'object' && 'type' in event.data) {
+        this.emitMessage(event.data);
+      }
+    };
+    this.setStatus('connected', `Local room ${roomCode.toUpperCase()} ready (open a 2nd tab to sync).`);
+  }
+
+  send(msg: SyncMessage): void {
+    this.channel.postMessage(msg);
+  }
+
+  disconnect(): void {
+    this.channel.close();
+    this.setStatus('disconnected', 'Local channel closed.');
+  }
+}
+
+/**
+ * Serverless local-Wi-Fi direct phone-to-phone transport via WebRTC DataChannel.
+ * Uses compact SDP offer/answer strings exchanged via QR code or copy/paste —
+ * zero internet relay server required!
+ */
+export class DirectP2PTransport extends BaseTransport implements RoomTransport {
+  readonly kind: SyncMode = 'p2p';
+  private pc: RTCPeerConnection;
+  private dc: RTCDataChannel | null = null;
+
+  constructor() {
+    super();
+    // Empty iceServers ensures strictly direct LAN/host candidate pairing with zero external servers.
+    this.pc = new RTCPeerConnection({ iceServers: [] });
+    this.pc.onconnectionstatechange = () => {
+      const state = this.pc.connectionState;
+      if (state === 'connected') this.setStatus('connected', 'Direct P2P link active (no server).');
+      else if (state === 'connecting' || state === 'new') this.setStatus('connecting', 'Negotiating direct link...');
+      else if (state === 'failed') this.setStatus('error', 'P2P connection failed. Ensure both phones share Wi-Fi.');
+      else if (state === 'disconnected' || state === 'closed') this.setStatus('disconnected', 'Direct link closed.');
+    };
+    this.setStatus('idle', 'Ready to create or accept a direct P2P pairing code.');
+  }
+
+  private waitForIceGathering(timeoutMs = 2500): Promise<void> {
+    if (this.pc.iceGatheringState === 'complete') return Promise.resolve();
+    return new Promise((resolve) => {
+      const timer = window.setTimeout(cleanup, timeoutMs);
+      const onChange = () => {
+        if (this.pc.iceGatheringState === 'complete') cleanup();
+      };
+      function cleanup() {
+        window.clearTimeout(timer);
+        resolve();
+      }
+      this.pc.addEventListener('icegatheringstatechange', onChange);
+      // Remove listener cleanly when done
+      window.setTimeout(() => this.pc.removeEventListener('icegatheringstatechange', onChange), timeoutMs + 50);
+    });
+  }
+
+  private bindDataChannel(channel: RTCDataChannel): void {
+    this.dc = channel;
+    channel.onopen = () => this.setStatus('connected', 'Direct P2P DataChannel open.');
+    channel.onclose = () => this.setStatus('disconnected', 'Direct P2P DataChannel closed.');
+    channel.onerror = () => this.setStatus('error', 'DataChannel error.');
+    channel.onmessage = (event: MessageEvent<string>) => {
+      try {
+        const msg = JSON.parse(event.data) as SyncMessage;
+        this.emitMessage(msg);
+      } catch {
+        // Ignore malformed packets
+      }
+    };
+  }
+
+  private static encodeSignal(desc: RTCSessionDescriptionInit): string {
+    return btoa(JSON.stringify({ t: desc.type, s: desc.sdp }));
+  }
+
+  private static decodeSignal(token: string): RTCSessionDescriptionInit {
+    const raw = JSON.parse(atob(token.trim())) as { t?: RTCSdpType; s?: string };
+    if (!raw.t || !raw.s) throw new Error('Invalid pairing code.');
+    return { type: raw.t, sdp: raw.s };
+  }
+
+  async createHostOffer(): Promise<string> {
+    this.setStatus('connecting', 'Creating direct offer...');
+    const channel = this.pc.createDataChannel('tcgfield', { ordered: true });
+    this.bindDataChannel(channel);
+    const offer = await this.pc.createOffer();
+    await this.pc.setLocalDescription(offer);
+    await this.waitForIceGathering();
+    if (!this.pc.localDescription) throw new Error('Could not gather local network candidates.');
+    return DirectP2PTransport.encodeSignal(this.pc.localDescription);
+  }
+
+  async acceptOfferAndCreateAnswer(offerToken: string): Promise<string> {
+    this.setStatus('connecting', 'Joining host directly...');
+    this.pc.ondatachannel = (event) => this.bindDataChannel(event.channel);
+    const offerDesc = DirectP2PTransport.decodeSignal(offerToken);
+    await this.pc.setRemoteDescription(offerDesc);
+    const answer = await this.pc.createAnswer();
+    await this.pc.setLocalDescription(answer);
+    await this.waitForIceGathering();
+    if (!this.pc.localDescription) throw new Error('Could not create P2P answer.');
+    return DirectP2PTransport.encodeSignal(this.pc.localDescription);
+  }
+
+  async acceptAnswer(answerToken: string): Promise<void> {
+    const answerDesc = DirectP2PTransport.decodeSignal(answerToken);
+    await this.pc.setRemoteDescription(answerDesc);
+  }
+
+  send(msg: SyncMessage): void {
+    if (this.dc && this.dc.readyState === 'open') {
+      this.dc.send(JSON.stringify(msg));
+    }
+  }
+
+  disconnect(): void {
+    this.dc?.close();
+    this.pc.close();
+    this.setStatus('disconnected', 'Direct link closed.');
+  }
+}
+
+/**
+ * WebSocket transport for LAN relay servers, Cloudflare Workers / PartyKit,
+ * and the optional Tier 3 ESP32-S3 Duel Console (`esp32-pad`).
+ */
+export class WebSocketTransport extends BaseTransport implements RoomTransport {
+  readonly kind: SyncMode = 'ws';
+  private ws: WebSocket;
+
+  constructor(url: string, roomCode: string) {
+    super();
+    const target = url.includes('room=')
+      ? url
+      : `${url}${url.includes('?') ? '&' : '?'}room=${encodeURIComponent(roomCode.toUpperCase())}`;
+    this.setStatus('connecting', `Connecting to ${target}...`);
+    this.ws = new WebSocket(target);
+    this.ws.onopen = () => this.setStatus('connected', `WebSocket connected (${roomCode.toUpperCase()}).`);
+    this.ws.onclose = () => this.setStatus('disconnected', 'WebSocket closed.');
+    this.ws.onerror = () => this.setStatus('error', 'WebSocket error — check URL and relay server.');
+    this.ws.onmessage = (event: MessageEvent<string>) => {
+      try {
+        const msg = JSON.parse(event.data) as SyncMessage;
+        this.emitMessage(msg);
+      } catch {
+        // Ignore malformed packets
+      }
+    };
+  }
+
+  send(msg: SyncMessage): void {
+    if (this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(msg));
+    }
+  }
+
+  disconnect(): void {
+    this.ws.close();
+    this.setStatus('disconnected', 'WebSocket disconnected.');
+  }
+}

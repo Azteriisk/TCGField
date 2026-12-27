@@ -1,0 +1,93 @@
+{
+  "$schema": "../schema.json",
+  "id": "custom-template",
+  "name": "Homebrew NFC Card Game (Template)",
+  "startingLife": 100,
+  "lifeVariants": {
+    "quick": 50,
+    "standard": 100
+  },
+  "lifeLabel": "HP",
+  "zones": [
+    { "id": "active", "label": "Active Slot", "slots": 3 },
+    { "id": "support", "label": "Support / Relic", "slots": 2 }
+  ],
+  "statFields": [
+    { "key": "power", "label": "PWR", "type": "number" },
+    { "key": "shield", "label": "SHD", "type": "number" },
+    { "key": "cost", "label": "ENERGY", "type": "number" }
+  ],
+  "voiceTriggers": {
+    "play": [
+      "i play",
+      "i summon",
+      "drop card"
+    ],
+    "attack": [
+      "i attack with",
+      "attack"
+    ],
+    "defend": [
+      "i defend with",
+      "shield up"
+    ],
+    "activate": [
+      "i activate",
+      "use power"
+    ],
+    "counter": [
+      "counter",
+      "you just activated"
+    ]
+  },
+  "cardSource": {
+    "type": "custom",
+    "cardBackHint": "nfc-sticker-sleeve"
+  },
+  "vfxTheme": {
+    "primary": "#14b8a6",
+    "secondary": "#f97316",
+    "accent": "#eab308",
+    "danger": "#f43f5e",
+    "defaultSummonVfx": "pixel-materialization",
+    "defaultAttackVfx": "plasma-beam"
+  },
+  "customCards": [
+    {
+      "id": "starter-spark-cat",
+      "nfcUid": "04:AA:BB:CC:DD:EE:01",
+      "name": "Spark Cat",
+      "type": "Creature",
+      "image": "cards/spark-cat.png",
+      "stats": { "power": 30, "shield": 15, "cost": 2 },
+      "effect": "When played, flash cyan LEDs and deal 10 bonus zap damage.",
+      "summonVfx": "summon-circle-rise",
+      "attackVfx": "arc-lightning-bolt",
+      "ledColor": "#06b6d4"
+    },
+    {
+      "id": "starter-cardboard-dragon",
+      "nfcUid": "04:AA:BB:CC:DD:EE:02",
+      "name": "Cardboard Dragon",
+      "type": "Boss",
+      "image": "cards/cardboard-dragon.png",
+      "stats": { "power": 55, "shield": 40, "cost": 5 },
+      "effect": "Breathes holographic fire across the glass toward your opponent.",
+      "summonVfx": "ember-vortex",
+      "attackVfx": "flame-wave",
+      "ledColor": "#f97316"
+    },
+    {
+      "id": "starter-reverse-uno",
+      "nfcUid": "04:AA:BB:CC:DD:EE:03",
+      "name": "Mirror Ward",
+      "type": "Counter",
+      "image": "cards/mirror-ward.png",
+      "stats": { "power": 0, "shield": 35, "cost": 1 },
+      "effect": "Reflect the incoming attack VFX back to the attacker.",
+      "summonVfx": "hex-shield",
+      "attackVfx": "reflect-burst",
+      "ledColor": "#a855f7"
+    }
+  ]
+}

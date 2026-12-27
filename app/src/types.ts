@@ -1,0 +1,139 @@
+export type PlayerId = 'p1' | 'p2';
+
+export type DuelPhase = 'IDLE' | 'SCANNING' | 'SUMMONED' | 'ATTACKING' | 'ACTIVATED';
+
+export type VfxKind = 'scan' | 'summon' | 'attack' | 'counter';
+
+export type SyncMode = 'p2p' | 'local' | 'ws';
+
+export type MirrorMode = 'none' | 'flip-y' | 'flip-x';
+
+export interface ZoneDef {
+  id: string;
+  label: string;
+  slots: number;
+}
+
+export interface StatField {
+  key: string;
+  label: string;
+  type: 'number' | 'string';
+}
+
+export interface VoiceTriggers {
+  play?: string[];
+  attack?: string[];
+  defend?: string[];
+  activate?: string[];
+  counter?: string[];
+  [key: string]: string[] | undefined;
+}
+
+export interface CardSource {
+  type: 'ygoprodeck' | 'scryfall' | 'pokemontcg' | 'playing-cards' | 'custom';
+  apiBaseUrl?: string;
+  cardBackHint?: string;
+}
+
+export interface VfxTheme {
+  primary: string;
+  secondary: string;
+  accent: string;
+  danger?: string;
+  defaultSummonVfx: string;
+  defaultAttackVfx: string;
+}
+
+export interface CustomCardDef {
+  id: string;
+  nfcUid?: string;
+  name: string;
+  type?: string;
+  image?: string;
+  stats: Record<string, string | number>;
+  effect?: string;
+  summonVfx?: string;
+  attackVfx?: string;
+  ledColor?: string;
+}
+
+export interface GameConfig {
+  $schema?: string;
+  id: string;
+  name: string;
+  startingLife: number;
+  lifeVariants?: Record<string, number>;
+  lifeLabel: string;
+  zones: ZoneDef[];
+  statFields: StatField[];
+  voiceTriggers: VoiceTriggers;
+  cardSource: CardSource;
+  vfxTheme: VfxTheme;
+  customCards?: CustomCardDef[];
+}
+
+export interface ActiveCard {
+  id: string;
+  name: string;
+  type?: string;
+  imageUrl?: string;
+  scanThumbUrl?: string;
+  visualHash?: string;
+  stats: Record<string, string | number>;
+  effect?: string;
+  accentColor?: string;
+  nfcUid?: string;
+  source: 'api' | 'offline-fallback' | 'custom';
+}
+
+export interface LibraryCard {
+  id: string;
+  gameId: string;
+  apiSource: CardSource['type'];
+  externalCardId?: string;
+  name: string;
+  type?: string;
+  imageUrl?: string;
+  scanThumbUrl?: string;       // Optional unwarped local thumbnail from glass scan
+  visualHash?: string;         // 64-bit hex perceptual hash (8x8 luma) for offline re-ID
+  stats: Record<string, string | number>;
+  effect?: string;
+  accentColor?: string;
+  categories: string[];
+  nfcUids: string[];           // Normalized uppercase NTAG215 UIDs (0..N)
+  scanCount: number;
+  firstScannedAt: number;
+  lastScannedAt: number;
+  updatedAt: number;
+  source: ActiveCard['source'];
+}
+
+export interface DuelState {
+  gameId: string;
+  variant: string;
+  phase: DuelPhase;
+  turn: PlayerId;
+  life: Record<PlayerId, number>;
+  activeCard: Record<PlayerId, ActiveCard | null>;
+  lastEvent: string;
+}
+
+export interface VfxEvent {
+  id: number;
+  kind: VfxKind;
+  from: PlayerId;
+  color: string;
+  startAt: number;
+}
+
+export type SyncMessage =
+  | { type: 'STATE_SYNC'; state: DuelState }
+  | { type: 'SUMMON_CARD'; player: PlayerId; card: ActiveCard; startAt: number }
+  | { type: 'TRIGGER_VFX'; event: VfxEvent }
+  | { type: 'LIFE_DELTA'; player: PlayerId; delta: number }
+  | { type: 'VOICE_TRIGGER'; player: PlayerId; intent: string; transcript: string; cardQuery?: string }
+  | { type: 'NFC_TAP'; uid: string; owner?: PlayerId }
+  | { type: 'CONSOLE_INPUT'; player: PlayerId; control: string; delta?: number; action?: string }
+  | { type: 'LIBRARY_SYNC'; cards: LibraryCard[] }
+  | { type: 'SCAN_RESULT'; player: PlayerId; artScore: number; matchedCardId?: string; visualHash?: string; ts: number }
+  | { type: 'PING'; ts: number };
