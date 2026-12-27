@@ -7,6 +7,7 @@ const YGO_OFFLINE_FALLBACK: ActiveCard[] = [
     id: '46986414',
     name: 'Dark Magician',
     type: 'Spellcaster / Normal',
+    imageUrl: 'https://images.ygoprodeck.com/images/cards/46986414.jpg',
     stats: { atk: 2500, def: 2100, level: 7, attribute: 'DARK' },
     effect: 'The ultimate wizard in terms of attack and defense.',
     accentColor: '#a855f7',
@@ -16,8 +17,9 @@ const YGO_OFFLINE_FALLBACK: ActiveCard[] = [
     id: '89631139',
     name: 'Blue-Eyes White Dragon',
     type: 'Dragon / Normal',
+    imageUrl: 'https://images.ygoprodeck.com/images/cards/89631139.jpg',
     stats: { atk: 3000, def: 2500, level: 8, attribute: 'LIGHT' },
-    effect: 'This legendary dragon is a powerful engine of destruction.',
+    effect: 'This legendary dragon is a powerful engine of destruction. Virtually invincible, very few have faced this awesome creature and lived to tell the tale.',
     accentColor: '#38bdf8',
     source: 'offline-fallback',
   },
@@ -25,8 +27,9 @@ const YGO_OFFLINE_FALLBACK: ActiveCard[] = [
     id: '44095762',
     name: 'Mirror Force',
     type: 'Trap Card',
+    imageUrl: 'https://images.ygoprodeck.com/images/cards/44095762.jpg',
     stats: { atk: 0, def: 0, level: 0, attribute: 'TRAP' },
-    effect: "Destroy all your opponent's Attack Position monsters.",
+    effect: "When an opponent's monster declares an attack: Destroy all your opponent's Attack Position monsters.",
     accentColor: '#ec4899',
     source: 'offline-fallback',
   },
@@ -37,6 +40,7 @@ const MTG_OFFLINE_FALLBACK: ActiveCard[] = [
     id: 'mtg-lightning-bolt',
     name: 'Lightning Bolt',
     type: 'Instant',
+    imageUrl: 'https://cards.scryfall.io/normal/front/7/7/77c6fa74-5543-42ac-9ead-0e890b188e99.jpg',
     stats: { power: '3 DMG', toughness: '-', manaCost: '{R}', typeLine: 'Instant' },
     effect: 'Lightning Bolt deals 3 damage to any target.',
     accentColor: '#f97316',
@@ -46,6 +50,7 @@ const MTG_OFFLINE_FALLBACK: ActiveCard[] = [
     id: 'mtg-shivan-dragon',
     name: 'Shivan Dragon',
     type: 'Creature — Dragon',
+    imageUrl: 'https://cards.scryfall.io/normal/front/1/f/1fcff1e0-2745-448d-a27b-e31719e222e9.jpg',
     stats: { power: '5', toughness: '5', manaCost: '{4}{R}{R}', typeLine: 'Creature — Dragon' },
     effect: 'Flying. {R}: Shivan Dragon gets +1/+0 until end of turn.',
     accentColor: '#ef4444',
@@ -55,6 +60,7 @@ const MTG_OFFLINE_FALLBACK: ActiveCard[] = [
     id: 'mtg-counterspell',
     name: 'Counterspell',
     type: 'Instant',
+    imageUrl: 'https://cards.scryfall.io/normal/front/4/f/4f616706-ec97-4923-bb1e-11a69fbaa1f8.jpg',
     stats: { power: '-', toughness: '-', manaCost: '{U}{U}', typeLine: 'Instant' },
     effect: 'Counter target spell.',
     accentColor: '#3b82f6',
@@ -67,8 +73,9 @@ const POKEMON_OFFLINE_FALLBACK: ActiveCard[] = [
     id: 'pkmn-charizard',
     name: 'Charizard',
     type: 'Pokémon · Stage 2',
-    stats: { hp: 180, types: 'Fire', stage: 'Stage 2', attack: 'Fire Spin (150)' },
-    effect: 'Discard 2 Fire Energy attached to this Pokémon.',
+    imageUrl: 'https://images.pokemontcg.io/base1/4_hires.png',
+    stats: { hp: 120, types: 'Fire', stage: 'Stage 2', attack: 'Fire Spin (100)' },
+    effect: '[Ability] Energy Burn: As often as you like during your turn, you may turn all Energy attached to Charizard into Fire Energy. Fire Spin (100): Discard 2 Energy cards attached to Charizard.',
     accentColor: '#f97316',
     source: 'offline-fallback',
   },
@@ -76,8 +83,9 @@ const POKEMON_OFFLINE_FALLBACK: ActiveCard[] = [
     id: 'pkmn-pikachu',
     name: 'Pikachu',
     type: 'Pokémon · Basic',
-    stats: { hp: 70, types: 'Lightning', stage: 'Basic', attack: 'Thunderbolt (50)' },
-    effect: 'A classic electric surge from the bench to the active spot.',
+    imageUrl: 'https://images.pokemontcg.io/base1/58_hires.png',
+    stats: { hp: 40, types: 'Lightning', stage: 'Basic', attack: 'Thunder Jolt (30)' },
+    effect: 'Gnaw (10). Thunder Jolt (30): Flip a coin. If tails, Pikachu does 10 damage to itself.',
     accentColor: '#facc15',
     source: 'offline-fallback',
   },
@@ -85,8 +93,9 @@ const POKEMON_OFFLINE_FALLBACK: ActiveCard[] = [
     id: 'pkmn-mewtwo',
     name: 'Mewtwo',
     type: 'Pokémon · Basic',
-    stats: { hp: 130, types: 'Psychic', stage: 'Basic', attack: 'Psystrike (90)' },
-    effect: 'Deals damage unaffected by Resistance.',
+    imageUrl: 'https://images.pokemontcg.io/base1/10_hires.png',
+    stats: { hp: 60, types: 'Psychic', stage: 'Basic', attack: 'Psychic (10)' },
+    effect: 'Psychic (10+): Does 10 damage plus 10 more damage for each Energy card attached to the Defending Pokémon. Barrier: Discard 1 Psychic Energy to prevent all effects of attacks next turn.',
     accentColor: '#a855f7',
     source: 'offline-fallback',
   },
@@ -267,7 +276,7 @@ export async function lookupCard(game: GameConfig, query: string): Promise<Activ
           id: String(c.id),
           name: c.name,
           type: c.type,
-          imageUrl: c.card_images?.[0]?.image_url_cropped ?? c.card_images?.[0]?.image_url,
+          imageUrl: c.card_images?.[0]?.image_url ?? c.card_images?.[0]?.image_url_cropped,
           stats: {
             atk: c.atk ?? '-',
             def: c.def ?? '-',
@@ -309,19 +318,35 @@ export async function lookupCard(game: GameConfig, query: string): Promise<Activ
         toughness?: string;
         mana_cost?: string;
         image_uris?: { art_crop?: string; normal?: string };
+        card_faces?: Array<{
+          name?: string;
+          oracle_text?: string;
+          image_uris?: { art_crop?: string; normal?: string };
+        }>;
       };
+      const fullImg =
+        c.image_uris?.normal ??
+        c.card_faces?.[0]?.image_uris?.normal ??
+        c.image_uris?.art_crop ??
+        c.card_faces?.[0]?.image_uris?.art_crop;
+      const oracle =
+        c.oracle_text ??
+        c.card_faces
+          ?.map((f) => `${f.name ?? ''}: ${f.oracle_text ?? ''}`.trim())
+          .filter(Boolean)
+          .join(' // ');
       return {
         id: c.id,
         name: c.name,
         type: c.type_line,
-        imageUrl: c.image_uris?.art_crop ?? c.image_uris?.normal,
+        imageUrl: fullImg,
         stats: {
           power: c.power ?? '-',
           toughness: c.toughness ?? '-',
           manaCost: c.mana_cost ?? '-',
           typeLine: c.type_line ?? '-',
         },
-        effect: c.oracle_text,
+        effect: oracle,
         accentColor: game.vfxTheme.primary,
         source: 'api',
       };
@@ -354,7 +379,9 @@ export async function lookupCard(game: GameConfig, query: string): Promise<Activ
           subtypes?: string[];
           hp?: string;
           types?: string[];
-          attacks?: Array<{ name: string; damage?: string }>;
+          abilities?: Array<{ name: string; text?: string }>;
+          attacks?: Array<{ name: string; damage?: string; text?: string }>;
+          weaknesses?: Array<{ type: string; value?: string }>;
           images?: { large?: string; small?: string };
         }>;
       };
@@ -362,6 +389,20 @@ export async function lookupCard(game: GameConfig, query: string): Promise<Activ
       if (c) {
         const atk = c.attacks?.[0];
         const atkText = atk ? `${atk.name}${atk.damage ? ` (${atk.damage})` : ''}` : '-';
+        const descParts: string[] = [];
+        for (const ab of c.abilities ?? []) {
+          descParts.push(`[Ability] ${ab.name}${ab.text ? `: ${ab.text}` : ''}`);
+        }
+        for (const a of c.attacks ?? []) {
+          descParts.push(
+            `${a.name}${a.damage ? ` (${a.damage})` : ''}${a.text ? `: ${a.text}` : ''}`,
+          );
+        }
+        if (c.weaknesses && c.weaknesses.length > 0) {
+          descParts.push(
+            `Weakness: ${c.weaknesses.map((w) => `${w.type} ${w.value ?? ''}`.trim()).join(', ')}`,
+          );
+        }
         return {
           id: c.id,
           name: c.name,
@@ -373,6 +414,7 @@ export async function lookupCard(game: GameConfig, query: string): Promise<Activ
             stage: c.subtypes?.[0] ?? c.supertype ?? '-',
             attack: atkText,
           },
+          effect: descParts.join(' | ') || undefined,
           accentColor: game.vfxTheme.primary,
           source: 'api',
         };

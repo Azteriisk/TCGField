@@ -22,7 +22,7 @@ export default defineConfig({
         display: 'standalone',
         orientation: 'landscape',
         background_color: '#000000',
-        theme_color: '#EFECE6',
+        theme_color: '#111110',
         icons: [
           {
             src: 'pwa-192x192.png',

@@ -164,3 +164,22 @@ Both `games/*/game.json` (`vfxTheme.defaultEffects`, `customCards[].model3d`, `c
 - **8 Procedural / GLSL VFX Presets (`vfxShaders.ts`):** `portal-vortex`, `ring-burst`, `beam-lance`, `slash-arc`, `lightning-strike`, `shield-hex`, `arcane-pulse`, and `flame-nova` — synced identically across both phones via `VfxEvent.preset` and `VfxEvent.color`.
 - **9 Procedural Web Audio SFX Presets (`sfx.ts`) + Custom Audio URLs:** `synth-chime`, `portal-whoosh`, `laser-beam`, `blade-slash`, `thunder-crack`, `shield-bell`, `arcane-activate`, `heavy-impact`, and `shutter-click` — with per-action `customAudioUrl` override (`.mp3`/`.wav`/`.ogg`) that gracefully falls back to the selected procedural synth if blocked or offline.
 - **Override Resolution Order:** `card.effects[action]` → `game.vfxTheme.defaultEffects[action]` → built-in action default.
+
+---
+
+## 7. 5-Tier Card Visual Priority, Dark Instrument UI & 1v1 Rules Engine
+
+### 5-Tier Card Visual Priority Cascade (`HologramStage.tsx`)
+Every card rendered on the true 3D slab (`BoxGeometry(1.9, 2.66, 0.055)`, `NormalBlending` `SLAB_FACE_FRAG` to keep real artwork razor sharp) resolves in strict priority order:
+1. **3D model + animations** (`model3d-animated`) — `.glb`/`.gltf` with `AnimationMixer` clips.
+2. **3D model alone** (`model3d-static`) — static `.glb`/`.gltf` normalized above the emitter.
+3. **Real full card graphic from API** (`api-card-3d`) — Scryfall (`cards.scryfall.io`) and Pokémon TCG (`images.pokemontcg.io`) load directly as WebGL textures (`Access-Control-Allow-Origin: *`). Hosts without WebGL CORS headers (such as `images.ygoprodeck.com`) automatically fall back to a synchronized 3D-perspective HTML card layer (`.cors-3d-card`) inside the mirrored `.projection-layer`.
+4. **Clarity-enhanced unwarped camera scan** (`scan-enhanced-3d`) — 3rd–97th luma percentile stretch + 3×3 unsharp mask (`enhanceCanvasForProjection` in `cardScanner.ts`).
+5. **Reconstructed procedural card** (`procedural-card-3d`) — high-DPI `630 × 880` card displaying title, type, full wrapped card description/effect text, and stats.
+
+> **Exception — Standard 52-Card Playing Cards (`playing-cards`):** Uses a custom **Dark Field Instrument Vector Deck** (`#121211` matte carbon stock, Vermilion `#FF5422` Hearts/Diamonds, Warm Bone `#F5F2EA` + Brass `#E5A93B` Spades/Clubs, authentic 2–10 pip grids, Ace degree-tick reticle, J/Q/K geometric court medallions, and Joker `WILD` crest) to match the instrument UI directly.
+
+### Industrial Dark Mode & 1v1 Rules Engine (`rulesEngine.ts`)
+- **Anodized Carbon Dark Mode:** Warm matte carbon (`#111110` / `#1A1A18`), warm bone ink (`#F2EFE9`), and International Vermilion (`#FF5422`) across the Lobby, dialogs, and bridge schematic, with pure `#000000` scoped to `.arena` for Pepper's Ghost glass reflection.
+- **Editable Card Descriptions:** Card effect text is pulled from APIs (`effect`, including Pokémon attacks/abilities and Scryfall `card_faces`) and editable in both `ActionDialog` (quick custom cards) and `LibraryDialog` (persisted in IndexedDB).
+- **Stateful 1v1 Action & Trigger Tracking:** `rulesEngine.ts` tracks turn number, step (`DRAW` → `MAIN` → `BATTLE` → `END`), Attack/Defense 90° slab rotation, graveyards, action log, and trigger prompts (`activePrompt`) across Yu-Gi-Oh! (ATK/DEF/direct/piercing/double-KO/trap prompts), MTG (power/toughness, Flying/Trample/Lifelink/Deathtouch/tap), Pokémon (attack damage, KO, prize counter), Playing Cards (rank compare / War), and custom cards.

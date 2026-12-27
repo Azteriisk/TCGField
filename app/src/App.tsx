@@ -25,6 +25,15 @@ import {
 } from './library/cardLibrary';
 import { ParallaxTracker, type HeadPose } from './parallax/parallaxTracker';
 import {
+  advanceTurnStep,
+  extractCardMechanics,
+  resolveActivateEffect,
+  resolveAttackRule,
+  resolveDefendToggle,
+  resolveSummonRule,
+  type RuleResolution,
+} from './rules/rulesEngine';
+import {
   DirectP2PTransport,
   SameDeviceTransport,
   WebSocketTransport,
@@ -34,6 +43,7 @@ import {
 import type {
   ActionEffectOverride,
   ActiveCard,
+  CardVisualTier,
   DuelState,
   LibraryCard,
   MirrorMode,
@@ -59,10 +69,30 @@ function createInitialState(gameId: string, variant?: string): DuelState {
     variant: variant ?? 'standard',
     phase: 'IDLE',
     turn: 'p1',
+    turnNumber: 1,
+    step: 'MAIN',
     life: { p1: life, p2: life },
     activeCard: { p1: null, p2: null },
+    graveyard: { p1: [], p2: [] },
+    actionLog: [],
+    activePrompt: null,
     lastEvent: 'STANDBY — SCAN OR SUMMON',
   };
+}
+
+function formatVisualTierBadge(tier: CardVisualTier, gameCardSource: string): string {
+  switch (tier) {
+    case 'model3d-animated':
+      return '3D ANIM';
+    case 'model3d-static':
+      return '3D MODEL';
+    case 'api-card-3d':
+      return gameCardSource === 'playing-cards' ? 'DECK ART' : 'API CARD';
+    case 'scan-enhanced-3d':
+      return 'SCAN ENH';
+    default:
+      return 'CARD TEXT';
+  }
 }
 
 function randomRoomCode(): string {
@@ -127,6 +157,8 @@ export function App() {
   const [headOffset, setHeadOffset] = useState<{ x: number; y: number } | null>(null);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [controlsPinned, setControlsPinned] = useState(false);
+  const [visualTier, setVisualTier] = useState<CardVisualTier>('procedural-card-3d');
+  const [corsCardImageUrl, setCorsCardImageUrl] = useState<string | null>(null);
 
   const transportRef = useRef<RoomTransport | null>(null);
   const voiceRef = useRef<VoiceEngine | null>(null);
@@ -208,8 +240,15 @@ export function App() {
     setSfxEnabled(next);
   }, [sfxOn]);
 
+  const duelRef = useRef(duel);
+  duelRef.current = duel;
+
   const enemyId: PlayerId = player === 'p1' ? 'p2' : 'p1';
   const myCard = duel.activeCard[player] ?? duel.activeCard[enemyId];
+  const cardMechanics = useMemo(
+    () => (myCard ? extractCardMechanics(game.id, myCard) : null),
+    [game.id, myCard],
+  );
 
   const resolveActionEffect = useCallback(
     (kind: VfxKind, card?: ActiveCard | null): ActionEffectOverride => {
@@ -264,14 +303,38 @@ export function App() {
     [duel.activeCard, resolveActionEffect, sendMsg, triggerShake],
   );
 
+  const flashLifeChange = useCallback((targetPlayer: PlayerId, delta: number) => {
+    playLifeTick(delta >= 0);
+    setLifePop((prev) => ({ ...prev, [targetPlayer]: prev[targetPlayer] + 1 }));
+    const fid = deltaIdRef.current++;
+    setDeltaFlash((prev) => ({ ...prev, [targetPlayer]: { id: fid, delta } }));
+    window.setTimeout(() => {
+      setDeltaFlash((prev) =>
+        prev[targetPlayer]?.id === fid ? { ...prev, [targetPlayer]: null } : prev,
+      );
+    }, 920);
+  }, []);
+
+  const applyRuleResolution = useCallback(
+    (res: RuleResolution, broadcast = true) => {
+      const nextLife = { ...res.next.life };
+      for (const ch of res.lifeChanges) {
+        nextLife[ch.player] = Math.max(0, nextLife[ch.player] + ch.delta);
+        flashLifeChange(ch.player, ch.delta);
+      }
+      const finalState: DuelState = { ...res.next, life: nextLife };
+      setDuel(finalState);
+      if (broadcast) {
+        sendMsg({ type: 'STATE_SYNC', state: finalState });
+      }
+    },
+    [flashLifeChange, sendMsg],
+  );
+
   const handleSummon = useCallback(
     (targetPlayer: PlayerId, card: ActiveCard, broadcast = true) => {
-      setDuel((prev) => ({
-        ...prev,
-        phase: 'SUMMONED',
-        activeCard: { ...prev.activeCard, [targetPlayer]: card },
-        lastEvent: `${targetPlayer.toUpperCase()} // ${card.name}`,
-      }));
+      const { next } = resolveSummonRule(duelRef.current, game, targetPlayer, card);
+      setDuel(next);
       fireVfx('summon', targetPlayer, card.accentColor ?? '#FF5422', false, card);
       if (broadcast) {
         void upsertScannedCard(game, card, {
@@ -279,28 +342,51 @@ export function App() {
           scanThumbUrl: card.scanThumbUrl,
         }).then(() => refreshLibraryCount());
         sendMsg({ type: 'SUMMON_CARD', player: targetPlayer, card, startAt: Date.now() + 80 });
+        sendMsg({ type: 'STATE_SYNC', state: next });
       }
     },
     [fireVfx, game, refreshLibraryCount, sendMsg],
   );
 
+  const handleAttackAction = useCallback(
+    (actor: PlayerId = player, attackIndex = 0) => {
+      const res = resolveAttackRule(duelRef.current, game, actor, attackIndex);
+      applyRuleResolution(res, true);
+      fireVfx('attack', actor);
+    },
+    [applyRuleResolution, fireVfx, game, player],
+  );
+
+  const handleDefendAction = useCallback(
+    (actor: PlayerId = player) => {
+      const { next } = resolveDefendToggle(duelRef.current, game, actor);
+      setDuel(next);
+      sendMsg({ type: 'STATE_SYNC', state: next });
+      fireVfx('defend', actor);
+    },
+    [fireVfx, game, player, sendMsg],
+  );
+
+  const handleActivateAction = useCallback(
+    (actor: PlayerId = player) => {
+      const res = resolveActivateEffect(duelRef.current, game, actor);
+      applyRuleResolution(res, true);
+      fireVfx('activate', actor);
+    },
+    [applyRuleResolution, fireVfx, game, player],
+  );
+
   const handleLifeDelta = useCallback(
     (targetPlayer: PlayerId, delta: number, broadcast = true) => {
-      playLifeTick(delta >= 0);
+      flashLifeChange(targetPlayer, delta);
       setDuel((prev) => ({
         ...prev,
         life: { ...prev.life, [targetPlayer]: Math.max(0, prev.life[targetPlayer] + delta) },
         lastEvent: `${targetPlayer.toUpperCase()} ${delta >= 0 ? '+' : ''}${delta} ${game.lifeLabel}`,
       }));
-      setLifePop((prev) => ({ ...prev, [targetPlayer]: prev[targetPlayer] + 1 }));
-      const fid = deltaIdRef.current++;
-      setDeltaFlash((prev) => ({ ...prev, [targetPlayer]: { id: fid, delta } }));
-      window.setTimeout(() => {
-        setDeltaFlash((prev) => (prev[targetPlayer]?.id === fid ? { ...prev, [targetPlayer]: null } : prev));
-      }, 920);
       if (broadcast) sendMsg({ type: 'LIFE_DELTA', player: targetPlayer, delta });
     },
-    [game.lifeLabel, sendMsg],
+    [flashLifeChange, game.lifeLabel, sendMsg],
   );
 
   const attachTransport = useCallback(
@@ -408,17 +494,14 @@ export function App() {
           cardQuery: cmd.cardQuery,
         });
         if (cmd.intent === 'attack') {
-          setDuel((prev) => ({ ...prev, phase: 'ATTACKING', lastEvent: cmd.transcript }));
-          fireVfx('attack', player);
+          handleAttackAction(player);
         } else if (cmd.intent === 'defend') {
-          setDuel((prev) => ({ ...prev, phase: 'ACTIVATED', lastEvent: cmd.transcript }));
-          fireVfx('defend', player);
+          handleDefendAction(player);
         } else if (cmd.intent === 'counter') {
-          setDuel((prev) => ({ ...prev, phase: 'ACTIVATED', lastEvent: cmd.transcript }));
+          setDuel((prev) => ({ ...prev, phase: 'ACTIVATED', activePrompt: null, lastEvent: cmd.transcript }));
           fireVfx('counter', player);
         } else if (cmd.intent === 'activate' && !cmd.cardQuery) {
-          setDuel((prev) => ({ ...prev, phase: 'ACTIVATED', lastEvent: cmd.transcript }));
-          fireVfx('activate', player);
+          handleActivateAction(player);
         } else if (cmd.cardQuery) {
           void lookupCard(game, cmd.cardQuery).then((card) => handleSummon(player, card));
         } else {
@@ -435,7 +518,7 @@ export function App() {
     );
     voiceRef.current = engine;
     return () => engine.stop();
-  }, [fireVfx, game, handleSummon, player, sendMsg]);
+  }, [fireVfx, game, handleActivateAction, handleAttackAction, handleDefendAction, handleSummon, player, sendMsg]);
 
   useEffect(() => {
     voiceRef.current?.setGame(game);
@@ -496,14 +579,10 @@ export function App() {
     setView('arena');
   };
 
-  const toggleTurn = () => {
+  const handleStepOrTurn = (endTurn: boolean) => {
     playKeyClick();
     setDuel((prev) => {
-      const next: DuelState = {
-        ...prev,
-        turn: prev.turn === 'p1' ? 'p2' : 'p1',
-        lastEvent: `TURN -> ${prev.turn === 'p1' ? 'P2' : 'P1'}`,
-      };
+      const next = advanceTurnStep(prev, endTurn);
       sendMsg({ type: 'STATE_SYNC', state: next });
       return next;
     });
@@ -720,10 +799,27 @@ export function App() {
           player={player}
           phase={duel.phase}
           activeCard={myCard}
+          cardPosition={myCard?.position ?? 'attack'}
           vfxEvent={vfxEvent}
           mirrorMode="none"
           headOffset={parallaxOn ? headOffset : null}
+          onVisualTierChange={(tier, corsUrl) => {
+            setVisualTier(tier);
+            setCorsCardImageUrl(corsUrl ?? null);
+          }}
         />
+
+        {/* CORS-safe 3D HTML Card Layer for APIs that block WebGL texture CORS (e.g. YGOProDeck) */}
+        {corsCardImageUrl && myCard && (
+          <div className="cors-3d-card-wrap" aria-hidden="true">
+            <div
+              className={`cors-3d-card ${myCard.position === 'defense' ? 'defense' : ''}`}
+              style={myCard.accentColor ? { borderColor: myCard.accentColor } : undefined}
+            >
+              <img src={corsCardImageUrl} alt="" referrerPolicy="no-referrer" />
+            </div>
+          </div>
+        )}
 
         {showScanFlash && <div className="scan-flash" aria-hidden="true" />}
 
@@ -734,12 +830,12 @@ export function App() {
                 YOU ({player.toUpperCase()}) · {game.lifeLabel}
               </div>
               <div className="life-val-row">
-                <div key={lifePop[player]} className="life-val pop">
+                <div key={`life-${lifePop[player]}`} className="life-val pop">
                   {duel.life[player]}
                 </div>
                 {deltaFlash[player] && (
                   <span
-                    key={deltaFlash[player]!.id}
+                    key={`delta-${deltaFlash[player]!.id}`}
                     className={deltaFlash[player]!.delta >= 0 ? 'delta-tag pos' : 'delta-tag neg'}
                   >
                     {deltaFlash[player]!.delta >= 0 ? '+' : ''}
@@ -750,7 +846,9 @@ export function App() {
             </div>
 
             <div className="hud-center-stack">
-              <div className="turn-chip">TURN: {duel.turn.toUpperCase()}</div>
+              <div className="turn-chip">
+                T{duel.turnNumber ?? 1} · {duel.step ?? 'MAIN'} · {duel.turn.toUpperCase()}
+              </div>
               <div
                 className={`phase-badge ${
                   duel.phase === 'SCANNING' ? 'scanning' : duel.phase === 'ATTACKING' ? 'attacking' : ''
@@ -767,14 +865,14 @@ export function App() {
               <div className="life-val-row">
                 {deltaFlash[enemyId] && (
                   <span
-                    key={deltaFlash[enemyId]!.id}
+                    key={`delta-${deltaFlash[enemyId]!.id}`}
                     className={deltaFlash[enemyId]!.delta >= 0 ? 'delta-tag pos' : 'delta-tag neg'}
                   >
                     {deltaFlash[enemyId]!.delta >= 0 ? '+' : ''}
                     {deltaFlash[enemyId]!.delta}
                   </span>
                 )}
-                <div key={lifePop[enemyId]} className="life-val pop">
+                <div key={`life-${lifePop[enemyId]}`} className="life-val pop">
                   {duel.life[enemyId]}
                 </div>
               </div>
@@ -783,20 +881,53 @@ export function App() {
 
           <div className="hud-bottom">
             <div className="card-readout">
-              <div className="card-name">{myCard ? myCard.name : duel.lastEvent}</div>
-              {myCard ? (
-                <div className="stat-strip">
-                  {game.statFields.map((sf) => {
-                    const val = myCard.stats[sf.key];
-                    if (val === undefined || val === null || val === '') return null;
-                    return (
-                      <span key={sf.key} className="stat-box">
-                        <strong>{sf.label}</strong>
-                        {String(val)}
+              <div className="row-between wrap" style={{ gap: 6 }}>
+                <div className="card-name">{myCard ? myCard.name : duel.lastEvent}</div>
+                {myCard && (
+                  <div className="row-gap" style={{ gap: 4 }}>
+                    <span className="tier-badge">
+                      {formatVisualTierBadge(visualTier, game.cardSource.type)}
+                    </span>
+                    {(game.id === 'yugioh' || game.id === 'mtg') && (
+                      <span className="tier-badge">
+                        {myCard.position === 'defense'
+                          ? game.id === 'mtg'
+                            ? 'BLK'
+                            : 'DEF'
+                          : 'ATK'}
                       </span>
-                    );
-                  })}
-                </div>
+                    )}
+                    {game.id === 'pokemon' && (myCard.damageTaken ?? 0) > 0 && (
+                      <span className="tier-badge">DMG {myCard.damageTaken}</span>
+                    )}
+                  </div>
+                )}
+              </div>
+              {myCard ? (
+                <>
+                  <div className="stat-strip">
+                    {game.statFields.map((sf) => {
+                      const val = myCard.stats[sf.key];
+                      if (val === undefined || val === null || val === '') return null;
+                      return (
+                        <span key={sf.key} className="stat-box">
+                          <strong>{sf.label}</strong>
+                          {String(val)}
+                        </span>
+                      );
+                    })}
+                  </div>
+                  {myCard.effect && <div className="card-effect-text">{myCard.effect}</div>}
+                  {cardMechanics && cardMechanics.keywords.length > 0 && (
+                    <div className="row-gap wrap" style={{ gap: 4 }}>
+                      {cardMechanics.keywords.slice(0, 4).map((kw) => (
+                        <span key={kw} className="mech-chip">
+                          {kw}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </>
               ) : (
                 voiceNote && <div className="life-tag">{voiceNote}</div>
               )}
@@ -813,9 +944,48 @@ export function App() {
           revealControls();
         }}
       >
-        <div className="touch-hint">
-          TOUCH CONTROLS · UN-MIRRORED · {controlsPinned ? 'PINNED' : 'AUTO-HIDES IN 4S'} · TAP
-          SCREEN TO WAKE
+        {duel.activePrompt && (
+          <div className="rule-prompt-bar" role="status">
+            <span>
+              <strong>{duel.activePrompt.title}:</strong> {duel.activePrompt.detail}
+            </span>
+            <div className="row-gap" style={{ gap: 5 }}>
+              <button
+                type="button"
+                className="dock-btn primary"
+                onClick={() => {
+                  const act = duel.activePrompt?.suggestedAction ?? 'activate';
+                  if (act === 'counter') {
+                    setDuel((prev) => ({ ...prev, activePrompt: null, phase: 'ACTIVATED' }));
+                    fireVfx('counter', player);
+                  } else {
+                    handleActivateAction(player);
+                  }
+                }}
+              >
+                {duel.activePrompt.suggestedAction === 'counter' ? 'COUNTER' : 'ACTIVATE'}
+              </button>
+              <button
+                type="button"
+                className="dock-btn ghost"
+                onClick={() => setDuel((prev) => ({ ...prev, activePrompt: null }))}
+              >
+                DISMISS
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="row-between wrap" style={{ gap: 8 }}>
+          <div className="touch-hint">
+            TOUCH CONTROLS · UN-MIRRORED · {controlsPinned ? 'PINNED' : 'AUTO-HIDES 4S'} · GY{' '}
+            {duel.graveyard?.p1.length ?? 0}/{duel.graveyard?.p2.length ?? 0}
+          </div>
+          {duel.actionLog?.[0] && (
+            <div className="rule-log-line" title={duel.actionLog[0].summary}>
+              [{duel.actionLog[0].summary}]
+            </div>
+          )}
         </div>
 
         <div className="touch-row">
@@ -847,36 +1017,30 @@ export function App() {
           >
             OPP +{lifeStep}
           </button>
-          <button type="button" className="dock-btn" onClick={toggleTurn}>
+          <button type="button" className="dock-btn" onClick={() => handleStepOrTurn(false)}>
+            NEXT STEP
+          </button>
+          <button type="button" className="dock-btn" onClick={() => handleStepOrTurn(true)}>
             END TURN
           </button>
           <button
             type="button"
             className="dock-btn primary"
-            onClick={() => {
-              setDuel((prev) => ({ ...prev, phase: 'ATTACKING' }));
-              fireVfx('attack', player);
-            }}
+            onClick={() => handleAttackAction(player)}
           >
             ATK
           </button>
           <button
             type="button"
             className="dock-btn"
-            onClick={() => {
-              setDuel((prev) => ({ ...prev, phase: 'ACTIVATED' }));
-              fireVfx('defend', player);
-            }}
+            onClick={() => handleDefendAction(player)}
           >
             DEF
           </button>
           <button
             type="button"
             className="dock-btn"
-            onClick={() => {
-              setDuel((prev) => ({ ...prev, phase: 'ACTIVATED' }));
-              fireVfx('activate', player);
-            }}
+            onClick={() => handleActivateAction(player)}
           >
             ACT
           </button>
@@ -884,7 +1048,7 @@ export function App() {
             type="button"
             className="dock-btn"
             onClick={() => {
-              setDuel((prev) => ({ ...prev, phase: 'ACTIVATED' }));
+              setDuel((prev) => ({ ...prev, phase: 'ACTIVATED', activePrompt: null }));
               fireVfx('counter', player);
             }}
           >

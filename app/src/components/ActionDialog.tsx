@@ -31,6 +31,7 @@ export function ActionDialog({
   const [customName, setCustomName] = useState('');
   const [customStat1, setCustomStat1] = useState('40');
   const [customStat2, setCustomStat2] = useState('25');
+  const [customEffect, setCustomEffect] = useState('');
   const [customUid, setCustomUid] = useState('');
   const [customModelUrl, setCustomModelUrl] = useState('');
   const [customColor, setCustomColor] = useState(game.vfxTheme.primary);
@@ -113,6 +114,7 @@ export function ActionDialog({
         [firstStat]: Number.isNaN(Number(customStat1)) ? customStat1 : Number(customStat1),
         [secondStat]: Number.isNaN(Number(customStat2)) ? customStat2 : Number(customStat2),
       },
+      effect: customEffect.trim() || undefined,
       ledColor: customColor,
       model3d: customModelUrl.trim() ? { url: customModelUrl.trim(), scale: 1 } : undefined,
     };
@@ -124,12 +126,14 @@ export function ActionDialog({
       name: cardDef.name,
       type: cardDef.type,
       stats: cardDef.stats,
+      effect: cardDef.effect,
       accentColor: cardDef.ledColor,
       nfcUid: cardDef.nfcUid,
       model3d: cardDef.model3d,
       source: 'custom',
     });
     setCustomName('');
+    setCustomEffect('');
     setCustomUid('');
     setCustomModelUrl('');
     setNote('Saved custom card locally!');
@@ -309,6 +313,14 @@ export function ActionDialog({
             placeholder={game.statFields[1]?.label ?? 'Stat 2'}
           />
         </div>
+        <textarea
+          className="code-box"
+          rows={3}
+          value={customEffect}
+          onChange={(e) => setCustomEffect(e.target.value)}
+          placeholder="Card description / attacks / trigger effects (used for rules tracking & card face)..."
+          aria-label="Custom card description"
+        />
         <input
           type="text"
           className="text-input"

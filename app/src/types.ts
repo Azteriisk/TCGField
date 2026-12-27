@@ -114,6 +114,46 @@ export interface GameConfig {
   customCards?: CustomCardDef[];
 }
 
+export type CardVisualTier =
+  | 'model3d-animated'
+  | 'model3d-static'
+  | 'api-card-3d'
+  | 'scan-enhanced-3d'
+  | 'procedural-card-3d';
+
+export type TurnStep = 'DRAW' | 'MAIN' | 'BATTLE' | 'END';
+
+export type CardPosition = 'attack' | 'defense';
+
+export interface ParsedAttackOption {
+  name: string;
+  damage: number;
+  cost?: string;
+  text?: string;
+}
+
+export interface CardMechanics {
+  cardClass: 'monster' | 'spell' | 'trap' | 'creature' | 'instant' | 'pokemon' | 'playing-card' | 'custom';
+  keywords: string[];
+  triggers: string[];          // Detected trigger hints (e.g. "On Summon", "Once Per Turn", "On Opponent Attack")
+  attacks: ParsedAttackOption[];
+}
+
+export interface MatchLogEntry {
+  id: number;
+  turn: number;
+  actor: PlayerId;
+  summary: string;
+  ts: number;
+}
+
+export interface RulePrompt {
+  id: number;
+  title: string;
+  detail: string;
+  suggestedAction?: VfxKind;
+}
+
 export interface ActiveCard {
   id: string;
   name: string;
@@ -127,6 +167,10 @@ export interface ActiveCard {
   nfcUid?: string;
   model3d?: Model3DConfig;
   effects?: CardEffectsMap;
+  position?: CardPosition;
+  tapped?: boolean;
+  damageTaken?: number;
+  usedEffectThisTurn?: boolean;
   source: 'api' | 'offline-fallback' | 'custom';
 }
 
@@ -159,8 +203,13 @@ export interface DuelState {
   variant: string;
   phase: DuelPhase;
   turn: PlayerId;
+  turnNumber: number;
+  step: TurnStep;
   life: Record<PlayerId, number>;
   activeCard: Record<PlayerId, ActiveCard | null>;
+  graveyard: Record<PlayerId, ActiveCard[]>;
+  actionLog: MatchLogEntry[];
+  activePrompt: RulePrompt | null;
   lastEvent: string;
 }
 

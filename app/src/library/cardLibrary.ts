@@ -305,7 +305,7 @@ export async function updateCardCategories(cardId: string, categories: string[])
 
 export async function updateCardMediaAndEffects(
   cardId: string,
-  patch: { model3d?: Model3DConfig; effects?: CardEffectsMap },
+  patch: { model3d?: Model3DConfig; effects?: CardEffectsMap; effect?: string },
 ): Promise<LibraryCard | null> {
   const existing = await getRaw(cardId);
   if (!existing) return null;
@@ -313,6 +313,19 @@ export async function updateCardMediaAndEffects(
     ...existing,
     model3d: patch.model3d && patch.model3d.url.trim() ? patch.model3d : undefined,
     effects: patch.effects && Object.keys(patch.effects).length > 0 ? patch.effects : undefined,
+    effect: patch.effect !== undefined ? (patch.effect.trim() || undefined) : existing.effect,
+    updatedAt: Date.now(),
+  };
+  await putRaw(updated);
+  return updated;
+}
+
+export async function updateCardDescription(cardId: string, effect: string): Promise<LibraryCard | null> {
+  const existing = await getRaw(cardId);
+  if (!existing) return null;
+  const updated: LibraryCard = {
+    ...existing,
+    effect: effect.trim() || undefined,
     updatedAt: Date.now(),
   };
   await putRaw(updated);

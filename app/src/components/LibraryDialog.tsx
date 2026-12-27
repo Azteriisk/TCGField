@@ -84,6 +84,7 @@ export function LibraryDialog({
   const [fxActionTab, setFxActionTab] = useState<Record<string, VfxKind>>({});
   const [modelDrafts, setModelDrafts] = useState<Record<string, Model3DConfig>>({});
   const [effectsDrafts, setEffectsDrafts] = useState<Record<string, CardEffectsMap>>({});
+  const [effectTextDrafts, setEffectTextDrafts] = useState<Record<string, string>>({});
 
   const loadCards = useCallback(async () => {
     const all = await listLibraryCards();
@@ -294,11 +295,14 @@ export function LibraryDialog({
   const handleSaveFxAndModel = async (card: LibraryCard) => {
     const m = getModelDraft(card);
     const fx = getEffectsDraft(card);
+    const effectText =
+      effectTextDrafts[card.id] !== undefined ? effectTextDrafts[card.id] : card.effect;
     await updateCardMediaAndEffects(card.id, {
       model3d: m.url.trim() ? { ...m, url: m.url.trim() } : undefined,
       effects: fx,
+      effect: effectText?.trim() || undefined,
     });
-    setNotice(`Saved 3D model & custom FX/sound settings for "${card.name}".`);
+    setNotice(`Saved description, 3D model & FX/sound for "${card.name}".`);
     await loadCards();
     onLibraryChanged();
   };
@@ -497,6 +501,7 @@ export function LibraryDialog({
                       <span>Scanned {card.scanCount}×</span>
                       {statPreview && <span>{statPreview}</span>}
                     </div>
+                    {card.effect && <p className="lib-effect-preview">{card.effect}</p>}
 
                     <div className="chip-row">
                       {card.categories.map((cat) => (
@@ -616,7 +621,7 @@ export function LibraryDialog({
 
                 <details className="fx-details">
                   <summary className="fx-summary">
-                    3D Model (.glb) &amp; Custom FX / Sound
+                    Description, 3D Model (.glb) &amp; Custom FX / Sound
                     {card.model3d?.url ? ' · [3D]' : ''}
                     {card.effects && Object.keys(card.effects).length > 0 ? ' · [FX]' : ''}
                   </summary>
@@ -625,8 +630,23 @@ export function LibraryDialog({
                     const fx = getEffectsDraft(card);
                     const activeAct = fxActionTab[card.id] ?? 'attack';
                     const actOverride = fx[activeAct] ?? {};
+                    const descDraft =
+                      effectTextDrafts[card.id] !== undefined
+                        ? effectTextDrafts[card.id]
+                        : (card.effect ?? '');
                     return (
                       <div className="fx-body stack">
+                        <span className="label">Card Description / Effect Text</span>
+                        <textarea
+                          className="code-box"
+                          rows={3}
+                          value={descDraft}
+                          onChange={(e) =>
+                            setEffectTextDrafts((prev) => ({ ...prev, [card.id]: e.target.value }))
+                          }
+                          placeholder="Write card attacks, triggers, keywords (e.g. Flying, Piercing, deal 3 damage)..."
+                          aria-label={`Card description for ${card.name}`}
+                        />
                         <span className="label">3D Model &amp; Animation Clips (Optional)</span>
                         <div className="row-gap wrap">
                           <input
@@ -782,7 +802,7 @@ export function LibraryDialog({
                             className="btn btn-sm btn-primary"
                             onClick={() => void handleSaveFxAndModel(card)}
                           >
-                            Save FX / 3D
+                            Save Description / 3D / FX
                           </button>
                         </div>
                       </div>

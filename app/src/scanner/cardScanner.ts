@@ -99,6 +99,80 @@ function computeArtScore(canvas: HTMLCanvasElement): number {
   return Math.round(Math.max(0, Math.min(100, edgePts + satPts + asymPts)));
 }
 
+/**
+ * Auto-levels contrast (3rd..97th luma percentile) and runs a crisp 3x3 unsharp mask
+ * so physical cards captured through 45° glass read sharply on the 3D card slab.
+ */
+function enhanceCanvasForProjection(canvas: HTMLCanvasElement): void {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  const img = ctx.getImageData(0, 0, w, h);
+  const src = new Uint8ClampedArray(img.data);
+  const dst = img.data;
+
+  // Build luminance histogram for robust percentile stretch
+  const hist = new Uint32Array(256);
+  const total = w * h;
+  for (let i = 0; i < total; i++) {
+    const o = i * 4;
+    const l = Math.min(255, Math.round(0.299 * src[o] + 0.587 * src[o + 1] + 0.114 * src[o + 2]));
+    hist[l]++;
+  }
+  const lowCut = Math.floor(total * 0.03);
+  const highCut = Math.floor(total * 0.97);
+  let acc = 0;
+  let minL = 0;
+  let maxL = 255;
+  for (let v = 0; v < 256; v++) {
+    acc += hist[v];
+    if (acc >= lowCut) {
+      minL = v;
+      break;
+    }
+  }
+  acc = 0;
+  for (let v = 0; v < 256; v++) {
+    acc += hist[v];
+    if (acc >= highCut) {
+      maxL = v;
+      break;
+    }
+  }
+  const span = Math.max(24, maxL - minL);
+  const stretched = new Uint8ClampedArray(src.length);
+  for (let i = 0; i < total; i++) {
+    const o = i * 4;
+    for (let c = 0; c < 3; c++) {
+      const v = ((src[o + c] - minL) / span) * 240 + 8;
+      stretched[o + c] = Math.max(0, Math.min(255, v));
+    }
+    stretched[o + 3] = 255;
+  }
+
+  // Crisp 3x3 unsharp mask (amount = 0.55)
+  const amount = 0.55;
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const o = (y * w + x) * 4;
+      for (let c = 0; c < 3; c++) {
+        const blur =
+          (stretched[o - w * 4 + c] +
+            stretched[o + w * 4 + c] +
+            stretched[o - 4 + c] +
+            stretched[o + 4 + c] +
+            stretched[o + c] * 4) /
+          8;
+        const val = stretched[o + c] + (stretched[o + c] - blur) * amount;
+        dst[o + c] = Math.max(0, Math.min(255, val));
+      }
+      dst[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
 export function unwarpAndAnalyzeFrame(
   source: HTMLVideoElement | HTMLCanvasElement | HTMLImageElement,
   apply45DegUnwarp: boolean,
@@ -145,9 +219,12 @@ export function unwarpAndAnalyzeFrame(
   ctx.fillRect(0, 0, OUT_W, OUT_H);
   ctx.drawImage(source, sx, sy, cropW, cropH, 0, 0, OUT_W, OUT_H);
 
+  // Enhance clarity & contrast after perspective unwarp for sharp 3D card projection
+  enhanceCanvasForProjection(out);
+
   const visualHash = computeVisualHash(out);
   const artScore = computeArtScore(out);
-  const previewDataUrl = out.toDataURL('image/jpeg', 0.78);
+  const previewDataUrl = out.toDataURL('image/jpeg', 0.84);
 
   return {
     previewDataUrl,
