@@ -1,3 +1,4 @@
+import { isStoredAssetUrl, resolveAssetUrl } from '../library/assetStore';
 import type { ActionEffectOverride, SfxPresetId, VfxKind } from '../types';
 
 /**
@@ -301,17 +302,30 @@ export function playSfxPreset(preset: SfxPresetId): void {
 
 export function playActionSfx(kind: VfxKind, override?: ActionEffectOverride): void {
   if (!sfxEnabled) return;
-  if (override?.customAudioUrl) {
-    try {
-      const audio = new Audio(override.customAudioUrl);
-      audio.volume = 0.85;
-      void audio.play().catch(() => {
-        playSfxPreset(override.sfx ?? defaultSfxForKind(kind));
-      });
+  const rawUrl = override?.customAudioUrl?.trim();
+  if (rawUrl) {
+    const playResolved = (resolved: string | null) => {
+      if (!resolved) {
+        playSfxPreset(override?.sfx ?? defaultSfxForKind(kind));
+        return;
+      }
+      try {
+        const audio = new Audio(resolved);
+        audio.volume = 0.85;
+        void audio.play().catch(() => {
+          playSfxPreset(override?.sfx ?? defaultSfxForKind(kind));
+        });
+      } catch {
+        playSfxPreset(override?.sfx ?? defaultSfxForKind(kind));
+      }
+    };
+
+    if (isStoredAssetUrl(rawUrl)) {
+      void resolveAssetUrl(rawUrl).then(playResolved);
       return;
-    } catch {
-      // Fallback to procedural preset
     }
+    playResolved(rawUrl);
+    return;
   }
   playSfxPreset(override?.sfx ?? defaultSfxForKind(kind));
 }

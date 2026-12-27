@@ -6,8 +6,7 @@ Two players sit across from each other with one elevated 3D-printed **dual-glass
 
 ## Quick Start (Try Live on Your Phone or Locally — No Hardware Needed)
 
-- **Live HTTPS PWA (GitHub Pages):** https://azteriisk.github.io/TCGField/ *(add to Home Screen on iOS Safari / Android Chrome)*
-- **Vercel deploy ready:** [`vercel.json`](vercel.json) is preconfigured at the repo root (`vercel login && vercel --prod`).
+- **Live HTTPS PWA (Custom Domain):** https://tcgfield.azterisk.net *(Vercel production; GitHub Pages mirror: https://azteriisk.github.io/TCGField/)*
 - **Local dev server:**
 
 ```bash
@@ -16,12 +15,12 @@ npm install
 npm run dev
 ```
 
-Open the printed local URL in two browser tabs (using **2-Tab Local Test**) or on two phones on the same Wi-Fi (**Direct P2P + QR pairing**). Strictly **1v1** for now. Includes:
-- **Field Instrument UI & Optical Black Arena:** Warm matte-bone drafting-bench lobby (`Space Grotesk` + `IBM Plex Mono`, interactive `/\` bridge cross-section schematic) paired with a pure `#000000` optical-black Three.js arena with corner-bracketed life counters, inline `-`/`+` steppers, floating damage deltas, and `ATK / DEF / ACT / CTR` triggers.
-- **3D Model (`.glb`/`.gltf`), Animation & Custom FX/SFX Foundation:** Attach optional `.glb`/`.gltf` models (URL or local file preview), map `idle` / `summon` / `attack` / `defend` / `activate` / `counter` animation clips, pick from **8 GLSL/procedural VFX presets** (`portal-vortex`, `ring-burst`, `beam-lance`, `slash-arc`, `lightning-strike`, `shield-hex`, `arcane-pulse`, `flame-nova`), and pair **9 procedural Web Audio SFX presets** or custom `.mp3`/`.wav` URLs per card or per `game.json`.
+Open the printed local URL in two browser tabs (**2-Tab Local Test**), scan a **One-Scan Join QR** link (`?room=&seat=&game=&mode=`), or pair two phones on the same Wi-Fi (**Direct P2P + QR pairing**). Strictly **1v1** for now. Includes:
+- **Industrial Dark Instrument UI & Upright Console:** Matte anodized carbon (`#111110` / `#1A1A18`), warm bone ink (`#F2EFE9`), and International Vermilion (`#FF5422`) across **`01 SETUP`** (Pre-Flight readiness strip, upright pairing, mount mode), **`02 LIBRARY`** (2-column grid + custom card creator + NFC tag management), and **`03 STATS`** (local IndexedDB match telemetry, win-rate bars, leaderboard, and expandable ruling-log ledger).
+- **5-Tier 3D Card Visuals, Dark Standard Deck & 1v1 Rules Engine:** Resolves `3D animated → 3D static → real full API card graphic → enhanced scan → reconstructed card with text` (CORS-safe 3D HTML layer for YGOProDeck), custom dark Field Instrument 52-card + Joker vector deck, dual side-by-side P1/P2 card readouts, `UNDO` stack, `VIEW: MINE / OPP`, shuffled 52-card `DRAW` shoe, mirrored `.ruling-banner` / `.victory-banner`, `ExitMatchDialog` (concession override + `Save & Rematch`), and `CAL` `202 × 252 mm` optical calibration overlay.
+- **Custom Game Cartridge Builder & Offline Media Storage:** Create/edit/export/import custom `game.json` cartridges right in the browser (`+ NEW GAME`), and persist uploaded `.glb`/`.gltf` 3D models & custom audio clips offline in IndexedDB (`idb-asset://`).
 - **Synced User Card Library (IndexedDB):** Auto-captures every scanned/summoned card, groups by game & custom categories, caches API metadata (`ygoprodeck`, `scryfall`, `pokemontcg`, `playing-cards`, `custom`), supports peer sync + JSON backup, and pairs/remaps/unlinks NTAG215 NFC UIDs right inside the library UI.
-- **1-Second Burst Glass-Tap Scanner:** Voice-triggered camera burst with `150 ms` white illumination pulse, `1.41×` 45° perspective unwarp, artwork-vs-back detection, and offline 64-bit perceptual-hash matching (plus photo upload fallback for testing without a webcam).
-- **Parallax Window (Beta):** Opt-in (default OFF) selfie-camera off-axis Kooima frustum head tracking using native `FaceDetector` or an offline YCbCr centroid fallback; automatically pauses during 1-second scan bursts.
+- **1-Second Burst Glass-Tap Scanner & Parallax Window (Beta):** Voice-triggered camera burst with `150 ms` white illumination pulse, `1.41×` 45° unwarp, artwork-vs-back detection, and offline 64-bit perceptual-hash matching, plus optional (default OFF) selfie-camera off-axis head tracking.
 
 ## Repository Layout
 
@@ -29,7 +28,7 @@ Open the printed local URL in two browser tabs (using **2-Tab Local Test**) or o
 TCGField/
 ├── app/                     # Dual-phone PWA + Three.js hologram engine (Phase 1–2)
 ├── cad/                     # Parametric Build123d v3.3 Duel Bridge & side-plate template (Phase 3)
-├── firmware/                # ESP32-S3 + Dual-PN532 NFC + WS2812B client (Phase 5 planned)
+├── firmware/                # ESP32-S3 + Dual-PN532 NFC + WS2812B PlatformIO draft (CI compile-checked)
 ├── games/                   # Pluggable game definitions & JSON schema
 │   ├── schema.json          # Schema for built-in and custom TCGField games
 │   ├── yugioh/game.json     # Yu-Gi-Oh! starter config (YGOProDeck API)
@@ -47,6 +46,9 @@ TCGField/
 ## Documentation
 
 - [Build Guide (`docs/BUILD_GUIDE.md`)](docs/BUILD_GUIDE.md)
+- [3D Print & Plate Guide (`docs/PRINT_GUIDE.md`)](docs/PRINT_GUIDE.md)
+- [1:1 Side-Plate & Felt Pad Template (`docs/templates/side_plate_and_felt_1to1.svg`)](docs/templates/side_plate_and_felt_1to1.svg)
+- [Tier 3 ESP32-S3 Wiring Guide (`docs/WIRING.md`)](docs/WIRING.md)
 - [Bill of Materials (`docs/BOM.md`)](docs/BOM.md)
 - [Build Roadmap (`docs/ROADMAP.md`)](docs/ROADMAP.md)
 - [Technical Architecture (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)

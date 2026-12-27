@@ -11,13 +11,14 @@ import { defaultVfxPresetForKind } from './hologram/vfxShaders';
 import { ActionDialog } from './components/ActionDialog';
 import { BridgeSchematic } from './components/BridgeSchematic';
 import { ExitMatchDialog } from './components/ExitMatchDialog';
+import { GameBuilderDialog } from './components/GameBuilderDialog';
 import { LibraryDialog } from './components/LibraryDialog';
 import { LibraryWorkspace } from './components/LibraryWorkspace';
 import { PairingDialog } from './components/PairingDialog';
 import { ScanDialog, type PeerScanNotice } from './components/ScanDialog';
 import { StatsView } from './components/StatsView';
 import { lookupCard } from './games/adapters';
-import { BUILT_IN_GAMES, getGameById } from './games/registry';
+import { BUILT_IN_GAMES, getAllGames, getGameById, isCustomGameId } from './games/registry';
 import { HologramStage } from './hologram/HologramStage';
 import {
   bindOrRemapNfcUid,
@@ -53,6 +54,7 @@ import type {
   AppTab,
   CardVisualTier,
   DuelState,
+  GameConfig,
   LibraryCard,
   MatchRecord,
   MirrorMode,
@@ -162,16 +164,41 @@ function getDefaultVariant(gameId: string): string {
   return keys[0] ?? 'standard';
 }
 
+function readInitialQueryParams(): {
+  room?: string;
+  seat?: PlayerId;
+  game?: string;
+  mode?: SyncMode;
+  ws?: string;
+} {
+  if (typeof window === 'undefined') return {};
+  const sp = new URLSearchParams(window.location.search);
+  const room = sp.get('room')?.trim().toUpperCase() || undefined;
+  const seatRaw = sp.get('seat')?.toLowerCase();
+  const seat: PlayerId | undefined = seatRaw === 'p1' || seatRaw === 'p2' ? seatRaw : undefined;
+  const game = sp.get('game')?.trim() || undefined;
+  const modeRaw = sp.get('mode')?.toLowerCase();
+  const mode: SyncMode | undefined =
+    modeRaw === 'p2p' || modeRaw === 'local' || modeRaw === 'ws' ? modeRaw : undefined;
+  const ws = sp.get('ws')?.trim() || undefined;
+  return { room, seat, game, mode, ws };
+}
+
 export function App() {
+  const initialParams = useMemo(() => readInitialQueryParams(), []);
   const [view, setView] = useState<'lobby' | 'arena'>('lobby');
   const [activeTab, setActiveTab] = useState<AppTab>('setup');
   const [gameVersion, setGameVersion] = useState(0);
-  const [selectedGameId, setSelectedGameId] = useState(BUILT_IN_GAMES[0].id);
-  const [selectedVariant, setSelectedVariant] = useState(() => getDefaultVariant(BUILT_IN_GAMES[0].id));
-  const [player, setPlayer] = useState<PlayerId>('p1');
-  const [syncMode, setSyncMode] = useState<SyncMode>('local');
-  const [roomCode, setRoomCode] = useState(() => randomRoomCode());
-  const [wsUrl, setWsUrl] = useState('ws://192.168.1.50:8787/ws');
+  const [selectedGameId, setSelectedGameId] = useState(() =>
+    initialParams.game ? getGameById(initialParams.game).id : BUILT_IN_GAMES[0].id,
+  );
+  const [selectedVariant, setSelectedVariant] = useState(() =>
+    getDefaultVariant(initialParams.game ? getGameById(initialParams.game).id : BUILT_IN_GAMES[0].id),
+  );
+  const [player, setPlayer] = useState<PlayerId>(initialParams.seat ?? 'p1');
+  const [syncMode, setSyncMode] = useState<SyncMode>(initialParams.mode ?? 'local');
+  const [roomCode, setRoomCode] = useState(() => initialParams.room ?? randomRoomCode());
+  const [wsUrl, setWsUrl] = useState(initialParams.ws ?? 'ws://192.168.1.50:8787/ws');
   const [mirrorMode, setMirrorMode] = useState<MirrorMode>('flip-y');
 
   const [duel, setDuel] = useState<DuelState>(() => createInitialState(BUILT_IN_GAMES[0].id));
@@ -196,6 +223,9 @@ export function App() {
   const [scanAutoTrigger, setScanAutoTrigger] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [exitOpen, setExitOpen] = useState(false);
+  const [gameBuilderOpen, setGameBuilderOpen] = useState(false);
+  const [editingGame, setEditingGame] = useState<GameConfig | null>(null);
+  const [calOverlayOn, setCalOverlayOn] = useState(false);
   const [libraryCards, setLibraryCards] = useState<LibraryCard[]>([]);
   const [libraryCount, setLibraryCount] = useState(0);
   const [libraryRefreshKey, setLibraryRefreshKey] = useState(0);
@@ -224,7 +254,8 @@ export function App() {
   const vfxIdRef = useRef(1);
   const deltaIdRef = useRef(1);
 
-  const anyDialogOpen = pairingOpen || actionsOpen || scanOpen || libraryOpen || exitOpen;
+  const anyDialogOpen =
+    pairingOpen || actionsOpen || scanOpen || libraryOpen || exitOpen || gameBuilderOpen;
 
   const clearHideTimer = useCallback(() => {
     if (hideTimerRef.current !== null) {
@@ -274,6 +305,11 @@ export function App() {
   useEffect(() => {
     void migrateLegacyCustomCards().then(() => Promise.all([refreshLibraryCount(), refreshMatches()]));
   }, [refreshLibraryCount, refreshMatches]);
+
+  const allGames = useMemo(() => {
+    void gameVersion;
+    return getAllGames();
+  }, [gameVersion]);
 
   const game = useMemo(() => {
     void gameVersion;
@@ -785,6 +821,8 @@ export function App() {
       onRoomCodeChange={setRoomCode}
       wsUrl={wsUrl}
       onWsUrlChange={setWsUrl}
+      gameId={selectedGameId}
+      player={player}
       connectionStatus={connectionStatus}
       statusDetail={statusDetail}
       onConnectLocal={connectLocal}
@@ -898,12 +936,26 @@ export function App() {
                     <span id="rack-games-heading" className="rack-index">
                       01 // GAME CARTRIDGES
                     </span>
-                    <span className="rack-meta">{BUILT_IN_GAMES.length} LOADED</span>
+                    <div className="row-gap" style={{ gap: 8 }}>
+                      <span className="rack-meta">{allGames.length} LOADED</span>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() => {
+                          playKeyClick();
+                          setEditingGame(null);
+                          setGameBuilderOpen(true);
+                        }}
+                      >
+                        + NEW GAME
+                      </button>
+                    </div>
                   </div>
 
                   <div className="cartridge-list" role="radiogroup" aria-label="Select game cartridge">
-                    {BUILT_IN_GAMES.map((g) => {
+                    {allGames.map((g) => {
                       const selected = selectedGameId === g.id;
+                      const isCustom = isCustomGameId(g.id);
                       return (
                         <label key={g.id} className="cartridge">
                           <input
@@ -919,8 +971,25 @@ export function App() {
                           <span className="cartridge-name">{g.name}</span>
                           <span className="cartridge-spec">
                             {g.startingLife} {g.lifeLabel} · {g.cardSource.type.toUpperCase()}
+                            {isCustom ? ' · USER' : ''}
                           </span>
-                          <span className="cartridge-state">{selected ? '■ ARMED' : '○'}</span>
+                          <span className="cartridge-state">
+                            {isCustom && (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-ghost"
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setEditingGame(g);
+                                  setGameBuilderOpen(true);
+                                }}
+                              >
+                                EDIT
+                              </button>
+                            )}
+                            <span>{selected ? '■ ARMED' : '○'}</span>
+                          </span>
                         </label>
                       );
                     })}
@@ -1094,6 +1163,24 @@ export function App() {
         </div>
 
         {pairingDialogEl}
+
+        <GameBuilderDialog
+          open={gameBuilderOpen}
+          editingGame={editingGame}
+          onClose={() => setGameBuilderOpen(false)}
+          onSaved={(saved) => {
+            setGameVersion((v) => v + 1);
+            setSelectedGameId(saved.id);
+            setSelectedVariant(getDefaultVariant(saved.id));
+          }}
+          onDeleted={(deletedId) => {
+            setGameVersion((v) => v + 1);
+            if (selectedGameId === deletedId) {
+              setSelectedGameId(BUILT_IN_GAMES[0].id);
+              setSelectedVariant(getDefaultVariant(BUILT_IN_GAMES[0].id));
+            }
+          }}
+        />
       </main>
     );
   }
@@ -1142,6 +1229,29 @@ export function App() {
         )}
 
         {showScanFlash && <div className="scan-flash" aria-hidden="true" />}
+
+        {calOverlayOn && (
+          <div className="cal-overlay" aria-label="Optical alignment calibration grid">
+            <div className="cal-pane-box">
+              <span className="cal-corner cal-tl">TL ↑</span>
+              <span className="cal-corner cal-tr">TR ↑</span>
+              <span className="cal-corner cal-bl">BL ↓</span>
+              <span className="cal-corner cal-br">BR ↓</span>
+              <div className="cal-safe-inset" />
+              <div className="cal-cross-h" />
+              <div className="cal-cross-v" />
+              <div className="cal-spec-center">
+                202 × 252 mm PANE · 45° · {mirrorMode.toUpperCase()}
+              </div>
+              <div className="cal-swatches" aria-hidden="true">
+                <span style={{ background: '#000000' }}>#000</span>
+                <span style={{ background: '#1A1A18' }}>#1A1</span>
+                <span style={{ background: '#F2EFE9', color: '#111110' }}>#F2E</span>
+                <span style={{ background: '#FF5422', color: '#0B0B0A' }}>#FF5</span>
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="optical-hud" aria-live="polite">
           <div className="hud-top">
@@ -1546,6 +1656,17 @@ export function App() {
           </button>
           <button type="button" className="dock-btn" onClick={cycleMirror}>
             {mirrorMode === 'flip-y' ? 'FLIP Y' : mirrorMode === 'flip-x' ? 'FLIP X' : 'FLAT'}
+          </button>
+          <button
+            type="button"
+            className={calOverlayOn ? 'dock-btn active' : 'dock-btn'}
+            onClick={() => {
+              playKeyClick();
+              setCalOverlayOn((c) => !c);
+            }}
+            title="Toggle 202×252 mm 45° optical alignment calibration overlay"
+          >
+            {calOverlayOn ? 'CAL ON' : 'CAL'}
           </button>
           <button
             type="button"

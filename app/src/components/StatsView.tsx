@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { BUILT_IN_GAMES } from '../games/registry';
+import { getAllGames } from '../games/registry';
 import { computeStatsSummary, exportMatchesJson } from '../stats/matchStats';
 import type { LibraryCard, MatchRecord } from '../types';
 
@@ -18,7 +18,7 @@ function formatDuration(sec: number): string {
 }
 
 function gameLabel(id: string): string {
-  return BUILT_IN_GAMES.find((g) => g.id === id)?.name ?? id;
+  return getAllGames().find((g) => g.id === id)?.name ?? id;
 }
 
 export function StatsView({

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240mm" height="280mm" viewBox="0 0 240 280">
+  <title>TCGField 1:1 Cut &amp; Artwork Template — Side Faceplate &amp; Felt Cradle Pads</title>
+  <!-- Background white for clean 100% scale home printing -->
+  <rect x="0" y="0" width="240" height="280" fill="#FFFFFF"/>
+
+  <!-- Header -->
+  <text x="11.1" y="9" font-family="ui-monospace, Menlo, monospace" font-size="3.6" font-weight="700" fill="#111110">
+    TCGFIELD v3.3 — 1:1 PRINT TEMPLATE (PRINT AT 100% / ACTUAL SIZE)
+  </text>
+
+  <!-- 50 mm Calibration Ruler Bar -->
+  <g transform="translate(11.1, 13)">
+    <rect x="0" y="0" width="50" height="3.2" fill="none" stroke="#111110" stroke-width="0.35"/>
+    <rect x="0" y="0" width="10" height="3.2" fill="#111110"/>
+    <rect x="20" y="0" width="10" height="3.2" fill="#111110"/>
+    <rect x="40" y="0" width="10" height="3.2" fill="#111110"/>
+    <text x="53" y="2.8" font-family="ui-monospace, Menlo, monospace" font-size="2.8" fill="#111110">
+      VERIFY 50.0 mm EXACTLY
+    </text>
+  </g>
+
+  <!-- Optional Blank Side Faceplate (29_side_faceplate_blank: 217.8 x 195.4 mm) -->
+  <g transform="translate(11.1, 21)">
+    <rect x="0" y="0" width="217.8" height="195.4" fill="none" stroke="#FF5422" stroke-width="0.45"/>
+    <!-- 4.5 mm rail lip keep-out band top & bottom -->
+    <rect x="0" y="4.5" width="217.8" height="186.4" fill="none" stroke="#111110" stroke-width="0.25" stroke-dasharray="2.5 2"/>
+    <line x1="108.9" y1="0" x2="108.9" y2="195.4" stroke="#999999" stroke-width="0.2" stroke-dasharray="2 3"/>
+    <line x1="0" y1="97.7" x2="217.8" y2="97.7" stroke="#999999" stroke-width="0.2" stroke-dasharray="2 3"/>
+
+    <text x="108.9" y="92" font-family="ui-monospace, Menlo, monospace" font-size="4.4" font-weight="700" text-anchor="middle" fill="#111110">
+      29_SIDE_FACEPLATE_BLANK
+    </text>
+    <text x="108.9" y="99" font-family="ui-monospace, Menlo, monospace" font-size="3.2" text-anchor="middle" fill="#524E46">
+      217.8 × 195.4 mm outer cut · dashed = visible artwork safe area (4.5 mm top/bottom rails)
+    </text>
+  </g>
+
+  <!-- Phone Cradle Felt Pad #1 (158 x 60 mm) -->
+  <g transform="translate(11.1, 224)">
+    <rect x="0" y="0" width="158" height="46" rx="2" fill="none" stroke="#111110" stroke-width="0.4"/>
+    <text x="79" y="21" font-family="ui-monospace, Menlo, monospace" font-size="3.4" font-weight="700" text-anchor="middle" fill="#111110">
+      FELT CRADLE PAD STRIP (CUT ×2 — TRIM LENGTH TO 158 mm)
+    </text>
+    <text x="79" y="27" font-family="ui-monospace, Menlo, monospace" font-size="2.6" text-anchor="middle" fill="#524E46">
+      158 × 46 mm matte-black adhesive velvet/felt · keep selfie camera lens opening clear!
+    </text>
+    <!-- Suggested camera cutout marker -->
+    <circle cx="22" cy="23" r="6" fill="none" stroke="#FF5422" stroke-width="0.35" stroke-dasharray="1.5 1.5"/>
+    <text x="22" y="34" font-family="ui-monospace, Menlo, monospace" font-size="2.2" text-anchor="middle" fill="#FF5422">CAM</text>
+  </g>
+
+  <text x="11.1" y="276" font-family="ui-monospace, Menlo, monospace" font-size="2.4" fill="#524E46">
+    TCGField open-source template · github.com/Azteriisk/TCGField · Scale = 100% (No Fit-to-Page)
+  </text>
+</svg>

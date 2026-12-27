@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { SFX_PRESETS, defaultSfxForKind, playActionSfx } from '../audio/sfx';
+import { isStoredAssetUrl, saveLocalAsset } from '../library/assetStore';
 import { refreshCardFromApi } from '../games/adapters';
-import { BUILT_IN_GAMES, getGameById, saveCustomCard } from '../games/registry';
+import { getAllGames, getGameById, saveCustomCard } from '../games/registry';
 import { VFX_PRESETS, defaultVfxPresetForKind } from '../hologram/vfxShaders';
 import {
   bindOrRemapNfcUid,
@@ -90,7 +91,8 @@ export function LibraryWorkspace({
   const [effectTextDrafts, setEffectTextDrafts] = useState<Record<string, string>>({});
 
   // Quick-add custom card state (shown on upright page mode)
-  const [newGameId, setNewGameId] = useState<string>(activeGameId || BUILT_IN_GAMES[0].id);
+  const allGames = getAllGames();
+  const [newGameId, setNewGameId] = useState<string>(activeGameId || allGames[0].id);
   const [newName, setNewName] = useState('');
   const [newStat1, setNewStat1] = useState('40');
   const [newStat2, setNewStat2] = useState('25');
@@ -279,13 +281,30 @@ export function LibraryWorkspace({
     onLibraryChanged();
   };
 
-  const handlePickGlbFile = (card: LibraryCard, e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePickGlbFile = async (card: LibraryCard, e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const blobUrl = URL.createObjectURL(file);
-    patchModelDraft(card, { url: blobUrl });
-    setNotice(`Loaded local 3D file "${file.name}" for live preview — click Save Description / 3D / FX.`);
+    const assetUri = await saveLocalAsset(file, 'model3d');
+    patchModelDraft(card, { url: assetUri });
+    setNotice(
+      `Stored "${file.name}" offline in IndexedDB — click Save Description / 3D / FX to keep it across reloads.`,
+    );
+  };
+
+  const handlePickAudioFile = async (
+    card: LibraryCard,
+    action: VfxKind,
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const assetUri = await saveLocalAsset(file, 'audio');
+    patchActionEffect(card, action, { customAudioUrl: assetUri });
+    setNotice(
+      `Stored audio "${file.name}" offline for ${action.toUpperCase()} — click Save Description / 3D / FX.`,
+    );
   };
 
   const handleExport = async () => {
@@ -357,7 +376,7 @@ export function LibraryWorkspace({
     onLibraryChanged();
   };
 
-  const gameName = (id: string) => BUILT_IN_GAMES.find((g) => g.id === id)?.name ?? id;
+  const gameName = (id: string) => allGames.find((g) => g.id === id)?.name ?? id;
   const nfcCount = cards.filter((c) => c.nfcUids.length > 0).length;
   const newGameObj = getGameById(newGameId);
 
@@ -433,7 +452,7 @@ export function LibraryWorkspace({
                 value={newGameId}
                 onChange={(e) => setNewGameId(e.target.value)}
               >
-                {BUILT_IN_GAMES.map((g) => (
+                {allGames.map((g) => (
                   <option key={g.id} value={g.id}>
                     {g.name}
                   </option>
@@ -503,7 +522,7 @@ export function LibraryWorkspace({
           >
             All Games
           </button>
-          {BUILT_IN_GAMES.map((g) => (
+          {allGames.map((g) => (
             <button
               key={g.id}
               type="button"
@@ -772,7 +791,7 @@ export function LibraryWorkspace({
                             className="text-input grow"
                             value={md.url}
                             onChange={(e) => patchModelDraft(card, { url: e.target.value })}
-                            placeholder="https://.../*.glb or local file"
+                            placeholder="https://.../*.glb or load offline file"
                           />
                           <label className="btn btn-sm file-btn">
                             Load .glb
@@ -780,10 +799,13 @@ export function LibraryWorkspace({
                               type="file"
                               accept=".glb,.gltf"
                               hidden
-                              onChange={(e) => handlePickGlbFile(card, e)}
+                              onChange={(e) => void handlePickGlbFile(card, e)}
                             />
                           </label>
                         </div>
+                        {isStoredAssetUrl(md.url) && (
+                          <span className="badge badge-ok">Stored Offline (IndexedDB)</span>
+                        )}
                         <div className="row-gap wrap">
                           <label className="check-inline">
                             <span>Scale</span>
@@ -903,17 +925,31 @@ export function LibraryWorkspace({
                             Test Sound
                           </button>
                         </div>
-                        <input
-                          type="url"
-                          className="text-input"
-                          placeholder="Optional custom audio URL (.mp3/.wav/.ogg)"
-                          value={actOverride.customAudioUrl ?? ''}
-                          onChange={(e) =>
-                            patchActionEffect(card, activeAct, {
-                              customAudioUrl: e.target.value || undefined,
-                            })
-                          }
-                        />
+                        <div className="row-gap wrap">
+                          <input
+                            type="text"
+                            className="text-input grow"
+                            placeholder="Optional custom audio URL (.mp3/.wav/.ogg)"
+                            value={actOverride.customAudioUrl ?? ''}
+                            onChange={(e) =>
+                              patchActionEffect(card, activeAct, {
+                                customAudioUrl: e.target.value || undefined,
+                              })
+                            }
+                          />
+                          <label className="btn btn-sm file-btn">
+                            Load Audio
+                            <input
+                              type="file"
+                              accept="audio/*"
+                              hidden
+                              onChange={(e) => void handlePickAudioFile(card, activeAct, e)}
+                            />
+                          </label>
+                        </div>
+                        {isStoredAssetUrl(actOverride.customAudioUrl) && (
+                          <span className="badge badge-ok">Audio Stored Offline (IndexedDB)</span>
+                        )}
                         <div className="row-gap">
                           <button
                             type="button"

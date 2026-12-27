@@ -1841,6 +1841,100 @@ dialog.tcg-dialog::backdrop {
   max-width: 320px;
 }
 
+/* ============================================================================
+ * Optical Calibration Overlay (202×252 mm 45° glass alignment check)
+ * ============================================================================ */
+.cal-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.48);
+  pointer-events: none;
+}
+
+.cal-pane-box {
+  position: relative;
+  height: min(80dvh, 520px);
+  aspect-ratio: 202 / 252;
+  border: 2px solid var(--hud-signal);
+  box-shadow: 0 0 0 1px rgba(242, 239, 233, 0.35);
+  display: grid;
+  place-items: center;
+}
+
+.cal-safe-inset {
+  position: absolute;
+  inset: 7%;
+  border: 1px dashed rgba(47, 194, 123, 0.85);
+}
+
+.cal-cross-h {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  background: rgba(242, 239, 233, 0.65);
+}
+
+.cal-cross-v {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: rgba(242, 239, 233, 0.65);
+}
+
+.cal-corner {
+  position: absolute;
+  padding: 2px 6px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--hud-bone);
+  background: rgba(0, 0, 0, 0.85);
+  border: 1px solid var(--hud-signal);
+}
+
+.cal-tl { top: 4px; left: 4px; }
+.cal-tr { top: 4px; right: 4px; }
+.cal-bl { bottom: 4px; left: 4px; }
+.cal-br { bottom: 4px; right: 4px; }
+
+.cal-spec-center {
+  position: relative;
+  z-index: 2;
+  padding: 4px 10px;
+  background: rgba(0, 0, 0, 0.9);
+  border: 1px solid var(--hud-amber);
+  color: var(--hud-amber);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.cal-swatches {
+  position: absolute;
+  bottom: 10%;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  border: 1px solid rgba(242, 239, 233, 0.5);
+  font-family: var(--font-mono);
+  font-size: 0.58rem;
+  font-weight: 600;
+}
+
+.cal-swatches span {
+  padding: 4px 7px;
+  color: var(--hud-bone);
+}
+
 /* Fallback for older browsers without accent-color support (Modern Web Guidance) */
 @supports not (accent-color: var(--signal)) {
   .check-inline input[type='checkbox'] {

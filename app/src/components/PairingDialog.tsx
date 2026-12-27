@@ -1,7 +1,7 @@
 import QRCode from 'qrcode';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DirectP2PTransport, type ConnectionStatus } from '../sync/transport';
-import type { SyncMode } from '../types';
+import type { PlayerId, SyncMode } from '../types';
 
 interface DetectedBarcodeLike {
   rawValue?: string;
@@ -22,6 +22,8 @@ interface PairingDialogProps {
   onRoomCodeChange: (code: string) => void;
   wsUrl: string;
   onWsUrlChange: (url: string) => void;
+  gameId: string;
+  player: PlayerId;
   connectionStatus: ConnectionStatus;
   statusDetail: string;
   onConnectLocal: () => void;
@@ -38,6 +40,8 @@ export function PairingDialog({
   onRoomCodeChange,
   wsUrl,
   onWsUrlChange,
+  gameId,
+  player,
   connectionStatus,
   statusDetail,
   onConnectLocal,
@@ -53,9 +57,59 @@ export function PairingDialog({
   const [localToken, setLocalToken] = useState('');
   const [remoteToken, setRemoteToken] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState('');
+  const [joinQrDataUrl, setJoinQrDataUrl] = useState('');
   const [qrScanActive, setQrScanActive] = useState(false);
   const [p2pMessage, setP2pMessage] = useState('');
   const [copied, setCopied] = useState(false);
+  const [copiedJoin, setCopiedJoin] = useState(false);
+
+  const otherSeat: PlayerId = player === 'p1' ? 'p2' : 'p1';
+  const joinUrl = (() => {
+    if (typeof window === 'undefined') return '';
+    const u = new URL(window.location.href.split('?')[0]);
+    u.searchParams.set('room', roomCode.toUpperCase());
+    u.searchParams.set('seat', otherSeat);
+    u.searchParams.set('game', gameId);
+    u.searchParams.set('mode', syncMode === 'ws' ? 'ws' : 'local');
+    if (syncMode === 'ws' && wsUrl.trim()) {
+      u.searchParams.set('ws', wsUrl.trim());
+    }
+    return u.toString();
+  })();
+
+  useEffect(() => {
+    if (!open || syncMode === 'p2p' || !joinUrl) {
+      setJoinQrDataUrl('');
+      return;
+    }
+    let cancelled = false;
+    QRCode.toDataURL(joinUrl, {
+      margin: 2,
+      width: 220,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#000000', light: '#ffffff' },
+    })
+      .then((url) => {
+        if (!cancelled) setJoinQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setJoinQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [joinUrl, open, syncMode]);
+
+  const copyJoinLink = async () => {
+    if (!joinUrl) return;
+    try {
+      await navigator.clipboard.writeText(joinUrl);
+      setCopiedJoin(true);
+      window.setTimeout(() => setCopiedJoin(false), 1600);
+    } catch {
+      // Clipboard may be blocked on plain HTTP
+    }
+  };
 
   const stopQrScanner = useCallback(() => {
     if (qrTimerRef.current !== null) {
@@ -444,6 +498,21 @@ export function PairingDialog({
           <button type="button" className="btn btn-primary" onClick={onConnectLocal}>
             Activate Local Room
           </button>
+          {joinQrDataUrl && (
+            <div className="dialog-section stack">
+              <div className="row-between">
+                <span className="label">Quick Join Link ({otherSeat.toUpperCase()})</span>
+                <button type="button" className="btn btn-sm" onClick={() => void copyJoinLink()}>
+                  {copiedJoin ? 'Copied!' : 'Copy Link'}
+                </button>
+              </div>
+              <img src={joinQrDataUrl} alt="Quick join room QR code" className="qr-preview" />
+              <p className="muted-note">
+                Scan on a second tab/device to open straight into room <code>{roomCode}</code> as{' '}
+                <strong>{otherSeat.toUpperCase()}</strong>.
+              </p>
+            </div>
+          )}
         </div>
       )}
 
@@ -475,6 +544,21 @@ export function PairingDialog({
           <button type="button" className="btn btn-primary" onClick={onConnectWs}>
             Connect WebSocket
           </button>
+          {joinQrDataUrl && (
+            <div className="dialog-section stack">
+              <div className="row-between">
+                <span className="label">One-Scan Join QR for {otherSeat.toUpperCase()}</span>
+                <button type="button" className="btn btn-sm" onClick={() => void copyJoinLink()}>
+                  {copiedJoin ? 'Copied!' : 'Copy Link'}
+                </button>
+              </div>
+              <img src={joinQrDataUrl} alt="One-scan WebSocket room join QR code" className="qr-preview" />
+              <p className="muted-note">
+                One camera scan opens Player 2 straight into room <code>{roomCode}</code>, seat{' '}
+                <strong>{otherSeat.toUpperCase()}</strong>, with your game and WebSocket relay prefilled.
+              </p>
+            </div>
+          )}
         </div>
       )}
     </dialog>

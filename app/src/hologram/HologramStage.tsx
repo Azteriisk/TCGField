@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { resolveAssetUrl } from '../library/assetStore';
 import type {
   ActiveCard,
   CardPosition,
@@ -1063,11 +1064,13 @@ export function HologramStage({
         clearLoadedModel();
         activeModelCfg = card?.model3d;
         loadedModelUrl = modelUrl;
-        // Temporarily show card cascade while .glb loads
+        // Temporarily show card cascade while .glb loads (supports persisted idb-asset:// URIs)
         applyCardFallbackCascade(card, g, tintHex, token);
 
-        gltfLoader.load(
-          modelUrl,
+        void resolveAssetUrl(modelUrl).then((resolvedUrl) => {
+          if (token !== visualToken || !resolvedUrl) return;
+          gltfLoader.load(
+          resolvedUrl,
           (gltf) => {
             if (token !== visualToken) {
               disposeObject3D(gltf.scene);
@@ -1123,7 +1126,8 @@ export function HologramStage({
             clearLoadedModel();
             applyCardFallbackCascade(card, g, tintHex, token);
           },
-        );
+          );
+        });
         return;
       }
 
