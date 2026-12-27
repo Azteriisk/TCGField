@@ -125,6 +125,8 @@ export function App() {
 
   const [parallaxOn, setParallaxOn] = useState(false);
   const [headOffset, setHeadOffset] = useState<{ x: number; y: number } | null>(null);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [controlsPinned, setControlsPinned] = useState(false);
 
   const transportRef = useRef<RoomTransport | null>(null);
   const voiceRef = useRef<VoiceEngine | null>(null);
@@ -132,8 +134,44 @@ export function App() {
   const wakeRef = useRef<ScreenWakeManager>(new ScreenWakeManager());
   const listeningNfcRef = useRef<string | null>(null);
   listeningNfcRef.current = listeningNfcCardId;
+  const hideTimerRef = useRef<number | null>(null);
   const vfxIdRef = useRef(1);
   const deltaIdRef = useRef(1);
+
+  const anyDialogOpen = pairingOpen || actionsOpen || scanOpen || libraryOpen;
+
+  const clearHideTimer = useCallback(() => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }, []);
+
+  const revealControls = useCallback(() => {
+    setControlsVisible(true);
+    clearHideTimer();
+    if (view === 'arena' && !controlsPinned && !anyDialogOpen) {
+      hideTimerRef.current = window.setTimeout(() => {
+        setControlsVisible(false);
+        hideTimerRef.current = null;
+      }, 4000);
+    }
+  }, [anyDialogOpen, clearHideTimer, controlsPinned, view]);
+
+  useEffect(() => {
+    if (view !== 'arena') {
+      clearHideTimer();
+      setControlsVisible(true);
+      return;
+    }
+    if (controlsPinned || anyDialogOpen) {
+      clearHideTimer();
+      setControlsVisible(true);
+      return;
+    }
+    revealControls();
+    return clearHideTimer;
+  }, [anyDialogOpen, clearHideTimer, controlsPinned, revealControls, view]);
 
   const refreshLibraryCount = useCallback(async () => {
     const all = await listLibraryCards();
@@ -667,264 +705,306 @@ export function App() {
     );
   }
 
+  const mirrorClass =
+    mirrorMode === 'flip-y' ? 'stage-mirror-y' : mirrorMode === 'flip-x' ? 'stage-mirror-x' : '';
+
   return (
-    <main className={arenaShake ? 'arena shake' : 'arena'}>
-      <HologramStage
-        game={game}
-        player={player}
-        phase={duel.phase}
-        activeCard={myCard}
-        vfxEvent={vfxEvent}
-        mirrorMode={mirrorMode}
-        headOffset={parallaxOn ? headOffset : null}
-      />
+    <main
+      className={arenaShake ? 'arena shake' : 'arena'}
+      onPointerDown={() => revealControls()}
+    >
+      {/* MIRRORED OPTICAL PROJECTION LAYER — everything reflected in the 45° glass */}
+      <div className={`projection-layer ${mirrorClass}`}>
+        <HologramStage
+          game={game}
+          player={player}
+          phase={duel.phase}
+          activeCard={myCard}
+          vfxEvent={vfxEvent}
+          mirrorMode="none"
+          headOffset={parallaxOn ? headOffset : null}
+        />
 
-      {showScanFlash && <div className="scan-flash" aria-hidden="true" />}
+        {showScanFlash && <div className="scan-flash" aria-hidden="true" />}
 
-      <div className="arena-hud">
-        <div className="hud-top">
-          {/* Player life module with inline steppers + floating delta */}
-          <div className="life-module">
-            <div className="life-tag">
-              YOU ({player.toUpperCase()}) · {game.lifeLabel}
-            </div>
-            <div className="life-val-row">
-              <div key={lifePop[player]} className="life-val pop">
-                {duel.life[player]}
+        <div className="optical-hud" aria-live="polite">
+          <div className="hud-top">
+            <div className="life-module">
+              <div className="life-tag">
+                YOU ({player.toUpperCase()}) · {game.lifeLabel}
               </div>
-              {deltaFlash[player] && (
-                <span
-                  key={deltaFlash[player]!.id}
-                  className={deltaFlash[player]!.delta >= 0 ? 'delta-tag pos' : 'delta-tag neg'}
-                >
-                  {deltaFlash[player]!.delta >= 0 ? '+' : ''}
-                  {deltaFlash[player]!.delta}
-                </span>
-              )}
+              <div className="life-val-row">
+                <div key={lifePop[player]} className="life-val pop">
+                  {duel.life[player]}
+                </div>
+                {deltaFlash[player] && (
+                  <span
+                    key={deltaFlash[player]!.id}
+                    className={deltaFlash[player]!.delta >= 0 ? 'delta-tag pos' : 'delta-tag neg'}
+                  >
+                    {deltaFlash[player]!.delta >= 0 ? '+' : ''}
+                    {deltaFlash[player]!.delta}
+                  </span>
+                )}
+              </div>
             </div>
-            <div className="life-steppers">
-              <button
-                type="button"
-                className="step-btn"
-                onClick={() => handleLifeDelta(player, -lifeStep)}
+
+            <div className="hud-center-stack">
+              <div className="turn-chip">TURN: {duel.turn.toUpperCase()}</div>
+              <div
+                className={`phase-badge ${
+                  duel.phase === 'SCANNING' ? 'scanning' : duel.phase === 'ATTACKING' ? 'attacking' : ''
+                }`}
               >
-                -{lifeStep}
-              </button>
-              <button
-                type="button"
-                className="step-btn"
-                onClick={() => handleLifeDelta(player, lifeStep)}
-              >
-                +{lifeStep}
-              </button>
+                {duel.phase}
+              </div>
+            </div>
+
+            <div className="life-module enemy">
+              <div className="life-tag">
+                OPP ({enemyId.toUpperCase()}) · {game.lifeLabel}
+              </div>
+              <div className="life-val-row">
+                {deltaFlash[enemyId] && (
+                  <span
+                    key={deltaFlash[enemyId]!.id}
+                    className={deltaFlash[enemyId]!.delta >= 0 ? 'delta-tag pos' : 'delta-tag neg'}
+                  >
+                    {deltaFlash[enemyId]!.delta >= 0 ? '+' : ''}
+                    {deltaFlash[enemyId]!.delta}
+                  </span>
+                )}
+                <div key={lifePop[enemyId]} className="life-val pop">
+                  {duel.life[enemyId]}
+                </div>
+              </div>
             </div>
           </div>
 
-          <div className="hud-center-stack">
-            <button type="button" className="turn-chip" onClick={toggleTurn}>
-              TURN: {duel.turn.toUpperCase()}
-            </button>
-            <div
-              className={`phase-badge ${
-                duel.phase === 'SCANNING' ? 'scanning' : duel.phase === 'ATTACKING' ? 'attacking' : ''
-              }`}
-            >
-              {duel.phase}
-            </div>
-          </div>
-
-          {/* Opponent life module */}
-          <div className="life-module enemy">
-            <div className="life-tag">
-              OPP ({enemyId.toUpperCase()}) · {game.lifeLabel}
-            </div>
-            <div className="life-val-row">
-              {deltaFlash[enemyId] && (
-                <span
-                  key={deltaFlash[enemyId]!.id}
-                  className={deltaFlash[enemyId]!.delta >= 0 ? 'delta-tag pos' : 'delta-tag neg'}
-                >
-                  {deltaFlash[enemyId]!.delta >= 0 ? '+' : ''}
-                  {deltaFlash[enemyId]!.delta}
-                </span>
+          <div className="hud-bottom">
+            <div className="card-readout">
+              <div className="card-name">{myCard ? myCard.name : duel.lastEvent}</div>
+              {myCard ? (
+                <div className="stat-strip">
+                  {game.statFields.map((sf) => {
+                    const val = myCard.stats[sf.key];
+                    if (val === undefined || val === null || val === '') return null;
+                    return (
+                      <span key={sf.key} className="stat-box">
+                        <strong>{sf.label}</strong>
+                        {String(val)}
+                      </span>
+                    );
+                  })}
+                </div>
+              ) : (
+                voiceNote && <div className="life-tag">{voiceNote}</div>
               )}
-              <div key={lifePop[enemyId]} className="life-val pop">
-                {duel.life[enemyId]}
-              </div>
-            </div>
-            <div className="life-steppers">
-              <button
-                type="button"
-                className="step-btn"
-                onClick={() => handleLifeDelta(enemyId, -lifeStep)}
-              >
-                -{lifeStep}
-              </button>
-              <button
-                type="button"
-                className="step-btn"
-                onClick={() => handleLifeDelta(enemyId, lifeStep)}
-              >
-                +{lifeStep}
-              </button>
             </div>
           </div>
         </div>
+      </div>
 
-        <div className="hud-bottom">
-          <div className="card-readout">
-            <div className="card-name">{myCard ? myCard.name : duel.lastEvent}</div>
-            {myCard ? (
-              <div className="stat-strip">
-                {game.statFields.map((sf) => {
-                  const val = myCard.stats[sf.key];
-                  if (val === undefined || val === null || val === '') return null;
-                  return (
-                    <span key={sf.key} className="stat-box">
-                      <strong>{sf.label}</strong>
-                      {String(val)}
-                    </span>
-                  );
-                })}
-              </div>
-            ) : (
-              voiceNote && <div className="life-tag">{voiceNote}</div>
-            )}
-            <div className="quick-tactical">
-              <button
-                type="button"
-                className="dock-btn primary"
-                onClick={() => {
-                  setDuel((prev) => ({ ...prev, phase: 'ATTACKING' }));
-                  fireVfx('attack', player);
-                }}
-              >
-                ATK
-              </button>
-              <button
-                type="button"
-                className="dock-btn"
-                onClick={() => {
-                  setDuel((prev) => ({ ...prev, phase: 'ACTIVATED' }));
-                  fireVfx('defend', player);
-                }}
-              >
-                DEF
-              </button>
-              <button
-                type="button"
-                className="dock-btn"
-                onClick={() => {
-                  setDuel((prev) => ({ ...prev, phase: 'ACTIVATED' }));
-                  fireVfx('activate', player);
-                }}
-              >
-                ACT
-              </button>
-              <button
-                type="button"
-                className="dock-btn"
-                onClick={() => {
-                  setDuel((prev) => ({ ...prev, phase: 'ACTIVATED' }));
-                  fireVfx('counter', player);
-                }}
-              >
-                CTR
-              </button>
-            </div>
-          </div>
+      {/* UN-MIRRORED, AUTO-HIDING TOUCH CONTROLS (reads upright when tapping your phone) */}
+      <div
+        className={controlsVisible ? 'touch-overlay visible' : 'touch-overlay hidden'}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          revealControls();
+        }}
+      >
+        <div className="touch-hint">
+          TOUCH CONTROLS · UN-MIRRORED · {controlsPinned ? 'PINNED' : 'AUTO-HIDES IN 4S'} · TAP
+          SCREEN TO WAKE
+        </div>
 
-          <div className="control-dock">
-            <button
-              type="button"
-              className={voiceOn ? 'dock-btn active' : 'dock-btn'}
-              disabled={!isVoiceSupported()}
-              onClick={() => {
-                playKeyClick();
-                if (voiceOn) voiceRef.current?.stop();
-                else voiceRef.current?.start();
-              }}
-              title={isVoiceSupported() ? 'Toggle voice trigger listener' : 'Voice API unavailable'}
-            >
-              {voiceOn ? 'MIC ON' : 'MIC'}
-            </button>
-            <button
-              type="button"
-              className="dock-btn"
-              onClick={() => {
-                playKeyClick();
-                setScanAutoTrigger(false);
-                setScanOpen(true);
-              }}
-            >
-              SCAN
-            </button>
-            <button
-              type="button"
-              className="dock-btn"
-              onClick={() => {
-                playKeyClick();
-                setLibraryOpen(true);
-              }}
-            >
-              LIB [{libraryCount}]
-            </button>
-            <button
-              type="button"
-              className={parallaxOn ? 'dock-btn active' : 'dock-btn'}
-              onClick={() => void toggleParallax()}
-              title="Experimental selfie-camera head-tracked window parallax"
-            >
-              {parallaxOn ? 'PRLX ON' : 'PRLX'}
-            </button>
-            <button type="button" className="dock-btn" onClick={toggleSfx}>
-              {sfxOn ? 'SFX' : 'MUTE'}
-            </button>
-            <button
-              type="button"
-              className="dock-btn primary"
-              onClick={() => {
-                playKeyClick();
-                setActionsOpen(true);
-              }}
-            >
-              ACTIONS
-            </button>
-            <button
-              type="button"
-              className="dock-btn"
-              onClick={() => {
-                playKeyClick();
-                setPairingOpen(true);
-              }}
-            >
-              <span className={`dot dot-${connectionStatus}`} />
-              <span>PAIR</span>
-            </button>
-            <button type="button" className="dock-btn" onClick={cycleMirror}>
-              {mirrorMode === 'flip-y' ? 'FLIP Y' : mirrorMode === 'flip-x' ? 'FLIP X' : 'FLAT'}
-            </button>
-            <button
-              type="button"
-              className="dock-btn"
-              onClick={() => {
-                playKeyClick();
-                void toggleFullscreen();
-              }}
-            >
-              FULL
-            </button>
-            <button
-              type="button"
-              className="dock-btn ghost"
-              onClick={() => {
-                playKeyClick();
-                setView('lobby');
-              }}
-            >
-              EXIT
-            </button>
-          </div>
+        <div className="touch-row">
+          <button
+            type="button"
+            className="dock-btn"
+            onClick={() => handleLifeDelta(player, -lifeStep)}
+          >
+            YOU -{lifeStep}
+          </button>
+          <button
+            type="button"
+            className="dock-btn"
+            onClick={() => handleLifeDelta(player, lifeStep)}
+          >
+            YOU +{lifeStep}
+          </button>
+          <button
+            type="button"
+            className="dock-btn"
+            onClick={() => handleLifeDelta(enemyId, -lifeStep)}
+          >
+            OPP -{lifeStep}
+          </button>
+          <button
+            type="button"
+            className="dock-btn"
+            onClick={() => handleLifeDelta(enemyId, lifeStep)}
+          >
+            OPP +{lifeStep}
+          </button>
+          <button type="button" className="dock-btn" onClick={toggleTurn}>
+            END TURN
+          </button>
+          <button
+            type="button"
+            className="dock-btn primary"
+            onClick={() => {
+              setDuel((prev) => ({ ...prev, phase: 'ATTACKING' }));
+              fireVfx('attack', player);
+            }}
+          >
+            ATK
+          </button>
+          <button
+            type="button"
+            className="dock-btn"
+            onClick={() => {
+              setDuel((prev) => ({ ...prev, phase: 'ACTIVATED' }));
+              fireVfx('defend', player);
+            }}
+          >
+            DEF
+          </button>
+          <button
+            type="button"
+            className="dock-btn"
+            onClick={() => {
+              setDuel((prev) => ({ ...prev, phase: 'ACTIVATED' }));
+              fireVfx('activate', player);
+            }}
+          >
+            ACT
+          </button>
+          <button
+            type="button"
+            className="dock-btn"
+            onClick={() => {
+              setDuel((prev) => ({ ...prev, phase: 'ACTIVATED' }));
+              fireVfx('counter', player);
+            }}
+          >
+            CTR
+          </button>
+        </div>
+
+        <div className="touch-row">
+          <button
+            type="button"
+            className={voiceOn ? 'dock-btn active' : 'dock-btn'}
+            disabled={!isVoiceSupported()}
+            onClick={() => {
+              playKeyClick();
+              if (voiceOn) voiceRef.current?.stop();
+              else voiceRef.current?.start();
+            }}
+            title={isVoiceSupported() ? 'Toggle voice trigger listener' : 'Voice API unavailable'}
+          >
+            {voiceOn ? 'MIC ON' : 'MIC'}
+          </button>
+          <button
+            type="button"
+            className="dock-btn"
+            onClick={() => {
+              playKeyClick();
+              setScanAutoTrigger(false);
+              setScanOpen(true);
+            }}
+          >
+            SCAN
+          </button>
+          <button
+            type="button"
+            className="dock-btn"
+            onClick={() => {
+              playKeyClick();
+              setLibraryOpen(true);
+            }}
+          >
+            LIB [{libraryCount}]
+          </button>
+          <button
+            type="button"
+            className={parallaxOn ? 'dock-btn active' : 'dock-btn'}
+            onClick={() => void toggleParallax()}
+            title="Experimental selfie-camera head-tracked window parallax"
+          >
+            {parallaxOn ? 'PRLX ON' : 'PRLX'}
+          </button>
+          <button type="button" className="dock-btn" onClick={toggleSfx}>
+            {sfxOn ? 'SFX' : 'MUTE'}
+          </button>
+          <button
+            type="button"
+            className="dock-btn primary"
+            onClick={() => {
+              playKeyClick();
+              setActionsOpen(true);
+            }}
+          >
+            ACTIONS
+          </button>
+          <button
+            type="button"
+            className="dock-btn"
+            onClick={() => {
+              playKeyClick();
+              setPairingOpen(true);
+            }}
+          >
+            <span className={`dot dot-${connectionStatus}`} />
+            <span>PAIR</span>
+          </button>
+          <button type="button" className="dock-btn" onClick={cycleMirror}>
+            {mirrorMode === 'flip-y' ? 'FLIP Y' : mirrorMode === 'flip-x' ? 'FLIP X' : 'FLAT'}
+          </button>
+          <button
+            type="button"
+            className="dock-btn"
+            onClick={() => {
+              playKeyClick();
+              void toggleFullscreen();
+            }}
+          >
+            FULL
+          </button>
+          <button
+            type="button"
+            className={controlsPinned ? 'dock-btn active' : 'dock-btn'}
+            onClick={() => {
+              playKeyClick();
+              setControlsPinned((p) => !p);
+            }}
+          >
+            {controlsPinned ? 'PINNED' : 'AUTO'}
+          </button>
+          <button
+            type="button"
+            className="dock-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              playKeyClick();
+              clearHideTimer();
+              setControlsPinned(false);
+              setControlsVisible(false);
+            }}
+          >
+            HIDE
+          </button>
+          <button
+            type="button"
+            className="dock-btn ghost"
+            onClick={() => {
+              playKeyClick();
+              setView('lobby');
+            }}
+          >
+            EXIT
+          </button>
         </div>
       </div>
 

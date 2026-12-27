@@ -501,6 +501,14 @@ dialog.tcg-dialog::backdrop {
   70% { transform: translate(-2px, 1px); }
 }
 
+.projection-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: #000000;
+}
+
 .hologram-stage {
   position: absolute;
   inset: 0;
@@ -517,15 +525,15 @@ dialog.tcg-dialog::backdrop {
   transform: scaleX(-1);
 }
 
-.arena-hud {
+.optical-hud {
   position: absolute;
   inset: 0;
   pointer-events: none;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: max(12px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
-    max(12px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+  padding: max(14px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    max(14px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
 }
 
 .hud-top {
@@ -535,10 +543,10 @@ dialog.tcg-dialog::backdrop {
   gap: 10px;
 }
 
-/* Corner-bracketed vector life counter modules */
+/* Corner-bracketed vector life counter modules (pure projection — zero buttons) */
 .life-module {
   position: relative;
-  pointer-events: auto;
+  pointer-events: none;
   background: var(--hud-bg);
   border: 1px solid rgba(245, 242, 234, 0.28);
   padding: 8px 12px;
@@ -662,13 +670,13 @@ dialog.tcg-dialog::backdrop {
   color: var(--hud-signal);
 }
 
-/* Center turn + phase instrument strip */
+/* Center turn + phase instrument strip (pure projection) */
 .hud-center-stack {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 5px;
-  pointer-events: auto;
+  pointer-events: none;
 }
 
 .turn-chip {
@@ -682,11 +690,6 @@ dialog.tcg-dialog::backdrop {
   border-radius: 2px;
   background: rgba(0, 0, 0, 0.8);
   color: var(--hud-bone);
-  cursor: pointer;
-}
-
-.turn-chip:hover {
-  border-color: var(--hud-signal);
 }
 
 .phase-badge {
@@ -722,7 +725,7 @@ dialog.tcg-dialog::backdrop {
 }
 
 .card-readout {
-  pointer-events: auto;
+  pointer-events: none;
   background: var(--hud-bg);
   border: 1px solid rgba(245, 242, 234, 0.35);
   border-left: 3px solid var(--hud-signal);
@@ -732,6 +735,51 @@ dialog.tcg-dialog::backdrop {
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+
+/* Un-mirrored, auto-hiding touch controls tray (always upright for direct tapping) */
+.touch-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px max(14px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom))
+    max(14px, env(safe-area-inset-left));
+  background: rgba(14, 14, 13, 0.94);
+  border-top: 1.5px solid rgba(245, 242, 234, 0.35);
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.touch-overlay.visible {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.touch-overlay.hidden {
+  opacity: 0;
+  transform: translateY(10px);
+  pointer-events: none;
+}
+
+.touch-hint {
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--hud-muted);
+}
+
+.touch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
 }
 
 .card-name {
