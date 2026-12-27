@@ -454,7 +454,6 @@ for (const job of JOBS) {
     '--load-filaments', job.filament,
     '--arrange', '1',
     '--slice', '0',
-    '--min-save',
     '--outputdir', PLATES_DIR,
     '--export-3mf', job.out,
     ...stlPaths,
