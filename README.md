@@ -4,7 +4,11 @@ An open-source, dual-phone, eye-level **Pepper's Ghost** tabletop hologram arena
 
 Two players sit across from each other with one elevated 3D-printed **dual-glass `/\` A-Frame bridge** between them. Two back-to-back 45° **1.9 mm tempered glass** panes (underside Silver static-cling film) with a removable matte-black center blackout divider let **both phones sit screen-DOWN** in identical top cradles — giving both players symmetrical eye-level holograms, zero peeking, and an open playmat underneath.
 
-## Quick Start (Test the Web App Now — No Hardware Needed)
+## Quick Start (Try Live on Your Phone or Locally — No Hardware Needed)
+
+- **Live HTTPS PWA (GitHub Pages):** https://azteriisk.github.io/TCGField/ *(add to Home Screen on iOS Safari / Android Chrome)*
+- **Vercel deploy ready:** [`vercel.json`](vercel.json) is preconfigured at the repo root (`vercel login && vercel --prod`).
+- **Local dev server:**
 
 ```bash
 cd app
@@ -12,7 +16,9 @@ npm install
 npm run dev
 ```
 
-Open the printed local URL in two browser tabs (using **2-Tab Local Test**) or on two phones on the same Wi-Fi (**Direct P2P + QR pairing**). Includes:
+Open the printed local URL in two browser tabs (using **2-Tab Local Test**) or on two phones on the same Wi-Fi (**Direct P2P + QR pairing**). Strictly **1v1** for now. Includes:
+- **Field Instrument UI & Optical Black Arena:** Warm matte-bone drafting-bench lobby (`Space Grotesk` + `IBM Plex Mono`, interactive `/\` bridge cross-section schematic) paired with a pure `#000000` optical-black Three.js arena with corner-bracketed life counters, inline `-`/`+` steppers, floating damage deltas, and `ATK / DEF / ACT / CTR` triggers.
+- **3D Model (`.glb`/`.gltf`), Animation & Custom FX/SFX Foundation:** Attach optional `.glb`/`.gltf` models (URL or local file preview), map `idle` / `summon` / `attack` / `defend` / `activate` / `counter` animation clips, pick from **8 GLSL/procedural VFX presets** (`portal-vortex`, `ring-burst`, `beam-lance`, `slash-arc`, `lightning-strike`, `shield-hex`, `arcane-pulse`, `flame-nova`), and pair **9 procedural Web Audio SFX presets** or custom `.mp3`/`.wav` URLs per card or per `game.json`.
 - **Synced User Card Library (IndexedDB):** Auto-captures every scanned/summoned card, groups by game & custom categories, caches API metadata (`ygoprodeck`, `scryfall`, `pokemontcg`, `playing-cards`, `custom`), supports peer sync + JSON backup, and pairs/remaps/unlinks NTAG215 NFC UIDs right inside the library UI.
 - **1-Second Burst Glass-Tap Scanner:** Voice-triggered camera burst with `150 ms` white illumination pulse, `1.41×` 45° perspective unwarp, artwork-vs-back detection, and offline 64-bit perceptual-hash matching (plus photo upload fallback for testing without a webcam).
 - **Parallax Window (Beta):** Opt-in (default OFF) selfie-camera off-axis Kooima frustum head tracking using native `FaceDetector` or an offline YCbCr centroid fallback; automatically pauses during 1-second scan bursts.

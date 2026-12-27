@@ -200,6 +200,8 @@ function fromCustomDef(card: CustomCardDef): ActiveCard {
     effect: card.effect,
     accentColor: card.ledColor,
     nfcUid: card.nfcUid,
+    model3d: card.model3d,
+    effects: card.effects,
     source: 'custom',
   };
 }

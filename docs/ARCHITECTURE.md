@@ -150,5 +150,17 @@ export interface LibraryCard {
 ### Parallax Window (Beta) — Optional Selfie-Camera Head Tracking
 Because both phones sit screen-DOWN behind reciprocal 45° optics, each phone's existing **front selfie camera already looks straight at its own player's eyes** (`$0` extra hardware):
 
-- **Off-Axis Kooima Frustum Projection:** Uses **MediaPipe BlazeFace** + a **One-Euro filter** (~15–25 ms latency at 60 FPS) to shift each phone's Three.js camera frustum in real time, turning the 45° glass into a subtle hologram "window" with depth parallax as a player leans left/right.
-- **Opt-In Beta Toggle & Thermal Safety:** Ships **OFF by default** behind a `"Parallax Window (Beta)"` toggle so players control battery/thermal draw, and automatically pauses head tracking during the ~1.0–1.5 second card-scan burst window before resuming cleanly.
+- **Off-Axis Kooima Frustum Projection:** Uses native `FaceDetector` (with a zero-dependency offline YCbCr skin-chroma centroid fallback) + a **One-Euro filter** to shift each phone's Three.js camera frustum in real time, turning the 45° glass into a subtle hologram "window" with depth parallax as a player leans left/right.
+- **Opt-In Beta Toggle & Thermal Safety:** Ships **OFF by default** behind a `"PRLX"` toggle so players control battery/thermal draw, and automatically pauses head tracking during the ~1.0–1.5 second card-scan burst window before resuming cleanly.
+
+---
+
+## 6. 3D Models (`.glb`/`.gltf`), Animations & Custom Per-Action VFX/SFX (1v1)
+
+Both `games/*/game.json` (`vfxTheme.defaultEffects`, `customCards[].model3d`, `customCards[].effects`) and the in-app **Card Library** editor support rich, per-action customization — scoped strictly to **1v1 duels** for now:
+
+- **Optional 3D Models (`model3d`):** Load any `.glb` / `.gltf` mesh by HTTPS URL or local file preview (`GLTFLoader`), auto-normalized to `2.15` world units height with optional `scale`, `yOffset`, `rotationYDeg`, and additive `hologramTint`.
+- **Animation Clips (`model3d.animations`):** Auto-plays `idle` in a loop and crossfades (`0.18s`) one-shot clips mapped to `summon`, `attack`, `defend`, `activate`, or `counter` (falling back to fuzzy clip-name matching if omitted).
+- **8 Procedural / GLSL VFX Presets (`vfxShaders.ts`):** `portal-vortex`, `ring-burst`, `beam-lance`, `slash-arc`, `lightning-strike`, `shield-hex`, `arcane-pulse`, and `flame-nova` — synced identically across both phones via `VfxEvent.preset` and `VfxEvent.color`.
+- **9 Procedural Web Audio SFX Presets (`sfx.ts`) + Custom Audio URLs:** `synth-chime`, `portal-whoosh`, `laser-beam`, `blade-slash`, `thunder-crack`, `shield-bell`, `arcane-activate`, `heavy-impact`, and `shutter-click` — with per-action `customAudioUrl` override (`.mp3`/`.wav`/`.ogg`) that gracefully falls back to the selected procedural synth if blocked or offline.
+- **Override Resolution Order:** `card.effects[action]` → `game.vfxTheme.defaultEffects[action]` → built-in action default.

@@ -32,6 +32,7 @@ export function ActionDialog({
   const [customStat1, setCustomStat1] = useState('40');
   const [customStat2, setCustomStat2] = useState('25');
   const [customUid, setCustomUid] = useState('');
+  const [customModelUrl, setCustomModelUrl] = useState('');
   const [customColor, setCustomColor] = useState(game.vfxTheme.primary);
 
   useEffect(() => {
@@ -113,6 +114,7 @@ export function ActionDialog({
         [secondStat]: Number.isNaN(Number(customStat2)) ? customStat2 : Number(customStat2),
       },
       ledColor: customColor,
+      model3d: customModelUrl.trim() ? { url: customModelUrl.trim(), scale: 1 } : undefined,
     };
     saveCustomCard(game.id, cardDef);
     if (cardDef.nfcUid) bindNfcUidToCard(game.id, id, cardDef.nfcUid);
@@ -124,10 +126,12 @@ export function ActionDialog({
       stats: cardDef.stats,
       accentColor: cardDef.ledColor,
       nfcUid: cardDef.nfcUid,
+      model3d: cardDef.model3d,
       source: 'custom',
     });
     setCustomName('');
     setCustomUid('');
+    setCustomModelUrl('');
     setNote('Saved custom card locally!');
     dialogRef.current?.close();
   };
@@ -206,7 +210,7 @@ export function ActionDialog({
               dialogRef.current?.close();
             }}
           >
-            Scan Pulse
+            Scan
           </button>
           <button
             type="button"
@@ -216,7 +220,27 @@ export function ActionDialog({
               dialogRef.current?.close();
             }}
           >
-            Attack!
+            Attack
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              onTriggerVfx('defend');
+              dialogRef.current?.close();
+            }}
+          >
+            Defend
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              onTriggerVfx('activate');
+              dialogRef.current?.close();
+            }}
+          >
+            Activate
           </button>
           <button
             type="button"
@@ -226,7 +250,7 @@ export function ActionDialog({
               dialogRef.current?.close();
             }}
           >
-            Counter / Shield
+            Counter
           </button>
         </div>
       </div>
@@ -285,6 +309,13 @@ export function ActionDialog({
             placeholder={game.statFields[1]?.label ?? 'Stat 2'}
           />
         </div>
+        <input
+          type="text"
+          className="text-input"
+          value={customModelUrl}
+          onChange={(e) => setCustomModelUrl(e.target.value)}
+          placeholder="Optional 3D model URL (https://.../*.glb)"
+        />
         <div className="row-gap">
           <input
             type="text"

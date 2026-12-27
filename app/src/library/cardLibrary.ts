@@ -1,5 +1,5 @@
 import { BUILT_IN_GAMES, getCustomCardsForGame } from '../games/registry';
-import type { ActiveCard, GameConfig, LibraryCard } from '../types';
+import type { ActiveCard, CardEffectsMap, GameConfig, LibraryCard, Model3DConfig } from '../types';
 
 const DB_NAME = 'tcgfield-library-v1';
 const DB_VERSION = 1;
@@ -133,6 +133,8 @@ export function toActiveCard(card: LibraryCard): ActiveCard {
     effect: card.effect,
     accentColor: card.accentColor,
     nfcUid: card.nfcUids[0],
+    model3d: card.model3d,
+    effects: card.effects,
     source: card.source,
   };
 }
@@ -277,6 +279,8 @@ export async function upsertScannedCard(
     stats: shouldRefreshMeta ? { ...card.stats } : existing.stats,
     effect: card.effect ?? existing?.effect,
     accentColor: card.accentColor ?? existing?.accentColor ?? game.vfxTheme.primary,
+    model3d: card.model3d ?? existing?.model3d,
+    effects: card.effects ?? existing?.effects,
     categories: mergedCategories,
     nfcUids: mergedUids,
     scanCount: (existing?.scanCount ?? 0) + (increment ? 1 : 0),
@@ -295,6 +299,22 @@ export async function updateCardCategories(cardId: string, categories: string[])
   if (!existing) return null;
   const cleaned = Array.from(new Set(categories.map((c) => c.trim()).filter(Boolean)));
   const updated: LibraryCard = { ...existing, categories: cleaned, updatedAt: Date.now() };
+  await putRaw(updated);
+  return updated;
+}
+
+export async function updateCardMediaAndEffects(
+  cardId: string,
+  patch: { model3d?: Model3DConfig; effects?: CardEffectsMap },
+): Promise<LibraryCard | null> {
+  const existing = await getRaw(cardId);
+  if (!existing) return null;
+  const updated: LibraryCard = {
+    ...existing,
+    model3d: patch.model3d && patch.model3d.url.trim() ? patch.model3d : undefined,
+    effects: patch.effects && Object.keys(patch.effects).length > 0 ? patch.effects : undefined,
+    updatedAt: Date.now(),
+  };
   await putRaw(updated);
   return updated;
 }
@@ -374,6 +394,12 @@ export async function mergeRemoteLibrary(
       visualHash: remoteWins
         ? (remote.visualHash ?? local.visualHash)
         : (local.visualHash ?? remote.visualHash),
+      model3d: remoteWins
+        ? (remote.model3d ?? local.model3d)
+        : (local.model3d ?? remote.model3d),
+      effects: remoteWins
+        ? (remote.effects ?? local.effects)
+        : (local.effects ?? remote.effects),
       categories: Array.from(
         new Set([...(local.categories ?? []), ...(remote.categories ?? [])]),
       ),

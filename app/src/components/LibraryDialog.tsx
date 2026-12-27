@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SFX_PRESETS, defaultSfxForKind, playActionSfx } from '../audio/sfx';
 import { refreshCardFromApi } from '../games/adapters';
 import { BUILT_IN_GAMES, getGameById } from '../games/registry';
+import { VFX_PRESETS, defaultVfxPresetForKind } from '../hologram/vfxShaders';
 import {
   bindOrRemapNfcUid,
   deleteLibraryCard,
@@ -10,9 +12,26 @@ import {
   removeNfcUid,
   toActiveCard,
   updateCardCategories,
+  updateCardMediaAndEffects,
   upsertScannedCard,
 } from '../library/cardLibrary';
-import type { ActiveCard, LibraryCard } from '../types';
+import type {
+  ActiveCard,
+  CardEffectsMap,
+  LibraryCard,
+  Model3DConfig,
+  SfxPresetId,
+  VfxKind,
+  VfxPresetId,
+} from '../types';
+
+const FX_ACTIONS: Array<{ id: VfxKind; label: string }> = [
+  { id: 'summon', label: 'Summon' },
+  { id: 'attack', label: 'Attack' },
+  { id: 'defend', label: 'Defend' },
+  { id: 'activate', label: 'Activate' },
+  { id: 'counter', label: 'Counter' },
+];
 
 interface NdefReadingEventLike {
   serialNumber?: string;
@@ -62,6 +81,9 @@ export function LibraryDialog({
   const [uidDrafts, setUidDrafts] = useState<Record<string, string>>({});
   const [catDrafts, setCatDrafts] = useState<Record<string, string>>({});
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const [fxActionTab, setFxActionTab] = useState<Record<string, VfxKind>>({});
+  const [modelDrafts, setModelDrafts] = useState<Record<string, Model3DConfig>>({});
+  const [effectsDrafts, setEffectsDrafts] = useState<Record<string, CardEffectsMap>>({});
 
   const loadCards = useCallback(async () => {
     const all = await listLibraryCards();
@@ -238,6 +260,56 @@ export function LibraryDialog({
     setNotice(`Removed "${card.name}" from your library.`);
     await loadCards();
     onLibraryChanged();
+  };
+
+  const getModelDraft = (card: LibraryCard): Model3DConfig =>
+    modelDrafts[card.id] ?? card.model3d ?? { url: '', scale: 1, hologramTint: false, animations: {} };
+
+  const patchModelDraft = (card: LibraryCard, patch: Partial<Model3DConfig>) => {
+    const cur = getModelDraft(card);
+    setModelDrafts((prev) => ({
+      ...prev,
+      [card.id]: { ...cur, ...patch },
+    }));
+  };
+
+  const getEffectsDraft = (card: LibraryCard): CardEffectsMap =>
+    effectsDrafts[card.id] ?? card.effects ?? {};
+
+  const patchActionEffect = (
+    card: LibraryCard,
+    action: VfxKind,
+    patch: { vfx?: VfxPresetId; color?: string; sfx?: SfxPresetId; customAudioUrl?: string },
+  ) => {
+    const cur = getEffectsDraft(card);
+    setEffectsDrafts((prev) => ({
+      ...prev,
+      [card.id]: {
+        ...cur,
+        [action]: { ...(cur[action] ?? {}), ...patch },
+      },
+    }));
+  };
+
+  const handleSaveFxAndModel = async (card: LibraryCard) => {
+    const m = getModelDraft(card);
+    const fx = getEffectsDraft(card);
+    await updateCardMediaAndEffects(card.id, {
+      model3d: m.url.trim() ? { ...m, url: m.url.trim() } : undefined,
+      effects: fx,
+    });
+    setNotice(`Saved 3D model & custom FX/sound settings for "${card.name}".`);
+    await loadCards();
+    onLibraryChanged();
+  };
+
+  const handlePickGlbFile = (card: LibraryCard, e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const blobUrl = URL.createObjectURL(file);
+    patchModelDraft(card, { url: blobUrl });
+    setNotice(`Loaded local 3D file "${file.name}" for live preview — click Save FX / 3D.`);
   };
 
   const handleExport = async () => {
@@ -541,6 +613,182 @@ export function LibraryDialog({
                     Delete
                   </button>
                 </div>
+
+                <details className="fx-details">
+                  <summary className="fx-summary">
+                    3D Model (.glb) &amp; Custom FX / Sound
+                    {card.model3d?.url ? ' · [3D]' : ''}
+                    {card.effects && Object.keys(card.effects).length > 0 ? ' · [FX]' : ''}
+                  </summary>
+                  {(() => {
+                    const md = getModelDraft(card);
+                    const fx = getEffectsDraft(card);
+                    const activeAct = fxActionTab[card.id] ?? 'attack';
+                    const actOverride = fx[activeAct] ?? {};
+                    return (
+                      <div className="fx-body stack">
+                        <span className="label">3D Model &amp; Animation Clips (Optional)</span>
+                        <div className="row-gap wrap">
+                          <input
+                            type="text"
+                            className="text-input grow"
+                            value={md.url}
+                            onChange={(e) => patchModelDraft(card, { url: e.target.value })}
+                            placeholder="https://.../*.glb or local file"
+                          />
+                          <label className="btn btn-sm file-btn">
+                            Load .glb
+                            <input
+                              type="file"
+                              accept=".glb,.gltf"
+                              hidden
+                              onChange={(e) => handlePickGlbFile(card, e)}
+                            />
+                          </label>
+                        </div>
+                        <div className="row-gap wrap">
+                          <label className="check-inline">
+                            <span>Scale</span>
+                            <input
+                              type="number"
+                              step="0.1"
+                              min="0.1"
+                              max="5"
+                              className="mini-input"
+                              style={{ width: 64 }}
+                              value={md.scale ?? 1}
+                              onChange={(e) =>
+                                patchModelDraft(card, { scale: Number(e.target.value) || 1 })
+                              }
+                            />
+                          </label>
+                          <label className="check-inline">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(md.hologramTint)}
+                              onChange={(e) =>
+                                patchModelDraft(card, { hologramTint: e.target.checked })
+                              }
+                            />
+                            <span>Hologram Tint</span>
+                          </label>
+                        </div>
+                        <div className="fx-grid">
+                          {(['idle', 'summon', 'attack', 'defend', 'activate'] as const).map(
+                            (clipKey) => (
+                              <input
+                                key={clipKey}
+                                type="text"
+                                className="mini-input"
+                                style={{ width: '100%' }}
+                                placeholder={`${clipKey} clip`}
+                                value={md.animations?.[clipKey] ?? ''}
+                                onChange={(e) =>
+                                  patchModelDraft(card, {
+                                    animations: {
+                                      ...(md.animations ?? {}),
+                                      [clipKey]: e.target.value || undefined,
+                                    },
+                                  })
+                                }
+                              />
+                            ),
+                          )}
+                        </div>
+
+                        <span className="label" style={{ marginTop: 4 }}>
+                          Custom Effects &amp; Sound by Action
+                        </span>
+                        <div className="chip-row">
+                          {FX_ACTIONS.map((a) => (
+                            <button
+                              key={a.id}
+                              type="button"
+                              className={activeAct === a.id ? 'chip chip-active' : 'chip'}
+                              onClick={() =>
+                                setFxActionTab((prev) => ({ ...prev, [card.id]: a.id }))
+                              }
+                            >
+                              {a.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="row-gap wrap">
+                          <select
+                            className="select-input grow"
+                            aria-label="VFX preset"
+                            value={actOverride.vfx ?? defaultVfxPresetForKind(activeAct)}
+                            onChange={(e) =>
+                              patchActionEffect(card, activeAct, {
+                                vfx: e.target.value as VfxPresetId,
+                              })
+                            }
+                          >
+                            {VFX_PRESETS.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                VFX: {p.label}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            type="color"
+                            className="color-input"
+                            aria-label="Action VFX color"
+                            value={actOverride.color ?? card.accentColor ?? '#D94318'}
+                            onChange={(e) =>
+                              patchActionEffect(card, activeAct, { color: e.target.value })
+                            }
+                          />
+                        </div>
+                        <div className="row-gap wrap">
+                          <select
+                            className="select-input grow"
+                            aria-label="SFX preset"
+                            value={actOverride.sfx ?? defaultSfxForKind(activeAct)}
+                            onChange={(e) =>
+                              patchActionEffect(card, activeAct, {
+                                sfx: e.target.value as SfxPresetId,
+                              })
+                            }
+                          >
+                            {SFX_PRESETS.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                SFX: {p.label}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => playActionSfx(activeAct, actOverride)}
+                          >
+                            Test Sound
+                          </button>
+                        </div>
+                        <input
+                          type="url"
+                          className="text-input"
+                          placeholder="Optional custom audio URL (.mp3/.wav/.ogg)"
+                          value={actOverride.customAudioUrl ?? ''}
+                          onChange={(e) =>
+                            patchActionEffect(card, activeAct, {
+                              customAudioUrl: e.target.value || undefined,
+                            })
+                          }
+                        />
+                        <div className="row-gap">
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-primary"
+                            onClick={() => void handleSaveFxAndModel(card)}
+                          >
+                            Save FX / 3D
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </details>
               </article>
             );
           })

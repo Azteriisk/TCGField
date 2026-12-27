@@ -2,7 +2,46 @@ export type PlayerId = 'p1' | 'p2';
 
 export type DuelPhase = 'IDLE' | 'SCANNING' | 'SUMMONED' | 'ATTACKING' | 'ACTIVATED';
 
-export type VfxKind = 'scan' | 'summon' | 'attack' | 'counter';
+export type VfxKind = 'scan' | 'summon' | 'attack' | 'defend' | 'activate' | 'counter';
+
+export type VfxPresetId =
+  | 'ring-burst'
+  | 'portal-vortex'
+  | 'beam-lance'
+  | 'slash-arc'
+  | 'lightning-strike'
+  | 'shield-hex'
+  | 'arcane-pulse'
+  | 'flame-nova';
+
+export type SfxPresetId =
+  | 'synth-chime'
+  | 'portal-whoosh'
+  | 'laser-beam'
+  | 'blade-slash'
+  | 'thunder-crack'
+  | 'shield-bell'
+  | 'arcane-activate'
+  | 'heavy-impact'
+  | 'shutter-click';
+
+export interface Model3DConfig {
+  url: string;
+  scale?: number;
+  yOffset?: number;
+  rotationYDeg?: number;
+  hologramTint?: boolean;
+  animations?: Partial<Record<'idle' | VfxKind, string>>;
+}
+
+export interface ActionEffectOverride {
+  vfx?: VfxPresetId;
+  color?: string;
+  sfx?: SfxPresetId;
+  customAudioUrl?: string;
+}
+
+export type CardEffectsMap = Partial<Record<VfxKind, ActionEffectOverride>>;
 
 export type SyncMode = 'p2p' | 'local' | 'ws';
 
@@ -42,6 +81,7 @@ export interface VfxTheme {
   danger?: string;
   defaultSummonVfx: string;
   defaultAttackVfx: string;
+  defaultEffects?: CardEffectsMap;
 }
 
 export interface CustomCardDef {
@@ -55,6 +95,8 @@ export interface CustomCardDef {
   summonVfx?: string;
   attackVfx?: string;
   ledColor?: string;
+  model3d?: Model3DConfig;
+  effects?: CardEffectsMap;
 }
 
 export interface GameConfig {
@@ -83,6 +125,8 @@ export interface ActiveCard {
   effect?: string;
   accentColor?: string;
   nfcUid?: string;
+  model3d?: Model3DConfig;
+  effects?: CardEffectsMap;
   source: 'api' | 'offline-fallback' | 'custom';
 }
 
@@ -99,6 +143,8 @@ export interface LibraryCard {
   stats: Record<string, string | number>;
   effect?: string;
   accentColor?: string;
+  model3d?: Model3DConfig;
+  effects?: CardEffectsMap;
   categories: string[];
   nfcUids: string[];           // Normalized uppercase NTAG215 UIDs (0..N)
   scanCount: number;
@@ -123,6 +169,9 @@ export interface VfxEvent {
   kind: VfxKind;
   from: PlayerId;
   color: string;
+  preset?: VfxPresetId;
+  sfx?: SfxPresetId;
+  customAudioUrl?: string;
   startAt: number;
 }
 

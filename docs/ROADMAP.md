@@ -13,7 +13,7 @@
 - [x] Load pluggable game definitions from `games/*/game.json` (`yugioh`, `mtg`, `pokemon`, `playing-cards`, `custom-template` validated against `games/schema.json`).
 - [x] Implement `Screen Wake Lock API`, pure `#000000` OLED canvas, mirrored transforms, and opposite-angle cameras (`P1` front vs. `P2` opposite/incoming).
 - [x] Add live QR scanner inside `PairingDialog` for one-tap side-by-side phone pairing (`BarcodeDetector` + copy/paste fallback).
-- [ ] Build reusable procedural shader VFX (summon ring, elemental beam/slash, shield flash, floating stat HUD) so games look rich without dozens of hand-sculpted 3D models.
+- [x] Build reusable procedural GLSL hologram shader VFX (optical scanlines, Fresnel edge glow, precision astrolabe emitter ring, projection cone, kinetic attack lance, elastic summon pop-in, shield wave, screen shake, floating life deltas, and procedural Web Audio MX-switch SFX).
 
 ## Phase 2 — Voice-Triggered Scanner, Card Library & Parallax Window (`app/`)
 - [x] Implement keyword listener driven by the active game's `voiceTriggers` (e.g., `"I play"`, `"I attack with"`, `"I defend with"`, `"I activate"`, `"you just activated"`).

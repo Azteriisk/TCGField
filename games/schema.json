@@ -105,7 +105,21 @@
         "accent": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
         "danger": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
         "defaultSummonVfx": { "type": "string" },
-        "defaultAttackVfx": { "type": "string" }
+        "defaultAttackVfx": { "type": "string" },
+        "defaultEffects": {
+          "type": "object",
+          "description": "Optional per-action VFX/SFX preset overrides (scan, summon, attack, defend, activate, counter).",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "vfx": { "type": "string" },
+              "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+              "sfx": { "type": "string" },
+              "customAudioUrl": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        }
       },
       "additionalProperties": false
     },
@@ -125,7 +139,37 @@
           "effect": { "type": "string" },
           "summonVfx": { "type": "string" },
           "attackVfx": { "type": "string" },
-          "ledColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
+          "ledColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+          "model3d": {
+            "type": "object",
+            "required": ["url"],
+            "properties": {
+              "url": { "type": "string" },
+              "scale": { "type": "number", "minimum": 0.1 },
+              "yOffset": { "type": "number" },
+              "rotationYDeg": { "type": "number" },
+              "hologramTint": { "type": "boolean" },
+              "animations": {
+                "type": "object",
+                "additionalProperties": { "type": "string" }
+              }
+            },
+            "additionalProperties": false
+          },
+          "effects": {
+            "type": "object",
+            "description": "Optional per-action VFX/SFX overrides for this card.",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "vfx": { "type": "string" },
+                "color": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+                "sfx": { "type": "string" },
+                "customAudioUrl": { "type": "string" }
+              },
+              "additionalProperties": false
+            }
+          }
         },
         "additionalProperties": false
       }

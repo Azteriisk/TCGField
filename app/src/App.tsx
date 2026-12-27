@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  isSfxEnabled,
+  playActionSfx,
+  playKeyClick,
+  playLifeTick,
+  playSummon,
+  setSfxEnabled,
+} from './audio/sfx';
+import { defaultVfxPresetForKind } from './hologram/vfxShaders';
 import { ActionDialog } from './components/ActionDialog';
+import { BridgeSchematic } from './components/BridgeSchematic';
 import { LibraryDialog } from './components/LibraryDialog';
 import { PairingDialog } from './components/PairingDialog';
 import { ScanDialog, type PeerScanNotice } from './components/ScanDialog';
@@ -22,6 +32,7 @@ import {
   type RoomTransport,
 } from './sync/transport';
 import type {
+  ActionEffectOverride,
   ActiveCard,
   DuelState,
   LibraryCard,
@@ -35,10 +46,14 @@ import type {
 import { ScreenWakeManager, toggleFullscreen } from './utils/wakeLock';
 import { VoiceEngine, isVoiceSupported } from './voice/voiceEngine';
 
+interface DeltaFlash {
+  id: number;
+  delta: number;
+}
+
 function createInitialState(gameId: string, variant?: string): DuelState {
   const game = getGameById(gameId);
-  const life =
-    (variant && game.lifeVariants?.[variant]) || game.startingLife;
+  const life = (variant && game.lifeVariants?.[variant]) || game.startingLife;
   return {
     gameId: game.id,
     variant: variant ?? 'standard',
@@ -46,7 +61,7 @@ function createInitialState(gameId: string, variant?: string): DuelState {
     turn: 'p1',
     life: { p1: life, p2: life },
     activeCard: { p1: null, p2: null },
-    lastEvent: 'Ready to duel',
+    lastEvent: 'STANDBY — SCAN OR SUMMON',
   };
 }
 
@@ -84,11 +99,18 @@ export function App() {
   const [duel, setDuel] = useState<DuelState>(() => createInitialState(BUILT_IN_GAMES[0].id));
   const [vfxEvent, setVfxEvent] = useState<VfxEvent | null>(null);
   const [showScanFlash, setShowScanFlash] = useState(false);
+  const [arenaShake, setArenaShake] = useState(false);
+  const [lifePop, setLifePop] = useState<Record<PlayerId, number>>({ p1: 0, p2: 0 });
+  const [deltaFlash, setDeltaFlash] = useState<Record<PlayerId, DeltaFlash | null>>({
+    p1: null,
+    p2: null,
+  });
 
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('idle');
   const [statusDetail, setStatusDetail] = useState('Not connected yet');
   const [voiceOn, setVoiceOn] = useState(false);
   const [voiceNote, setVoiceNote] = useState('');
+  const [sfxOn, setSfxOn] = useState(() => isSfxEnabled());
 
   const [pairingOpen, setPairingOpen] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
@@ -111,6 +133,7 @@ export function App() {
   const listeningNfcRef = useRef<string | null>(null);
   listeningNfcRef.current = listeningNfcCardId;
   const vfxIdRef = useRef(1);
+  const deltaIdRef = useRef(1);
 
   const refreshLibraryCount = useCallback(async () => {
     const all = await listLibraryCards();
@@ -127,33 +150,80 @@ export function App() {
     return getGameById(selectedGameId);
   }, [selectedGameId, gameVersion]);
 
+  const lifeStep = game.startingLife >= 1000 ? 500 : game.startingLife > 50 ? 10 : 1;
+
   const sendMsg = useCallback((msg: SyncMessage) => {
     transportRef.current?.send(msg);
   }, []);
 
+  const triggerShake = useCallback(() => {
+    setArenaShake(false);
+    window.requestAnimationFrame(() => {
+      setArenaShake(true);
+      window.setTimeout(() => setArenaShake(false), 240);
+    });
+  }, []);
+
+  const toggleSfx = useCallback(() => {
+    const next = !sfxOn;
+    setSfxOn(next);
+    setSfxEnabled(next);
+  }, [sfxOn]);
+
+  const enemyId: PlayerId = player === 'p1' ? 'p2' : 'p1';
+  const myCard = duel.activeCard[player] ?? duel.activeCard[enemyId];
+
+  const resolveActionEffect = useCallback(
+    (kind: VfxKind, card?: ActiveCard | null): ActionEffectOverride => {
+      const gameDefault = game.vfxTheme.defaultEffects?.[kind];
+      const cardOverride = card?.effects?.[kind];
+      return {
+        vfx: cardOverride?.vfx ?? gameDefault?.vfx ?? defaultVfxPresetForKind(kind),
+        color:
+          cardOverride?.color ??
+          gameDefault?.color ??
+          (kind === 'attack'
+            ? '#FF5422'
+            : kind === 'defend'
+              ? '#F0B43C'
+              : kind === 'activate'
+                ? '#34D399'
+                : kind === 'counter'
+                  ? '#F5F2EA'
+                  : kind === 'scan'
+                    ? '#34D399'
+                    : card?.accentColor ?? game.vfxTheme.primary),
+        sfx: cardOverride?.sfx ?? gameDefault?.sfx,
+        customAudioUrl: cardOverride?.customAudioUrl ?? gameDefault?.customAudioUrl,
+      };
+    },
+    [game.vfxTheme.defaultEffects, game.vfxTheme.primary],
+  );
+
   const fireVfx = useCallback(
-    (kind: VfxKind, from: PlayerId, color?: string, broadcast = true) => {
+    (kind: VfxKind, from: PlayerId, color?: string, broadcast = true, cardForOverride?: ActiveCard | null) => {
+      const fx = resolveActionEffect(kind, cardForOverride ?? duel.activeCard[from]);
       const ev: VfxEvent = {
         id: vfxIdRef.current++,
         kind,
         from,
-        color:
-          color ??
-          (kind === 'attack'
-            ? game.vfxTheme.danger ?? game.vfxTheme.accent
-            : kind === 'counter'
-              ? game.vfxTheme.secondary
-              : game.vfxTheme.primary),
+        color: color ?? fx.color ?? '#FF5422',
+        preset: fx.vfx,
+        sfx: fx.sfx,
+        customAudioUrl: fx.customAudioUrl,
         startAt: Date.now() + 80,
       };
       setVfxEvent(ev);
+      playActionSfx(kind, { sfx: fx.sfx, customAudioUrl: fx.customAudioUrl });
       if (kind === 'scan') {
         setShowScanFlash(true);
-        window.setTimeout(() => setShowScanFlash(false), 240);
+        window.setTimeout(() => setShowScanFlash(false), 220);
+      } else if (kind === 'attack' || kind === 'counter' || kind === 'defend') {
+        triggerShake();
       }
       if (broadcast) sendMsg({ type: 'TRIGGER_VFX', event: ev });
     },
-    [game, sendMsg],
+    [duel.activeCard, resolveActionEffect, sendMsg, triggerShake],
   );
 
   const handleSummon = useCallback(
@@ -162,9 +232,9 @@ export function App() {
         ...prev,
         phase: 'SUMMONED',
         activeCard: { ...prev.activeCard, [targetPlayer]: card },
-        lastEvent: `${targetPlayer.toUpperCase()} summoned ${card.name}`,
+        lastEvent: `${targetPlayer.toUpperCase()} // ${card.name}`,
       }));
-      fireVfx('summon', targetPlayer, card.accentColor ?? game.vfxTheme.primary, false);
+      fireVfx('summon', targetPlayer, card.accentColor ?? '#FF5422', false, card);
       if (broadcast) {
         void upsertScannedCard(game, card, {
           visualHash: card.visualHash,
@@ -178,11 +248,18 @@ export function App() {
 
   const handleLifeDelta = useCallback(
     (targetPlayer: PlayerId, delta: number, broadcast = true) => {
+      playLifeTick(delta >= 0);
       setDuel((prev) => ({
         ...prev,
         life: { ...prev.life, [targetPlayer]: Math.max(0, prev.life[targetPlayer] + delta) },
         lastEvent: `${targetPlayer.toUpperCase()} ${delta >= 0 ? '+' : ''}${delta} ${game.lifeLabel}`,
       }));
+      setLifePop((prev) => ({ ...prev, [targetPlayer]: prev[targetPlayer] + 1 }));
+      const fid = deltaIdRef.current++;
+      setDeltaFlash((prev) => ({ ...prev, [targetPlayer]: { id: fid, delta } }));
+      window.setTimeout(() => {
+        setDeltaFlash((prev) => (prev[targetPlayer]?.id === fid ? { ...prev, [targetPlayer]: null } : prev));
+      }, 920);
       if (broadcast) sendMsg({ type: 'LIFE_DELTA', player: targetPlayer, delta });
     },
     [game.lifeLabel, sendMsg],
@@ -204,6 +281,13 @@ export function App() {
           handleSummon(msg.player, msg.card, false);
         } else if (msg.type === 'TRIGGER_VFX') {
           setVfxEvent(msg.event);
+          playActionSfx(msg.event.kind, {
+            sfx: msg.event.sfx,
+            customAudioUrl: msg.event.customAudioUrl,
+          });
+          if (msg.event.kind === 'attack' || msg.event.kind === 'counter' || msg.event.kind === 'defend') {
+            triggerShake();
+          }
           setDuel((prev) => ({
             ...prev,
             phase:
@@ -211,7 +295,7 @@ export function App() {
                 ? 'ATTACKING'
                 : msg.event.kind === 'scan'
                   ? 'SCANNING'
-                  : msg.event.kind === 'counter'
+                  : msg.event.kind === 'counter' || msg.event.kind === 'activate' || msg.event.kind === 'defend'
                     ? 'ACTIVATED'
                     : 'SUMMONED',
           }));
@@ -255,7 +339,7 @@ export function App() {
         }
       });
     },
-    [duel.turn, fireVfx, game, handleLifeDelta, handleSummon, refreshLibraryCount],
+    [duel.turn, fireVfx, game, handleLifeDelta, handleSummon, refreshLibraryCount, triggerShake],
   );
 
   const connectLocal = useCallback(() => {
@@ -273,7 +357,6 @@ export function App() {
     [attachTransport],
   );
 
-  // Voice engine setup
   useEffect(() => {
     const engine = new VoiceEngine(
       game,
@@ -289,13 +372,19 @@ export function App() {
         if (cmd.intent === 'attack') {
           setDuel((prev) => ({ ...prev, phase: 'ATTACKING', lastEvent: cmd.transcript }));
           fireVfx('attack', player);
-        } else if (cmd.intent === 'counter' || cmd.intent === 'defend') {
+        } else if (cmd.intent === 'defend') {
+          setDuel((prev) => ({ ...prev, phase: 'ACTIVATED', lastEvent: cmd.transcript }));
+          fireVfx('defend', player);
+        } else if (cmd.intent === 'counter') {
           setDuel((prev) => ({ ...prev, phase: 'ACTIVATED', lastEvent: cmd.transcript }));
           fireVfx('counter', player);
+        } else if (cmd.intent === 'activate' && !cmd.cardQuery) {
+          setDuel((prev) => ({ ...prev, phase: 'ACTIVATED', lastEvent: cmd.transcript }));
+          fireVfx('activate', player);
         } else if (cmd.cardQuery) {
           void lookupCard(game, cmd.cardQuery).then((card) => handleSummon(player, card));
         } else {
-          setDuel((prev) => ({ ...prev, phase: 'SCANNING', lastEvent: 'Tap card on glass to scan' }));
+          setDuel((prev) => ({ ...prev, phase: 'SCANNING', lastEvent: 'TAP CARD ON GLASS' }));
           fireVfx('scan', player);
           setScanAutoTrigger(true);
           setScanOpen(true);
@@ -332,6 +421,7 @@ export function App() {
   }, [connectLocal, syncMode, view]);
 
   const toggleParallax = useCallback(async () => {
+    playKeyClick();
     if (parallaxOn) {
       parallaxRef.current?.stop();
       setParallaxOn(false);
@@ -363,129 +453,191 @@ export function App() {
   }, []);
 
   const launchArena = () => {
+    playKeyClick();
     setDuel(createInitialState(selectedGameId, selectedVariant));
     setView('arena');
   };
 
-  const cycleMirror = () => {
-    setMirrorMode((m) => (m === 'flip-y' ? 'flip-x' : m === 'flip-x' ? 'none' : 'flip-y'));
+  const toggleTurn = () => {
+    playKeyClick();
+    setDuel((prev) => {
+      const next: DuelState = {
+        ...prev,
+        turn: prev.turn === 'p1' ? 'p2' : 'p1',
+        lastEvent: `TURN -> ${prev.turn === 'p1' ? 'P2' : 'P1'}`,
+      };
+      sendMsg({ type: 'STATE_SYNC', state: next });
+      return next;
+    });
   };
 
-  const enemyId: PlayerId = player === 'p1' ? 'p2' : 'p1';
-  const myCard = duel.activeCard[player] ?? duel.activeCard[enemyId];
+  const cycleMirror = () => {
+    playKeyClick();
+    setMirrorMode((m) => (m === 'flip-y' ? 'flip-x' : m === 'flip-x' ? 'none' : 'flip-y'));
+  };
 
   if (view === 'lobby') {
     return (
       <main className="lobby">
-        <section className="lobby-card">
-          <div className="brand-row">
-            <img src="/icon.svg" alt="" className="brand-mark" />
-            <div>
-              <h1 className="brand-title">TCGField</h1>
-              <p className="brand-sub">Dual-phone eye-level Pepper&apos;s Ghost hologram arena</p>
-            </div>
-          </div>
-
-          <div className="field-group">
-            <span className="label">Select Game</span>
-            <div className="game-grid">
-              {BUILT_IN_GAMES.map((g) => (
-                <button
-                  key={g.id}
-                  type="button"
-                  className={selectedGameId === g.id ? 'game-tile active' : 'game-tile'}
-                  onClick={() => {
-                    setSelectedGameId(g.id);
-                    setSelectedVariant(getDefaultVariant(g.id));
-                  }}
-                >
-                  <strong>{g.name}</strong>
-                  <span>
-                    {g.startingLife} {g.lifeLabel} · {g.cardSource.type}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {game.lifeVariants && Object.keys(game.lifeVariants).length > 0 && (
-            <div className="field-group">
-              <span className="label">Mode / Variant</span>
-              <div className="segmented">
-                {Object.entries(game.lifeVariants).map(([key, total]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    className={selectedVariant === key ? 'seg active' : 'seg'}
-                    onClick={() => setSelectedVariant(key)}
-                  >
-                    {formatVariantLabel(key)} ({total})
-                  </button>
-                ))}
+        <div className="bench">
+          <header className="masthead">
+            <div className="brand-lockup">
+              <div className="brand-badge-sq" aria-hidden="true">
+                /\
+              </div>
+              <div>
+                <h1 className="brand-title">TCGField</h1>
+                <div className="spec-tags">
+                  <span className="spec-tag">DUAL 45°</span>
+                  <span className="spec-tag">PEPPER&apos;S GHOST</span>
+                  <span className="spec-tag">PWA v0.2</span>
+                </div>
               </div>
             </div>
-          )}
 
-          <div className="field-group">
-            <span className="label">This Device&apos;s Seat</span>
-            <div className="segmented">
+            <div className="masthead-actions">
               <button
                 type="button"
-                className={player === 'p1' ? 'seg active' : 'seg'}
-                onClick={() => setPlayer('p1')}
+                className="keycap"
+                onClick={() => {
+                  playKeyClick();
+                  setLibraryOpen(true);
+                }}
               >
-                Player 1 (Front Pane / Screen Down)
+                LIBRARY [{libraryCount}]
               </button>
               <button
                 type="button"
-                className={player === 'p2' ? 'seg active' : 'seg'}
-                onClick={() => setPlayer('p2')}
+                className={sfxOn ? 'keycap' : 'keycap'}
+                onClick={toggleSfx}
+                aria-pressed={sfxOn}
               >
-                Player 2 (Back Pane / Screen Down)
+                <span className="led-dot" data-on={sfxOn} />
+                <span>SFX {sfxOn ? 'ON' : 'OFF'}</span>
               </button>
             </div>
+          </header>
+
+          <div className="bench-grid">
+            {/* LEFT RACK: Game Cartridges + Mode */}
+            <section className="rack-panel" aria-labelledby="rack-games-heading">
+              <div className="rack-head">
+                <span id="rack-games-heading" className="rack-index">
+                  01 // GAME CARTRIDGES
+                </span>
+                <span className="rack-meta">{BUILT_IN_GAMES.length} LOADED</span>
+              </div>
+
+              <div className="cartridge-list" role="radiogroup" aria-label="Select game cartridge">
+                {BUILT_IN_GAMES.map((g) => {
+                  const selected = selectedGameId === g.id;
+                  return (
+                    <label key={g.id} className="cartridge">
+                      <input
+                        type="radio"
+                        name="tcg-game"
+                        checked={selected}
+                        onChange={() => {
+                          playKeyClick();
+                          setSelectedGameId(g.id);
+                          setSelectedVariant(getDefaultVariant(g.id));
+                        }}
+                      />
+                      <span className="cartridge-name">{g.name}</span>
+                      <span className="cartridge-spec">
+                        {g.startingLife} {g.lifeLabel} · {g.cardSource.type.toUpperCase()}
+                      </span>
+                      <span className="cartridge-state">{selected ? '■ ARMED' : '○'}</span>
+                    </label>
+                  );
+                })}
+              </div>
+
+              {game.lifeVariants && Object.keys(game.lifeVariants).length > 0 && (
+                <div className="stack">
+                  <span className="label">Rule Variant</span>
+                  <div className="segmented">
+                    {Object.entries(game.lifeVariants).map(([key, total]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        className={selectedVariant === key ? 'seg active' : 'seg'}
+                        onClick={() => {
+                          playKeyClick();
+                          setSelectedVariant(key);
+                        }}
+                      >
+                        {formatVariantLabel(key)} ({total})
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* RIGHT RACK: Interactive Optical Bridge Seat + Sync Link */}
+            <section className="rack-panel" aria-labelledby="rack-bridge-heading">
+              <div className="rack-head">
+                <span id="rack-bridge-heading" className="rack-index">
+                  02 // BRIDGE SEAT &amp; LINK
+                </span>
+                <span className="rack-meta">SCREENS DOWN</span>
+              </div>
+
+              <BridgeSchematic player={player} onSelectPlayer={setPlayer} />
+
+              <div className="stack">
+                <span className="label">Sync Transport (Nearby Phones First)</span>
+                <div className="segmented">
+                  <button
+                    type="button"
+                    className={syncMode === 'p2p' ? 'seg active' : 'seg'}
+                    onClick={() => {
+                      playKeyClick();
+                      setSyncMode('p2p');
+                    }}
+                  >
+                    Direct P2P
+                  </button>
+                  <button
+                    type="button"
+                    className={syncMode === 'local' ? 'seg active' : 'seg'}
+                    onClick={() => {
+                      playKeyClick();
+                      setSyncMode('local');
+                    }}
+                  >
+                    2-Tab Local
+                  </button>
+                  <button
+                    type="button"
+                    className={syncMode === 'ws' ? 'seg active' : 'seg'}
+                    onClick={() => {
+                      playKeyClick();
+                      setSyncMode('ws');
+                    }}
+                  >
+                    WS / ESP32
+                  </button>
+                </div>
+              </div>
+
+              <button type="button" className="keycap keycap-signal launch-key" onClick={launchArena}>
+                ARM HOLOGRAM ARENA →
+              </button>
+
+              <p className="muted-note">
+                Set OLED brightness to 100%. Inside the arena, the background locks to pure{' '}
+                <code>#000000</code> so only projected artwork and HUD marks reflect off the 45° glass.
+              </p>
+            </section>
           </div>
 
-          <div className="field-group">
-            <span className="label">Sync Mode (Nearby Phones First)</span>
-            <div className="segmented">
-              <button
-                type="button"
-                className={syncMode === 'p2p' ? 'seg active' : 'seg'}
-                onClick={() => setSyncMode('p2p')}
-              >
-                Direct P2P (No Server)
-              </button>
-              <button
-                type="button"
-                className={syncMode === 'local' ? 'seg active' : 'seg'}
-                onClick={() => setSyncMode('local')}
-              >
-                2-Tab Local Test
-              </button>
-              <button
-                type="button"
-                className={syncMode === 'ws' ? 'seg active' : 'seg'}
-                onClick={() => setSyncMode('ws')}
-              >
-                WebSocket / ESP32
-              </button>
-            </div>
-          </div>
-
-          <div className="row-gap wrap">
-            <button type="button" className="btn btn-primary launch-btn grow" onClick={launchArena}>
-              Launch Hologram Arena
-            </button>
-            <button type="button" className="btn" onClick={() => setLibraryOpen(true)}>
-              Card Library ({libraryCount})
-            </button>
-          </div>
-
-          <p className="muted-note">
-            Tip: Set phone brightness to 100% before placing it in the bridge. Pure <code>#000000</code> pixels turn invisible on the 45° filmed glass.
-          </p>
-        </section>
+          <footer className="bench-foot">
+            <span>TCGFIELD · OPEN-SOURCE TABLETOP PROJECTION SYSTEM</span>
+            <span>MIT · ZERO ACCOUNT · LOCAL-FIRST INDEXEDDB</span>
+          </footer>
+        </div>
 
         <LibraryDialog
           open={libraryOpen}
@@ -503,8 +655,9 @@ export function App() {
               ...createInitialState(gameId, getDefaultVariant(gameId)),
               phase: 'SUMMONED',
               activeCard: { p1: player === 'p1' ? card : null, p2: player === 'p2' ? card : null },
-              lastEvent: `${player.toUpperCase()} summoned ${card.name}`,
+              lastEvent: `${player.toUpperCase()} // ${card.name}`,
             });
+            playSummon();
             setView('arena');
           }}
           onLibraryChanged={() => void refreshLibraryCount()}
@@ -515,7 +668,7 @@ export function App() {
   }
 
   return (
-    <main className="arena">
+    <main className={arenaShake ? 'arena shake' : 'arena'}>
       <HologramStage
         game={game}
         player={player}
@@ -530,26 +683,91 @@ export function App() {
 
       <div className="arena-hud">
         <div className="hud-top">
-          <div className="life-pill">
+          {/* Player life module with inline steppers + floating delta */}
+          <div className="life-module">
             <div className="life-tag">
               YOU ({player.toUpperCase()}) · {game.lifeLabel}
             </div>
-            <div className="life-val">{duel.life[player]}</div>
+            <div className="life-val-row">
+              <div key={lifePop[player]} className="life-val pop">
+                {duel.life[player]}
+              </div>
+              {deltaFlash[player] && (
+                <span
+                  key={deltaFlash[player]!.id}
+                  className={deltaFlash[player]!.delta >= 0 ? 'delta-tag pos' : 'delta-tag neg'}
+                >
+                  {deltaFlash[player]!.delta >= 0 ? '+' : ''}
+                  {deltaFlash[player]!.delta}
+                </span>
+              )}
+            </div>
+            <div className="life-steppers">
+              <button
+                type="button"
+                className="step-btn"
+                onClick={() => handleLifeDelta(player, -lifeStep)}
+              >
+                -{lifeStep}
+              </button>
+              <button
+                type="button"
+                className="step-btn"
+                onClick={() => handleLifeDelta(player, lifeStep)}
+              >
+                +{lifeStep}
+              </button>
+            </div>
           </div>
 
-          <div
-            className={`phase-badge ${
-              duel.phase === 'SCANNING' ? 'scanning' : duel.phase === 'ATTACKING' ? 'attacking' : ''
-            }`}
-          >
-            {duel.phase}
+          <div className="hud-center-stack">
+            <button type="button" className="turn-chip" onClick={toggleTurn}>
+              TURN: {duel.turn.toUpperCase()}
+            </button>
+            <div
+              className={`phase-badge ${
+                duel.phase === 'SCANNING' ? 'scanning' : duel.phase === 'ATTACKING' ? 'attacking' : ''
+              }`}
+            >
+              {duel.phase}
+            </div>
           </div>
 
-          <div className="life-pill enemy">
+          {/* Opponent life module */}
+          <div className="life-module enemy">
             <div className="life-tag">
               OPP ({enemyId.toUpperCase()}) · {game.lifeLabel}
             </div>
-            <div className="life-val">{duel.life[enemyId]}</div>
+            <div className="life-val-row">
+              {deltaFlash[enemyId] && (
+                <span
+                  key={deltaFlash[enemyId]!.id}
+                  className={deltaFlash[enemyId]!.delta >= 0 ? 'delta-tag pos' : 'delta-tag neg'}
+                >
+                  {deltaFlash[enemyId]!.delta >= 0 ? '+' : ''}
+                  {deltaFlash[enemyId]!.delta}
+                </span>
+              )}
+              <div key={lifePop[enemyId]} className="life-val pop">
+                {duel.life[enemyId]}
+              </div>
+            </div>
+            <div className="life-steppers">
+              <button
+                type="button"
+                className="step-btn"
+                onClick={() => handleLifeDelta(enemyId, -lifeStep)}
+              >
+                -{lifeStep}
+              </button>
+              <button
+                type="button"
+                className="step-btn"
+                onClick={() => handleLifeDelta(enemyId, lifeStep)}
+              >
+                +{lifeStep}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -562,63 +780,149 @@ export function App() {
                   const val = myCard.stats[sf.key];
                   if (val === undefined || val === null || val === '') return null;
                   return (
-                    <span key={sf.key}>
-                      <strong>{sf.label}</strong> {String(val)}
+                    <span key={sf.key} className="stat-box">
+                      <strong>{sf.label}</strong>
+                      {String(val)}
                     </span>
                   );
                 })}
               </div>
             ) : (
-              voiceNote && <div className="muted-note">{voiceNote}</div>
+              voiceNote && <div className="life-tag">{voiceNote}</div>
             )}
+            <div className="quick-tactical">
+              <button
+                type="button"
+                className="dock-btn primary"
+                onClick={() => {
+                  setDuel((prev) => ({ ...prev, phase: 'ATTACKING' }));
+                  fireVfx('attack', player);
+                }}
+              >
+                ATK
+              </button>
+              <button
+                type="button"
+                className="dock-btn"
+                onClick={() => {
+                  setDuel((prev) => ({ ...prev, phase: 'ACTIVATED' }));
+                  fireVfx('defend', player);
+                }}
+              >
+                DEF
+              </button>
+              <button
+                type="button"
+                className="dock-btn"
+                onClick={() => {
+                  setDuel((prev) => ({ ...prev, phase: 'ACTIVATED' }));
+                  fireVfx('activate', player);
+                }}
+              >
+                ACT
+              </button>
+              <button
+                type="button"
+                className="dock-btn"
+                onClick={() => {
+                  setDuel((prev) => ({ ...prev, phase: 'ACTIVATED' }));
+                  fireVfx('counter', player);
+                }}
+              >
+                CTR
+              </button>
+            </div>
           </div>
 
           <div className="control-dock">
             <button
               type="button"
-              className={voiceOn ? 'btn btn-active' : 'btn'}
+              className={voiceOn ? 'dock-btn active' : 'dock-btn'}
               disabled={!isVoiceSupported()}
-              onClick={() => (voiceOn ? voiceRef.current?.stop() : voiceRef.current?.start())}
-              title={isVoiceSupported() ? 'Toggle voice trigger listener' : 'Voice API unavailable in this browser'}
+              onClick={() => {
+                playKeyClick();
+                if (voiceOn) voiceRef.current?.stop();
+                else voiceRef.current?.start();
+              }}
+              title={isVoiceSupported() ? 'Toggle voice trigger listener' : 'Voice API unavailable'}
             >
-              {voiceOn ? 'Mic ON' : 'Mic OFF'}
+              {voiceOn ? 'MIC ON' : 'MIC'}
             </button>
             <button
               type="button"
-              className="btn"
+              className="dock-btn"
               onClick={() => {
+                playKeyClick();
                 setScanAutoTrigger(false);
                 setScanOpen(true);
               }}
             >
-              Scan
-            </button>
-            <button type="button" className="btn" onClick={() => setLibraryOpen(true)}>
-              Library ({libraryCount})
+              SCAN
             </button>
             <button
               type="button"
-              className={parallaxOn ? 'btn btn-active' : 'btn'}
+              className="dock-btn"
+              onClick={() => {
+                playKeyClick();
+                setLibraryOpen(true);
+              }}
+            >
+              LIB [{libraryCount}]
+            </button>
+            <button
+              type="button"
+              className={parallaxOn ? 'dock-btn active' : 'dock-btn'}
               onClick={() => void toggleParallax()}
               title="Experimental selfie-camera head-tracked window parallax"
             >
-              {parallaxOn ? 'Parallax ON' : 'Parallax (Beta)'}
+              {parallaxOn ? 'PRLX ON' : 'PRLX'}
             </button>
-            <button type="button" className="btn btn-primary" onClick={() => setActionsOpen(true)}>
-              Actions
+            <button type="button" className="dock-btn" onClick={toggleSfx}>
+              {sfxOn ? 'SFX' : 'MUTE'}
             </button>
-            <button type="button" className="btn" onClick={() => setPairingOpen(true)}>
-              <span className={`dot dot-${connectionStatus}`} style={{ display: 'inline-block', marginRight: 6 }} />
-              Pair
+            <button
+              type="button"
+              className="dock-btn primary"
+              onClick={() => {
+                playKeyClick();
+                setActionsOpen(true);
+              }}
+            >
+              ACTIONS
             </button>
-            <button type="button" className="btn" onClick={cycleMirror}>
-              {mirrorMode === 'flip-y' ? 'Flip Y' : mirrorMode === 'flip-x' ? 'Flip X' : 'Flat'}
+            <button
+              type="button"
+              className="dock-btn"
+              onClick={() => {
+                playKeyClick();
+                setPairingOpen(true);
+              }}
+            >
+              <span className={`dot dot-${connectionStatus}`} />
+              <span>PAIR</span>
             </button>
-            <button type="button" className="btn" onClick={() => void toggleFullscreen()}>
-              Full
+            <button type="button" className="dock-btn" onClick={cycleMirror}>
+              {mirrorMode === 'flip-y' ? 'FLIP Y' : mirrorMode === 'flip-x' ? 'FLIP X' : 'FLAT'}
             </button>
-            <button type="button" className="btn btn-ghost" onClick={() => setView('lobby')}>
-              Exit
+            <button
+              type="button"
+              className="dock-btn"
+              onClick={() => {
+                playKeyClick();
+                void toggleFullscreen();
+              }}
+            >
+              FULL
+            </button>
+            <button
+              type="button"
+              className="dock-btn ghost"
+              onClick={() => {
+                playKeyClick();
+                setView('lobby');
+              }}
+            >
+              EXIT
             </button>
           </div>
         </div>
