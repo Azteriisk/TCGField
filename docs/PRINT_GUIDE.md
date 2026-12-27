@@ -27,6 +27,22 @@ Before committing ~2.2 kg of filament, print:
 | **Tier 2** (`exports/tier2/`) | `262 × 480 × 394 mm` | `21` (`19`) | `~2.35 kg` | Adds `15_power_plenum`, lid & hidden cable channels |
 | **Tier 3** (`exports/tier3/`) | `262 × 480 × 394 mm` | `25` (`23`) | `~2.37 kg` | Adds mirrored P1/P2 NFC consoles & MX keycaps |
 
+## Verified Bambu Lab A1 Sliced Plate Bundles (`cad/bambu_a1_slice.mjs`)
+
+Run `node cad/bambu_a1_slice.mjs` to auto-orient every Tier 3 STL onto its zero-support bed face and slice all 7 ready-to-open `.3mf` bundles into `cad/exports/bambu_a1/plates/` using the installed **Bambu Studio CLI** (`256×256 mm` Textured PEI, factory A1 speeds `200/300/700 mm/s`, `6000 mm/s²`, **supports OFF**):
+
+| `.3mf` Bundle | Filament | Plates | Print Time | Weight |
+| :--- | :--- | :---: | :---: | :---: |
+| `00_Calibration_Test_PLA_Pure.3mf` | PLA Pure Absolute Black | 1 | `55m` | `28.7 g` |
+| `01_Heat_Parts_PETG_Matte_Black.3mf` | **PETG Matte Black** *(heat parts)* | 3 | `13h 04m` | `515.9 g` |
+| `02_Core_Frame_PLA_Pure_Black.3mf` | PLA Pure Absolute Black | 8 | `59h 24m` | `2,093.5 g` |
+| `03_Tier3_Consoles_PLA_Pure_Black.3mf` | PLA Pure Absolute Black | 1 | `5h 14m` | `185.1 g` |
+| `04_LED_Diffusers_PLA_Matte_IvoryWhite.3mf` | PLA Matte Ivory White | 1 | `12m` | `7.0 g` |
+| `05_MX_Keycaps_012mm_PLA_Matte_ScarletRed.3mf` | PLA Matte Scarlet Red (`0.12 mm`) | 1 | `31m` | `5.7 g` |
+| `06_Optional_Side_Plate_Blank_PLA_Pure.3mf` | PLA Pure Absolute Black *(opt., ×1–4)* | 1 | `2h 26m` | `99.2 g` |
+
+**Full Tier 3 Build Total** *(excl. `00` calibration & `06` optional side plates)*: **14 plates · `78h 25m` · `2,807.2 g`**.
+
 ## Key Part Orientations
 - **`10_center_blackout_divider`:** Lay **flat** on `Y = -0.75` (`0.00%` overhang).
 - **`11–14_leg_*` (4× Gothic-arch legs):** Stand **upright** on the flat sled foot (`0.54%` overhang).
