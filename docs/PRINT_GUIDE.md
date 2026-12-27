@@ -56,6 +56,17 @@ Run `node cad/sync_bambu_projects.mjs` after saving your Project tab inside `00_
 
 > **Slicer Tip — Skip Helio Optimize/Enhance:** Use Bambu Studio's factory A1 `0.20 mm` / `0.12 mm` speed profiles. Measured G-code diffs showed Helio pushed outer walls up to `330–346 mm/s` (risking ringing and sheen banding on a bed-slinger) with negligible time savings on these flat zero-support parts. Helio's free **Assess** preview is fine as a visual thermal sanity check.
 
+### Standalone Tier 1 & Tier 2 `.3mf` Profiles (`cad/build_tier1_tier2_profiles.mjs`)
+Run `node cad/build_tier1_tier2_profiles.mjs` to generate two dedicated MakerWorld-ready `.3mf` profiles containing **strictly required parts only** (no optional `29_side_faceplate_blank`), leaving `00_Calibration_Test_PLA_Pure.3mf` and `TCGField_v3.3_Full_A1_Master.3mf` untouched:
+
+| Tier Profile (`.3mf`) | Parts | Plates | Print Time | Filament Weight | Material Breakdown |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **`TCGField_v3.3_Tier1_Core_Bridge_A1.3mf`** | `17` | `10` | **`68h 34m`** | **`2,431.2 g`** | 100% **PLA Pure Black** *(leaner `444 mm` legs, zero PETG/soldering)* |
+| **`TCGField_v3.3_Tier2_Power_Hub_A1.3mf`** | `19` | `11` | **`74h 56m`** | **`2,690.7 g`** | `2,174.8 g` PLA Pure Black (`8` plates) + `515.9 g` **PETG Matte Black** (`3` plates) |
+| **`TCGField_v3.3_Full_A1_Master.3mf`** *(Tier 3)* | `23` + extras | `16` | **`81h 46m`** | **`2,935.1 g`** | Core Tier 3 (`01`–`05`: `14` plates, `78h 25m`, `2,807.2 g`) + `00` test + 1× `06` opt. side plate |
+
+*(Tip: if you want `TCGField_v3.3_Full_A1_Master.3mf` to hold strictly required Tier 3 parts only, delete optional Plate 16 `06 Optional Side Plate` inside Bambu Studio.)*
+
 ## Key Part Orientations
 - **`01_calibration_coupon`:** Print **face-down on textured PEI (`rotX180`)** — keeps the MX/EC11 faceplate deck flat on the bed and eliminates floating underside EC11 anti-rotation rails.
 - **`10_center_blackout_divider`:** Lay **flat** on `Y = -0.75` (`0.00%` overhang).
