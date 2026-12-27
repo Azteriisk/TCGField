@@ -1,0 +1,33 @@
+TCGField v3.3 — Quick Links & Print Summary
+=========================================
+
+Live Web App (PWA — works on iOS Safari & Android Chrome, no App Store needed):
+  https://tcgfield.azterisk.net
+  Mirror (GitHub Pages): https://azteriisk.github.io/TCGField/
+
+Source Code, Parametric CAD, ESP32-S3 Firmware & Full Docs (MIT License):
+  https://github.com/Azteriisk/TCGField
+
+Supported 1v1 Games:
+  - Yu-Gi-Oh! (YGOProDeck API)
+  - Magic: The Gathering (Scryfall API)
+  - Pokemon TCG (Pokemon TCG API)
+  - Standard 52-Card Playing Cards (custom dark vector deck — War, Blackjack, Poker, etc.)
+  - Custom / Homebrew NFC Card Games (built-in Game Cartridge Builder UI)
+
+Verified Bambu Lab A1 Slicer Settings (0.4 mm nozzle, Textured PEI Plate):
+  - Layer height: 0.20 mm (0.12 mm for MX keycaps)
+  - Wall loops: 3
+  - Sparse infill: 15% Gyroid (20% for MX keycaps)
+  - Supports: OFF (0 supports required across all 3 tiers)
+  - Full Tier 3 Build: 14 plates | 78h 25m | 2,807.2 g
+  - Print the 55-minute Calibration Coupon first to verify glass-groove, M3 hex-nut, and MX-stem fit!
+
+Recommended Filament Mapping:
+  - Frame & Consoles: PLA Pure Absolute Black (or Matte Black PLA — kills stray glass glare)
+  - Power Plenum & Top Decks: PETG Matte Black (~75C heat margin near UGREEN X767 hub)
+  - Tier 3 LED Diffusers: PLA Matte Ivory White (smooth WS2812B diffusion)
+  - Tier 3 MX Keycaps: PLA Matte Scarlet Red (0.12 mm face-down on Textured PEI)
+
+Feedback & Issues:
+  https://github.com/Azteriisk/TCGField/issues

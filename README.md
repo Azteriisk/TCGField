@@ -4,6 +4,8 @@ An open-source, dual-phone, eye-level **Pepper's Ghost** tabletop hologram arena
 
 Two players sit across from each other with one elevated 3D-printed **dual-glass `/\` A-Frame bridge** between them. Two back-to-back 45° **1.9 mm tempered glass** panes (underside Silver static-cling film) with a removable matte-black center blackout divider let **both phones sit screen-DOWN** in identical top cradles — giving both players symmetrical eye-level holograms, zero peeking, and an open playmat underneath.
 
+![TCGField v3.3 — Dual-Phone 1v1 Hologram Arena](docs/release/pictures/01_Hero_Full_Assembly.png)
+
 ## Quick Start (Try Live on Your Phone or Locally — No Hardware Needed)
 
 - **Live HTTPS PWA (Custom Domain):** https://tcgfield.azterisk.net *(Vercel production; GitHub Pages mirror: https://azteriisk.github.io/TCGField/)*
@@ -27,7 +29,7 @@ Open the printed local URL in two browser tabs (**2-Tab Local Test**), scan a **
 ```text
 TCGField/
 ├── app/                     # Dual-phone PWA + Three.js hologram engine (Phase 1–2)
-├── cad/                     # Parametric Build123d v3.3 Duel Bridge & side-plate template (Phase 3)
+├── cad/                     # Parametric Build123d v3.3 Duel Bridge & Bambu A1 .3mf slice/sync scripts
 ├── firmware/                # ESP32-S3 + Dual-PN532 NFC + WS2812B PlatformIO draft (CI compile-checked)
 ├── games/                   # Pluggable game definitions & JSON schema
 │   ├── schema.json          # Schema for built-in and custom TCGField games
@@ -40,13 +42,15 @@ TCGField/
     ├── BUILD_GUIDE.md       # Step-by-step build guide, community links & kit interest
     ├── BOM.md               # Finalized US Bill of Materials (Tier 1, Tier 2, Tier 3, Tools)
     ├── ROADMAP.md           # Phase 0–6 build & video production roadmap
-    └── ARCHITECTURE.md      # Optics, drop-in 65W power hub, sync protocol, Library & Parallax Beta
+    ├── ARCHITECTURE.md      # Optics, drop-in 65W power hub, sync protocol, Library & Parallax Beta
+    └── release/             # MakerWorld release pack: BOM PDF, Assembly Guide PDF & 4:3 CAD renders
 ```
 
 ## Documentation
 
 - [Build Guide (`docs/BUILD_GUIDE.md`)](docs/BUILD_GUIDE.md)
 - [3D Print & Plate Guide (`docs/PRINT_GUIDE.md`)](docs/PRINT_GUIDE.md)
+- [MakerWorld Release Pack (`docs/release/` — BOM PDF, Assembly & Wiring PDF, 4:3 CAD renders)](docs/release/)
 - [1:1 Side-Plate & Felt Pad Template (`docs/templates/side_plate_and_felt_1to1.svg`)](docs/templates/side_plate_and_felt_1to1.svg)
 - [Tier 3 ESP32-S3 Wiring Guide (`docs/WIRING.md`)](docs/WIRING.md)
 - [Bill of Materials (`docs/BOM.md`)](docs/BOM.md)

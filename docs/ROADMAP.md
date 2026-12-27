@@ -38,6 +38,7 @@
 - [x] Elevate bridge ~7" (`150 mm` clear under-arch) with hidden internal cable routes: full-width **`15_power_plenum`** sized for **UGREEN `X767` 65W desktop hub (`73 × 69 × 29 mm`)**, enclosed cheek chimneys, and sealed top-deck lay-in channels for **2 ft 90° USB-C** leads.
 - [x] Package mirrored Tier 3 **Duel Consoles** with ESP32-S3 bay, raised **Dual-PN532 V3 NFC** pedestals (`2.4 mm` card-to-antenna), EC11 underside anti-rotation rails, WS2812B backing wall (`5.8 mm` diffusion gap), and **3 bespoke sculpted face-down MX keycaps** (`24_mx_keycap_action`, `25_mx_keycap_phase`, `26_mx_keycap_blank`).
 - [x] Use **captive M3 hex-nut pockets** so **Tier 1 + Tier 2 require zero soldering iron** (only the included 2.5 mm Allen key).
+- [x] Automatable Bambu Lab A1 CLI `.3mf` pipeline (`cad/bambu_a1_slice.mjs`), Project/Master `.3mf` sync (`cad/sync_bambu_projects.mjs`, unified 16-plate Master `81h 46m` / `2,935.1 g`), face-down `01_calibration_coupon` orientation (`rotX180`, zero floating islands), and MakerWorld release pack (`docs/release/` BOM PDF, Assembly & Wiring Guide PDF, and 12 4:3 CAD studio renders).
 - [ ] Print `01_calibration_coupon.stl` + `24_mx_keycap_action.stl` and verify real-world caliper tolerances before printing the full frame.
 
 ## Phase 4 — Multi-Color Print & Tier 1 Playtest

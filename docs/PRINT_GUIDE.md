@@ -16,7 +16,7 @@ All structural parts are parametrically engineered to fit standard **`256 × 256
 
 ## Step 0 — Mandatory Test Print First
 Before committing ~2.2 kg of filament, print:
-1. **`01_calibration_coupon.stl`** — Check **`1.9 mm` glass + film groove fit**, **captive M3 hex nut press-fit**, and **45° dovetail slide clearance** with calipers.
+1. **`01_calibration_coupon.stl`** — Print **face-down on textured PEI (`rotX180`)** so the MX/EC11 faceplate deck lies flat and the underside EC11 anti-rotation rails rise upward cleanly with zero floating islands. Check **`1.9 mm` glass + film groove fit**, **captive M3 hex nut press-fit**, **MX switch cutout**, and **EC11 hole + anti-rotation rails** with calipers.
 2. **`24_mx_keycap_action.stl`** — Confirm crisp snap-fit on your chosen MX mechanical switch (Tier 3 builders only).
 
 ## Tier Pack Comparison
@@ -43,7 +43,21 @@ Run `node cad/bambu_a1_slice.mjs` to auto-orient every Tier 3 STL onto its zero-
 
 **Full Tier 3 Build Total** *(excl. `00` calibration & `06` optional side plates)*: **14 plates · `78h 25m` · `2,807.2 g`**.
 
+### Sync Project Metadata & Build the 16-Plate Master `.3mf` (`cad/sync_bambu_projects.mjs`)
+Run `node cad/sync_bambu_projects.mjs` after saving your Project tab inside `00_Calibration_Test_PLA_Pure.3mf` to:
+- Sync the shared Project tab (`Title`, `Description`, 5 CAD studio renders, `TCGField_v3.3_BOM.pdf`, and `TCGField_v3.3_Assembly_and_Wiring_Guide.pdf`) plus each bundle's tailored Profile Name, Description, and Cover PNG into `01`–`06` (leaving `00` untouched).
+- Generate the unified, lightweight Prepare-ready **`TCGField_v3.3_Full_A1_Master.3mf`** (`16` named plates across all 30 objects, per-object `0.12 mm / 20%` overrides on Plate 15 MX keycaps). In Bambu Studio, click **Sync info**, assign your 4 AMS Lite spools (PLA Pure Black → Plates `1, 5–13, 16`; PETG Matte Black → Plates `2–4`; PLA Matte Ivory White → Plate `14`; PLA Matte Scarlet Red → Plate `15`), and slice one plate at a time.
+
+**All 16 Master Plates Total** *(`00` test + `01`–`05` + 1× `06` side plate)*: **`81h 46m` · `2,935.1 g`**
+- **PLA Pure Absolute Black (`17101`):** `2,406.5 g` *(~3 spools; `2,704.1 g` w/ 4 side plates — load 2 black spools on AMS Lite with **AMS Filament Backup** enabled for the 8-plate Core Frame)*
+- **PETG Matte Black (`35101`):** `515.9 g` *(~0.5 spool)*
+- **PLA Matte Ivory White (`11100`):** `7.0 g` *(< 1% of 1 spool)*
+- **PLA Matte Scarlet Red (`11200`):** `5.7 g` *(< 1% of 1 spool)*
+
+> **Slicer Tip — Skip Helio Optimize/Enhance:** Use Bambu Studio's factory A1 `0.20 mm` / `0.12 mm` speed profiles. Measured G-code diffs showed Helio pushed outer walls up to `330–346 mm/s` (risking ringing and sheen banding on a bed-slinger) with negligible time savings on these flat zero-support parts. Helio's free **Assess** preview is fine as a visual thermal sanity check.
+
 ## Key Part Orientations
+- **`01_calibration_coupon`:** Print **face-down on textured PEI (`rotX180`)** — keeps the MX/EC11 faceplate deck flat on the bed and eliminates floating underside EC11 anti-rotation rails.
 - **`10_center_blackout_divider`:** Lay **flat** on `Y = -0.75` (`0.00%` overhang).
 - **`11–14_leg_*` (4× Gothic-arch legs):** Stand **upright** on the flat sled foot (`0.54%` overhang).
 - **`06/07_top_deck`:** Print **upright** (`0.67%` overhang); slide **`27_glare_visor`** blades in flat after cooling.

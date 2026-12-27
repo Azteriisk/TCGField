@@ -38,7 +38,7 @@ Built purely with **2D sketch fillets + 45° ruled-`loft` chamfers** (zero fragi
 
 | File (`.stl` / `.step`) | Tier | Qty | Size (`mm`) | Print Orientation | Verified Overhang |
 | :--- | :---: | :---: | :--- | :--- | :---: |
-| `01_calibration_coupon` | All | 1 | `104 × 46 × 14` | Flat on bed | `2.99%` (PASS) |
+| `01_calibration_coupon` | All | 1 | `104 × 46 × 14` | **Face-down on textured PEI (`rotX180`)** | Zero floating islands *(MX/EC11 deck flat on bed)* |
 | `02–05_cheek_*` | 1–3 | 4 | `21.5 × 220 × 202` | **Flat (inner face down)** | **`2.95%` (PASS)** |
 | `06_top_deck_p1` / `07_top_deck_p2` | 1–3 | 2 | `230 × 220 × 14` | **Upright (bottom on bed)** | **`0.67%` (PASS)** |
 | `08_base_frame_p1` / `09_base_frame_p2` | 1–3 | 2 | `230 × 220 × 18` | Flat on bed | `0.87–3.56%` (PASS) |

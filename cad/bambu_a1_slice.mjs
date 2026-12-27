@@ -130,7 +130,7 @@ function orientBinaryStl(srcPath, dstPath, mode) {
 
 console.log('=== 1. Orienting STLs onto zero-support A1 bed faces ===');
 const ORIENT_SPECS = [
-  [path.join(EXPORTS_DIR, '01_calibration_coupon.stl'), '01_calibration_coupon.stl', 'id'],
+  [path.join(EXPORTS_DIR, '01_calibration_coupon.stl'), '01_calibration_coupon.stl', 'rotX180'],
   [path.join(TIER3_DIR, '02_cheek_p1_left.stl'), '02_cheek_p1_left.stl', 'rotY+90'],
   [path.join(TIER3_DIR, '03_cheek_p1_right.stl'), '03_cheek_p1_right.stl', 'rotY-90'],
   [path.join(TIER3_DIR, '04_cheek_p2_left.stl'), '04_cheek_p2_left.stl', 'rotY+90'],
