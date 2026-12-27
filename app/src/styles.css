@@ -630,6 +630,11 @@ dialog.tcg-dialog::backdrop {
   justify-content: space-between;
   padding: max(14px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
     max(14px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  transition: padding-bottom 180ms ease;
+}
+
+.arena.controls-open-flat .optical-hud {
+  padding-bottom: max(124px, calc(114px + env(safe-area-inset-bottom)));
 }
 
 .hud-top {
@@ -722,7 +727,7 @@ dialog.tcg-dialog::backdrop {
 
 .delta-tag {
   position: absolute;
-  top: -18px;
+  top: -32px;
   right: 0;
   font-family: var(--font-mono);
   font-size: 0.78rem;
@@ -1546,6 +1551,294 @@ dialog.tcg-dialog::backdrop {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+/* ============================================================================
+ * Upright Outside-Holder Workspace Tabs, Pre-Flight, Library Grid & Stats
+ * ============================================================================ */
+.masthead-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tab-btn {
+  padding: 8px 12px;
+  border-radius: 3px;
+  border: 1.5px solid var(--rule);
+  background: var(--recess);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.tab-btn:hover {
+  border-color: var(--border-hard);
+  color: var(--ink);
+}
+
+.tab-btn.active {
+  background: var(--signal);
+  border-color: var(--signal);
+  color: var(--signal-ink);
+}
+
+.preflight-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 8px 14px;
+  background: var(--recess);
+  border: 1px solid var(--border-hard);
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.preflight-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.preflight-item strong {
+  color: var(--ink);
+}
+
+.preflight-steps {
+  color: var(--brass);
+  font-weight: 600;
+}
+
+.library-page-shell,
+.stats-page-shell {
+  width: 100%;
+}
+
+.library-grid-page {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 520px) {
+  .library-grid-page {
+    grid-template-columns: 1fr;
+  }
+}
+
+.lib-thumb-lg {
+  width: 72px;
+  height: 100px;
+}
+
+.quick-add-drawer {
+  border: 1px dashed var(--border-hard);
+  border-radius: 3px;
+  padding: 10px 12px;
+  background: var(--recess);
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+  gap: 10px;
+}
+
+.kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  background: var(--recess);
+  border: 1.5px solid var(--border-hard);
+  border-radius: 3px;
+}
+
+.kpi-label {
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.kpi-val {
+  font-family: var(--font-mono);
+  font-size: 1.5rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  color: var(--ink);
+}
+
+.kpi-sub {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stats-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px;
+  border: 1px dashed var(--border-hard);
+  border-radius: 3px;
+  background: var(--recess);
+}
+
+.stats-subpanel {
+  padding: 14px;
+  background: var(--recess);
+  border: 1px solid var(--border-hard);
+  border-radius: 3px;
+}
+
+.stat-bar-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.bar-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--input-bg);
+  border: 1px solid var(--rule);
+  overflow: hidden;
+}
+
+.bar-fill {
+  height: 100%;
+  background: var(--signal);
+  transition: width 220ms ease;
+}
+
+.top-card-row {
+  padding: 6px 0;
+  border-bottom: 1px solid rgba(58, 56, 51, 0.7);
+}
+
+.top-card-row:last-child {
+  border-bottom: none;
+}
+
+.top-card-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.badge-danger {
+  border-color: var(--danger);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+}
+
+.match-row {
+  border: 1px solid var(--border-hard);
+  border-radius: 3px;
+  background: var(--panel);
+}
+
+.match-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.match-summary::-webkit-details-marker {
+  display: none;
+}
+
+.match-detail {
+  padding: 10px 12px;
+  border-top: 1px solid var(--rule);
+  background: var(--recess);
+}
+
+.log-snapshot {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+}
+
+.log-snapshot-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.exit-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* 2-Player Arena HUD Additions */
+.turn-chip.your-turn {
+  border-color: var(--hud-live);
+  color: var(--hud-live);
+}
+
+.ruling-banner {
+  max-width: min(82vw, 560px);
+  padding: 3px 10px;
+  border: 1px solid rgba(229, 169, 59, 0.55);
+  border-radius: 2px;
+  background: rgba(0, 0, 0, 0.85);
+  color: var(--hud-amber);
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  line-height: 1.3;
+  letter-spacing: 0.03em;
+  text-align: center;
+}
+
+.victory-banner {
+  padding: 4px 12px;
+  border: 1.5px solid var(--hud-signal);
+  border-radius: 2px;
+  background: rgba(255, 84, 34, 0.22);
+  color: var(--hud-bone);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.card-readout.enemy-readout {
+  border-left: 1px solid rgba(245, 242, 234, 0.35);
+  border-right: 3px solid var(--hud-amber);
+  text-align: right;
+  align-items: flex-end;
+  max-width: 320px;
 }
 
 /* Fallback for older browsers without accent-color support (Modern Web Guidance) */

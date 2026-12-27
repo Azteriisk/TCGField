@@ -1,15 +1,42 @@
-# TCGField Firmware (Phase 5 — Planned)
+# TCGField Firmware — ESP32-S3 Tier 3 Duel Console (DRAFT)
 
-This directory will house the **ESP32-S3** firmware for the optional **Tier 3 Duel Console**, joining the same TCGField room as Client #3 (`esp32-pad`) over WebSocket.
+> **Status: Draft / Untested on Hardware.** This PlatformIO project is complete in source and aligned with the PWA's `SyncMessage` protocol (`app/src/types.ts`), ready to compile and flash once Tier 3 electronics arrive.
 
-## Planned Hardware & Pin Budget (13–15 GPIOs)
+Joins the same TCGField WebSocket room as Phone 1 and Phone 2 as Client #3 (`esp32-pad`), streaming **dual-sided PN532 NFC taps**, **EC11 rotary encoder LP/slot adjustments**, and **MX mechanical switch actions** while driving split **P1 / P2 WS2812B LED diffuser strips**.
 
-| Component | Bus / Pins | Notes |
+## Pinout (`firmware/include/config.h`)
+
+| Subsystem | ESP32-S3 GPIO | Notes |
 | :--- | :--- | :--- |
-| **PN532 V3 NFC Reader (P1)** | I2C `Wire` (`SDA`/`SCL`, 2 GPIOs) | Set onboard DIP switch to **I2C** mode |
-| **Optional 2nd PN532 V3 (P2)** | I2C `Wire1` (`SDA`/`SCL`, 2 GPIOs) | Dual hardware I2C on ESP32-S3 (zero mux chips) |
-| **2× WS2812B LED Strips (~8 LEDs ea)** | 1 GPIO (daisy-chained) | **`330Ω` series resistor** on `DIN`; cap brightness ~40–50% |
-| **2× EC11 Rotary Encoders (P1 & P2)** | 6 GPIOs (`CLK`/`DT`/`SW` × 2) | Spin to adjust LP/slot; press to confirm |
-| **4× MX Mechanical Switches (2 ea)** | 4 GPIOs (`INPUT_PULLUP`) | Action/Attack & Phase/Scan triggers |
+| **PN532 V3 NFC (P1)** | `SDA=8`, `SCL=9` (`Wire`) | Set onboard DIP switch to **I2C** |
+| **PN532 V3 NFC (P2, optional)** | `SDA=10`, `SCL=11` (`Wire1`) | Toggle via `ENABLE_SECOND_PN532` (dual hardware I2C, zero mux) |
+| **WS2812B LED Strips (16 total)** | `DIN=12` (8× P1 + 8× P2 daisy-chained) | **`330Ω` series resistor** on `DIN`; capped at `115/255` & **`450 mA`** |
+| **EC11 Encoder (P1)** | `CLK=4`, `DT=5`, `SW=6` | Short press = `defend`, long = `end_turn` |
+| **EC11 Encoder (P2)** | `CLK=15`, `DT=16`, `SW=17` | Short press = `defend`, long = `end_turn` |
+| **MX Switches (P1)** | `ACTION=7`, `PHASE=13` | `INPUT_PULLUP` (Action: `attack`/`activate`; Phase: `next_step`/`scan`) |
+| **MX Switches (P2)** | `ACTION=18`, `PHASE=21` | `INPUT_PULLUP` (Action: `attack`/`activate`; Phase: `next_step`/`scan`) |
 
-See [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md) and [`docs/BOM.md`](../docs/BOM.md) for the exact message protocol and parts list.
+## Build & Flash (PlatformIO)
+
+1. Edit `TCGFIELD_WIFI_SSID`, `TCGFIELD_WIFI_PASSWORD`, `TCGFIELD_WS_HOST`, and `TCGFIELD_ROOM_CODE` in [`include/config.h`](include/config.h).
+2. Compile and upload from `firmware/`:
+   ```bash
+   pio run -t upload
+   pio device monitor -b 115200
+   ```
+
+## USB Serial Bench-Test CLI (No NFC/WS Required)
+
+- `STATUS` — Print Wi-Fi, WebSocket, and PN532 P1/P2 detection state
+- `TEST_LED` — Fire an `850 ms` vermilion attack sweep across both diffuser strips
+- `SIM_TAP p1 04:AA:BB:CC:DD` — Emit a simulated `NFC_TAP` message for Player 1
+- `SIM_ATK p1` — Emit a simulated `CONSOLE_INPUT` (`attack`) message for Player 1
+
+## Wiring Safety Checklist (Before First Power-On)
+
+- Confirm both PN532 V3 DIP switches are set to **I2C** (`1=ON`, `2=OFF`).
+- Confirm the **`330Ω` resistor** is wired in series between `GPIO 12` and the first LED's `DIN`.
+- Keep `LED_MAX_MILLIAMPS` at `450` when powered from the UGREEN `X767` shared `20W` secondary USB-A rail.
+- Verify no solder bridges between `5V`/`3V3` and `GND` with a multimeter before plugging in USB-C.
+
+See [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md) and [`docs/BOM.md`](../docs/BOM.md) for full system specs.

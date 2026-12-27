@@ -14,6 +14,85 @@ let promptIdSeq = 1;
 
 const TURN_STEPS: TurnStep[] = ['DRAW', 'MAIN', 'BATTLE', 'END'];
 
+const SHOE_RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+const SHOE_SUITS = ['S', 'H', 'D', 'C'];
+
+export function createShuffledDeckShoe(): string[] {
+  const deck: string[] = [];
+  for (const s of SHOE_SUITS) {
+    for (const r of SHOE_RANKS) deck.push(`${r}${s}`);
+  }
+  for (let i = deck.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [deck[i], deck[j]] = [deck[j], deck[i]];
+  }
+  return deck;
+}
+
+export function drawFromDeckShoe(state: DuelState): { cardCode: string; nextShoe: string[] } {
+  const source =
+    state.deckShoe && state.deckShoe.length > 0
+      ? [...state.deckShoe]
+      : createShuffledDeckShoe();
+  const cardCode = source.shift()!;
+  return { cardCode, nextShoe: source };
+}
+
+export function detectWinner(
+  game: GameConfig,
+  life: Record<PlayerId, number>,
+): PlayerId | 'draw' | null {
+  if (game.id === 'pokemon') {
+    // Prizes count down to 0: the player who takes all their own prizes wins
+    if (life.p1 <= 0 && life.p2 <= 0) return 'draw';
+    if (life.p1 <= 0) return 'p1';
+    if (life.p2 <= 0) return 'p2';
+    return null;
+  }
+  if (game.id === 'playing-cards') {
+    if (life.p1 <= 0 && life.p2 <= 0) return 'draw';
+    if (life.p1 <= 0) return 'p2';
+    if (life.p2 <= 0) return 'p1';
+    if (life.p1 >= 52 && life.p2 >= 52) return 'draw';
+    if (life.p1 >= 52) return 'p1';
+    if (life.p2 >= 52) return 'p2';
+    return null;
+  }
+  if (life.p1 <= 0 && life.p2 <= 0) return 'draw';
+  if (life.p1 <= 0) return 'p2';
+  if (life.p2 <= 0) return 'p1';
+  return null;
+}
+
+function applyDamageTelemetry(
+  state: DuelState,
+  actor: PlayerId,
+  cardName: string,
+  lifeChanges: Array<{ player: PlayerId; delta: number }>,
+): Pick<DuelState, 'damageDealt' | 'biggestHit'> {
+  const damageDealt: Record<PlayerId, number> = {
+    p1: state.damageDealt?.p1 ?? 0,
+    p2: state.damageDealt?.p2 ?? 0,
+  };
+  let biggestHit = state.biggestHit ?? null;
+
+  for (const ch of lifeChanges) {
+    if (ch.delta < 0) {
+      const dmg = Math.abs(ch.delta);
+      const dealer = opponentOf(ch.player);
+      const dealerCard =
+        dealer === actor
+          ? cardName
+          : (state.activeCard[dealer]?.name ?? cardName);
+      damageDealt[dealer] += dmg;
+      if (!biggestHit || dmg > biggestHit.amount) {
+        biggestHit = { player: dealer, amount: dmg, cardName: dealerCard };
+      }
+    }
+  }
+  return { damageDealt, biggestHit };
+}
+
 function pushLog(state: DuelState, actor: PlayerId, summary: string): MatchLogEntry[] {
   const entry: MatchLogEntry = {
     id: logIdSeq++,
@@ -154,6 +233,10 @@ export function resolveSummonRule(
     ...state,
     phase: 'SUMMONED',
     step: state.step === 'DRAW' ? 'MAIN' : state.step,
+    cardsPlayed: [
+      ...(state.cardsPlayed ?? []),
+      { player: actor, name: placed.name, gameId: game.id },
+    ],
     activeCard: { ...state.activeCard, [actor]: placed },
     actionLog: pushLog(state, actor, summary),
     activePrompt: prompt,
@@ -332,11 +415,15 @@ export function resolveAttackRule(
     summary = `${atkCard.name} attacks for ${dmg} damage!`;
   }
 
+  const telemetry = applyDamageTelemetry(state, attacker, atkCard.name, lifeChanges);
+
   return {
     next: {
       ...state,
       phase: 'ATTACKING',
       step: 'BATTLE',
+      damageDealt: telemetry.damageDealt,
+      biggestHit: telemetry.biggestHit,
       activeCard: nextActive,
       graveyard: nextGrave,
       actionLog: pushLog(state, attacker, summary),
@@ -432,10 +519,14 @@ export function resolveActivateEffect(
       ? `${card.name} activated (${notes.join(', ')})`
       : `${card.name} activated!`;
 
+  const telemetry = applyDamageTelemetry(state, actor, card.name, lifeChanges);
+
   return {
     next: {
       ...state,
       phase: 'ACTIVATED',
+      damageDealt: telemetry.damageDealt,
+      biggestHit: telemetry.biggestHit,
       activeCard: nextActive,
       graveyard: nextGrave,
       actionLog: pushLog(state, actor, summary),

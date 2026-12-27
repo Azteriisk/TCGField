@@ -47,6 +47,8 @@ export type SyncMode = 'p2p' | 'local' | 'ws';
 
 export type MirrorMode = 'none' | 'flip-y' | 'flip-x';
 
+export type AppTab = 'setup' | 'library' | 'stats';
+
 export interface ZoneDef {
   id: string;
   label: string;
@@ -198,6 +200,24 @@ export interface LibraryCard {
   source: ActiveCard['source'];
 }
 
+export interface MatchRecord {
+  id: string;
+  gameId: string;
+  variant: string;
+  startedAt: number;
+  endedAt: number;
+  durationSec: number;
+  winner: PlayerId | 'draw' | 'unfinished';
+  localPlayer: PlayerId;
+  finalLife: Record<PlayerId, number>;
+  turns: number;
+  totalDamageDealt: Record<PlayerId, number>;
+  biggestHit: { player: PlayerId; amount: number; cardName: string } | null;
+  cardsPlayed: Array<{ player: PlayerId; name: string; gameId: string; count: number }>;
+  actionCount: number;
+  logSnapshot: MatchLogEntry[];
+}
+
 export interface DuelState {
   gameId: string;
   variant: string;
@@ -205,11 +225,17 @@ export interface DuelState {
   turn: PlayerId;
   turnNumber: number;
   step: TurnStep;
+  startedAt: number;
+  winner: PlayerId | 'draw' | null;
   life: Record<PlayerId, number>;
+  damageDealt: Record<PlayerId, number>;
+  biggestHit: { player: PlayerId; amount: number; cardName: string } | null;
+  cardsPlayed: Array<{ player: PlayerId; name: string; gameId: string }>;
   activeCard: Record<PlayerId, ActiveCard | null>;
   graveyard: Record<PlayerId, ActiveCard[]>;
   actionLog: MatchLogEntry[];
   activePrompt: RulePrompt | null;
+  deckShoe?: string[];
   lastEvent: string;
 }
 

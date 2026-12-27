@@ -9,6 +9,7 @@ interface ActionDialogProps {
   game: GameConfig;
   player: PlayerId;
   onSummon: (player: PlayerId, card: ActiveCard) => void;
+  onDrawRandomCard?: (target: PlayerId) => void;
   onTriggerVfx: (kind: VfxKind) => void;
   onLifeDelta: (player: PlayerId, delta: number) => void;
   onCustomSaved: () => void;
@@ -20,11 +21,13 @@ export function ActionDialog({
   game,
   player,
   onSummon,
+  onDrawRandomCard,
   onTriggerVfx,
   onLifeDelta,
   onCustomSaved,
 }: ActionDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const [targetPlayer, setTargetPlayer] = useState<PlayerId>(player);
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
@@ -39,9 +42,13 @@ export function ActionDialog({
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
-    else if (!open && dialog.open) dialog.close();
-  }, [open]);
+    if (open) {
+      setTargetPlayer(player);
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [open, player]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -90,8 +97,8 @@ export function ActionDialog({
     setNote('Looking up card...');
     try {
       const card = await lookupCard(game, query);
-      onSummon(player, card);
-      setNote(`Summoned ${card.name} (${card.source}).`);
+      onSummon(targetPlayer, card);
+      setNote(`Summoned ${card.name} for ${targetPlayer.toUpperCase()} (${card.source}).`);
       setQuery('');
       dialogRef.current?.close();
     } catch (err) {
@@ -121,7 +128,7 @@ export function ActionDialog({
     saveCustomCard(game.id, cardDef);
     if (cardDef.nfcUid) bindNfcUidToCard(game.id, id, cardDef.nfcUid);
     onCustomSaved();
-    onSummon(player, {
+    onSummon(targetPlayer, {
       id: cardDef.id,
       name: cardDef.name,
       type: cardDef.type,
@@ -158,8 +165,28 @@ export function ActionDialog({
       </div>
 
       <form className="dialog-section stack" onSubmit={(e) => void handleSummonSearch(e)}>
+        <div className="row-between wrap">
+          <span className="label">Target Seat (1v1 Testing / Tabletop)</span>
+          <div className="segmented" style={{ flex: '0 0 auto' }}>
+            <button
+              type="button"
+              className={targetPlayer === 'p1' ? 'seg active' : 'seg'}
+              onClick={() => setTargetPlayer('p1')}
+            >
+              P1 {player === 'p1' ? '(YOU)' : '(OPP)'}
+            </button>
+            <button
+              type="button"
+              className={targetPlayer === 'p2' ? 'seg active' : 'seg'}
+              onClick={() => setTargetPlayer('p2')}
+            >
+              P2 {player === 'p2' ? '(YOU)' : '(OPP)'}
+            </button>
+          </div>
+        </div>
+
         <label className="stack">
-          <span className="label">Summon by Card Name or NFC UID</span>
+          <span className="label">Summon for {targetPlayer.toUpperCase()} by Name or NFC UID</span>
           <div className="row-gap">
             <input
               type="text"
@@ -184,6 +211,19 @@ export function ActionDialog({
           </div>
         </label>
 
+        {game.cardSource.type === 'playing-cards' && onDrawRandomCard && (
+          <button
+            type="button"
+            className="btn btn-active"
+            onClick={() => {
+              onDrawRandomCard(targetPlayer);
+              dialogRef.current?.close();
+            }}
+          >
+            Draw Next Card from Shuffled Shoe ({targetPlayer.toUpperCase()})
+          </button>
+        )}
+
         {quickCards.length > 0 && (
           <div className="chip-row">
             {quickCards.slice(0, 6).map((card) => (
@@ -192,7 +232,7 @@ export function ActionDialog({
                 type="button"
                 className="chip"
                 onClick={() => {
-                  onSummon(player, card);
+                  onSummon(targetPlayer, card);
                   dialogRef.current?.close();
                 }}
               >
