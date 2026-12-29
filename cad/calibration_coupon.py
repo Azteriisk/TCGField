@@ -128,9 +128,24 @@ def build_calibration_coupon():
             * Box(1.6, 12.0, 3.6, align=(Align.CENTER, Align.CENTER, Align.MIN))
         )
 
+    # v3.4: Export natively face-down (rotX180, Z = 0..14 mm) so the MX/EC11 faceplate
+    # deck sits flat on the build plate and underside EC11 rails print upward with zero
+    # floating islands on any slicer without manual flipping.
+    coupon = Pos(0.0, 0.0, coupon_z) * Rot(180.0, 0.0, 0.0) * coupon
     coupon.label = "01_calibration_coupon"
     coupon.color = Color(0.28, 0.31, 0.36)
     return coupon
 
 
 part = build_calibration_coupon()
+
+if __name__ == "__main__":
+    import os
+    from build123d import export_step, export_stl
+
+    out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "exports")
+    os.makedirs(out_dir, exist_ok=True)
+    export_step(part, os.path.join(out_dir, "01_calibration_coupon.step"))
+    export_stl(part, os.path.join(out_dir, "01_calibration_coupon.stl"))
+    bb = part.bounding_box()
+    print(f"Exported 01_calibration_coupon (face-down): {bb.size.X:.1f} x {bb.size.Y:.1f} x {bb.size.Z:.1f} mm, Z=[{bb.min.Z:.2f}, {bb.max.Z:.2f}]")

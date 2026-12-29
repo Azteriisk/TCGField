@@ -2,9 +2,9 @@
 
 An open-source, dual-phone, eye-level **Pepper's Ghost** tabletop hologram arena for trading card games (Yu-Gi-Oh!, Magic: The Gathering, Pokémon TCG, 1v1 standard playing card games like War/Blackjack/Poker, and custom/homebrew NFC card games).
 
-Two players sit across from each other with one elevated 3D-printed **dual-glass `/\` A-Frame bridge** between them. Two back-to-back 45° **1.9 mm tempered glass** panes (underside Silver static-cling film) with a removable matte-black center blackout divider let **both phones sit screen-DOWN** in identical top cradles — giving both players symmetrical eye-level holograms, zero peeking, and an open playmat underneath.
+Two players sit across from each other with one elevated 3D-printed **dual-glass `/\` A-Frame bridge** between them. Two back-to-back 45° **1.9 mm tempered glass** panes (**top-side first-surface Silver static-cling film**, eliminating ghosting) with a removable matte-black center blackout divider, slide-in lower ceiling-glare baffles, and drop-in phone light-seal bezels let **both phones sit screen-DOWN** in identical top cradles — giving both players symmetrical eye-level holograms, zero peeking, and an open playmat underneath.
 
-![TCGField v3.3 — Dual-Phone 1v1 Hologram Arena](docs/release/pictures/01_Hero_Full_Assembly.png)
+![TCGField v3.4 — Dual-Phone 1v1 Hologram Arena](docs/release/pictures/01_Hero_Full_Assembly.png)
 
 ## Quick Start (Try Live on Your Phone or Locally — No Hardware Needed)
 
@@ -29,7 +29,7 @@ Open the printed local URL in two browser tabs (**2-Tab Local Test**), scan a **
 ```text
 TCGField/
 ├── app/                     # Dual-phone PWA + Three.js hologram engine (Phase 1–2)
-├── cad/                     # Parametric Build123d v3.3 Duel Bridge & Bambu A1 .3mf slice/sync scripts
+├── cad/                     # Parametric Build123d v3.4 Duel Bridge, Cycles optical sim & Bambu A1 .3mf scripts
 ├── firmware/                # ESP32-S3 + Dual-PN532 NFC + WS2812B PlatformIO draft (CI compile-checked)
 ├── games/                   # Pluggable game definitions & JSON schema
 │   ├── schema.json          # Schema for built-in and custom TCGField games

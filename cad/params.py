@@ -91,11 +91,20 @@ DECK_TOP_SKIN_T = 4.5                 # light-blocking top skin over underside p
 DECK_TOP_TOP_Z = DECK_TOP_Z + DECK_TOP_T  # 380.0 mm
 
 # Removable slide-in anti-peek glare visor strips (top deck prints 100% upright!)
+# v3.4: Trimmed 20 -> 14 mm drop to raise tall-player eye ceiling from 471 to 496 mm
 VISOR_W = 200.0                       # X ∈ [-100, +100] (engages 3.0 mm per cheek)
-VISOR_DROP_Z = 20.0                   # hangs Z = 346.0 .. 366.0
+VISOR_DROP_Z = 14.0                   # hangs Z = 352.0 .. 366.0
 VISOR_T = 1.5                         # prints flat in 4 min, zero supports
 VISOR_SLOT_W = 2.0                    # cheek vertical slot width (±1.0 around VISOR_Y_MAG)
 VISOR_Y_MAG = 217.0                   # |Y| ∈ [216.0, 218.0] (14 mm clear of Y=±200 bolt!)
+
+# v3.4: Removable slide-in lower ceiling-glare baffle (kills bottom glass ceiling reflection!)
+BAFFLE_W = 200.0                      # X ∈ [-100, +100] (engages 3.0 mm per cheek)
+BAFFLE_T = 1.5                        # prints flat in 5 min, zero supports
+BAFFLE_SLOT_W = 2.0                   # cheek vertical slot width (±1.0 around BAFFLE_Y_MAG)
+BAFFLE_Y_MAG = 182.0                  # |Y| ∈ [181.25, 182.75] (+1.72mm from glass, +1.25mm from console!)
+BAFFLE_Z_MIN = 176.0                  # flush w/ Tier 1/2 ledge top; tucks behind Tier 3 console
+BAFFLE_Z_MAX = 226.0                  # masks Z=172..209 ceiling bounce w/ 10.9mm visor overlap (+55mm below holo!)
 
 # 100% enclosed internal vertical cable chimney inside right cheeks (2.5 mm solid outer wall)
 CABLE_TUNNEL_X_MIN = 103.5
@@ -164,6 +173,17 @@ TOP_APERTURE_H = 60.0                 # prevents bare iPhone mini (64.2) / 15 (7
 USBC_SLOT_W = 42.0                    # wide exit for SUNGUY 90° L-shaped plug boot
 USBC_SLOT_Y_INNER = 82.0              # Y = ±82 .. ±124
 USBC_SLOT_Y_OUTER = 124.0
+
+# v3.4: Drop-in Phone Light-Seal Bezel Adapters (seals side ceiling light; leaves phone back open!)
+BEZEL_OUTER_W = 177.2                 # 0.40 mm drop-in clearance inside 178 x 90 mm tray
+BEZEL_OUTER_H = 89.2
+BEZEL_OUTER_R = 7.6
+BEZEL_INNER_R = 4.0
+BEZEL_T = 1.8                         # leaves 7.7 mm cradle depth above adapter
+BEZEL_6P1_W = 138.0                   # 6.1"-6.3" (iPhone 15/16 Pro 146.6mm -> 4.3mm seal/side!)
+BEZEL_6P1_H = 58.0
+BEZEL_6P7_W = 152.0                   # 6.7"-6.9" (Pro Max / Ultra 160-163mm -> 4-5.5mm seal/side!)
+BEZEL_6P7_H = 60.0
 
 # ---------------------------------------------------------------------------
 # Tier 2: Full-Width Wall-to-Wall Power & Wiring Plenum (under glass panes!)

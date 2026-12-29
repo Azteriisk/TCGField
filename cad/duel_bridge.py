@@ -37,6 +37,7 @@ from build123d import (
 import params as P
 from tier1_card_ledge import build_tier1_card_ledge
 from mx_keycap import build_all_keycaps
+from phone_bezel_adapter import build_all_phone_bezels
 from side_faceplate import build_all_side_faceplates
 
 EXPORTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "exports")
@@ -213,13 +214,28 @@ def build_cheek(side_x: float, side_y: float, include_chimney: bool = True):
         )
     )
 
-    # Vertical slide-in glare visor slot near outer edge (|Y| ∈ [216, 218], Z = 345.8..366.5)
+    # Vertical slide-in glare visor slot near outer edge (|Y| ∈ [216, 218], Z = 351.8..366.5)
     cheek = cheek - (
         Pos(div_x_min + div_x_len / 2.0, side_y * P.VISOR_Y_MAG, P.DECK_TOP_Z - P.VISOR_DROP_Z - 0.2)
         * Box(
             div_x_len,
             P.VISOR_SLOT_W,
             P.VISOR_DROP_Z + 0.7,
+            align=(Align.CENTER, Align.CENTER, Align.MIN),
+        )
+    )
+
+    # v3.4: Vertical slide-in lower ceiling-glare baffle slot (|Y| ∈ [181, 183], Z = 176.0..366.5)
+    # Opens cleanly at top of cheek so the blade drops straight in/out when top deck is lifted;
+    # bottom shelf sits flush at P.BAFFLE_Z_MIN (176.0 mm) for positive mechanical seating.
+    baffle_x_min = -100.5 if side_x < 0 else P.INNER_CLEAR_X / 2.0 - 0.5
+    baffle_x_len = 4.0
+    cheek = cheek - (
+        Pos(baffle_x_min + baffle_x_len / 2.0, side_y * P.BAFFLE_Y_MAG, P.BAFFLE_Z_MIN)
+        * Box(
+            baffle_x_len,
+            P.BAFFLE_SLOT_W,
+            (P.CHEEK_Z_MAX + 0.5) - P.BAFFLE_Z_MIN,
             align=(Align.CENTER, Align.CENTER, Align.MIN),
         )
     )
@@ -273,14 +289,15 @@ def build_cheek(side_x: float, side_y: float, include_chimney: bool = True):
     recess_d = P.CHEEK_T - P.CHEEK_SKIN_T + 0.5
     pocket_x_min = (P.INNER_CLEAR_X / 2.0 + P.CHEEK_SKIN_T) if side_x > 0 else (-P.OUTER_W / 2.0 - 0.5)
     lower_pts = [(side_y * 24.0, 186.0), (side_y * 144.0, 186.0), (side_y * 24.0, 306.0)]
+    # v3.4: Tuck front edge of upper pocket to |Y| = 174 mm so |Y| = 174..220 mm is 100% solid
+    # 18 mm behind the |Y| = 182 mm lower glare baffle slot (7 mm solid rib + 14.5 mm backing wall!).
     upper_pts = [
-        (side_y * 32.0, 346.0),
-        (side_y * 194.0, 346.0),
-        (side_y * 194.0, 192.0),
-        (side_y * 186.0, 192.0),
+        (side_y * 36.0, 346.0),
+        (side_y * 174.0, 346.0),
+        (side_y * 174.0, 208.0),
     ]
     cheek = cheek - _yz_prism(pocket_x_min, recess_d, lower_pts, fillet_r=8.0)
-    cheek = cheek - _yz_prism(pocket_x_min, recess_d, upper_pts, fillet_r=4.0)
+    cheek = cheek - _yz_prism(pocket_x_min, recess_d, upper_pts, fillet_r=6.0)
 
     # Valve-style tool-less 45° top/bottom side faceplate retainer rails + spine end-stop!
     y_min_rail = -P.HALF_DEPTH_Y if side_y < 0 else 0.0
@@ -590,9 +607,26 @@ def build_glare_visor(side_y: float):
             align=(Align.CENTER, Align.CENTER, Align.MIN),
         )
     )
-    visor.label = "27_glare_visor_p1" if side_y < 0 else "28_glare_visor_p2"
+    visor.label = "27_glare_visor_p1" if side_y < 0 else "27_glare_visor_p2"
     visor.color = Color(0.12, 0.13, 0.16)
     return visor
+
+
+def build_lower_glare_baffle(side_y: float):
+    """v3.4 flat slide-in lower ceiling-glare baffle (Z=176..222, |Y|=182; 0% overhang!)."""
+    assert side_y in (-1.0, 1.0)
+    baffle = (
+        Pos(0.0, side_y * P.BAFFLE_Y_MAG, P.BAFFLE_Z_MIN)
+        * Box(
+            P.BAFFLE_W,
+            P.BAFFLE_T,
+            P.BAFFLE_Z_MAX - P.BAFFLE_Z_MIN,
+            align=(Align.CENTER, Align.CENTER, Align.MIN),
+        )
+    )
+    baffle.label = "28_lower_glare_baffle_p1" if side_y < 0 else "28_lower_glare_baffle_p2"
+    baffle.color = Color(0.10, 0.11, 0.13)
+    return baffle
 
 
 def build_arch_leg(side_x: float, side_y: float, tier: int = 3):
@@ -910,10 +944,12 @@ def build_hub_bay_cover():
         Pos(0.0, 0.0, z0)
         * Box(P.PLENUM_W, P.PLENUM_D, P.PLENUM_LID_T, align=(Align.CENTER, Align.CENTER, Align.MIN))
     )
+    # v3.4: Confine top vent slots strictly over the 73x69 mm black UGREEN X767 hub footprint
+    # (34 mm long vs 48 mm) so playmat light cannot shine straight up beside the brick!
     for lx in (-22.0, -11.0, 0.0, 11.0, 22.0):
         cover = cover - (
             Pos(lx, 0.0, z0 - 1.0)
-            * Box(P.VENT_SLOT_W, 48.0, P.PLENUM_LID_T + 2.0, align=(Align.CENTER, Align.CENTER, Align.MIN))
+            * Box(P.VENT_SLOT_W, 34.0, P.PLENUM_LID_T + 2.0, align=(Align.CENTER, Align.CENTER, Align.MIN))
         )
     in_w = P.PLENUM_W - 2.0 * P.PLENUM_WALL
     in_d = P.PLENUM_D - 2.0 * P.PLENUM_WALL
@@ -1264,6 +1300,8 @@ def build_tier_solids(tier: int = 3):
     divider = build_center_blackout_divider(tier=tier)
     visor_p1 = build_glare_visor(-1.0)
     visor_p2 = build_glare_visor(1.0)
+    baffle_p1 = build_lower_glare_baffle(-1.0)
+    baffle_p2 = build_lower_glare_baffle(1.0)
     leg_p1_l = build_arch_leg(-1.0, -1.0, tier=tier)
     leg_p2_l = build_arch_leg(-1.0, 1.0, tier=tier)
     leg_p1_r = build_arch_leg(1.0, -1.0, tier=tier)
@@ -1275,7 +1313,7 @@ def build_tier_solids(tier: int = 3):
         c_p1_l, c_p1_r, c_p2_l, c_p2_r,
         top_p1, top_p2,
         base_p1, base_p2,
-        divider, visor_p1, visor_p2,
+        divider, visor_p1, visor_p2, baffle_p1, baffle_p2,
         leg_p1_l, leg_p2_l, leg_p1_r, leg_p2_r,
     ]
     if tier >= 2:
@@ -1308,7 +1346,8 @@ def _export_tier_pack(tier: int, solids, extra_printables=None, mirror_root: boo
             continue
         out_name = (
             "23_tier1_card_ledge" if s.label.startswith("23_tier1_card_ledge")
-            else "27_glare_visor" if s.label.startswith("27_glare_visor") or s.label.startswith("28_glare_visor")
+            else "27_glare_visor" if s.label.startswith("27_glare_visor")
+            else "28_lower_glare_baffle" if s.label.startswith("28_lower_glare_baffle")
             else s.label
         )
         if out_name in exported_base:
@@ -1367,11 +1406,12 @@ def build_and_export_all():
 
     keycaps = build_all_keycaps()
     side_fps = build_all_side_faceplates()
+    bezels = build_all_phone_bezels()
     ledge_ref = build_tier1_card_ledge(-1.0, label="23_tier1_card_ledge")
 
-    _export_tier_pack(1, t1_solids, extra_printables=side_fps, mirror_root=False)
-    _export_tier_pack(2, t2_solids, extra_printables=side_fps, mirror_root=False)
-    t3_comp = _export_tier_pack(3, t3_solids, extra_printables=[ledge_ref] + keycaps + side_fps, mirror_root=True)
+    _export_tier_pack(1, t1_solids, extra_printables=bezels + side_fps, mirror_root=False)
+    _export_tier_pack(2, t2_solids, extra_printables=bezels + side_fps, mirror_root=False)
+    t3_comp = _export_tier_pack(3, t3_solids, extra_printables=[ledge_ref] + keycaps + bezels + side_fps, mirror_root=True)
     export_step(t3_comp, os.path.join(EXPORTS_DIR, "tcgfield_full_assembly.step"))
     return t3_comp
 

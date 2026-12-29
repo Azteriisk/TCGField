@@ -1,4 +1,4 @@
-TCGField v3.3 — Quick Links & Print Summary
+TCGField v3.4 — Quick Links & Print Summary
 =========================================
 
 Live Web App (PWA — works on iOS Safari & Android Chrome, no App Store needed):
@@ -20,8 +20,17 @@ Verified Bambu Lab A1 Slicer Settings (0.4 mm nozzle, Textured PEI Plate):
   - Wall loops: 3
   - Sparse infill: 15% Gyroid (20% for MX keycaps)
   - Supports: OFF (0 supports required across all 3 tiers)
-  - Full Tier 3 Build: 14 plates | 78h 25m | 2,807.2 g
-  - Print the 55-minute Calibration Coupon first to verify glass-groove, M3 hex-nut, and MX-stem fit!
+  - Core Tier 3 Build (01-05 + 07 6.1in bezels): 15 plates | 81h 19m | 2,906.8 g
+  - Full 18-Plate 4-Slot Master (.3mf): 85h 32m | 3,063.0 g
+  - Tier 1 Profile: 12 plates | 72h 21m | 2,558.8 g PLA
+  - Tier 2 Profile: 13 plates | 78h 42m | 2,818.5 g (2,302.4 g PLA + 516.1 g PETG)
+  - Print the 55-minute Calibration Coupon first (natively face-down — no flip needed)!
+
+Optics Tip (v3.4):
+  - Wet-apply Rabbitgoo Silver film to the TOP SIDE (first-surface, facing player/phone)
+    for ghost-free reflections (~0.4% ghost) and 12x cleaner eye-tracking signal.
+  - Slide in both 28_lower_glare_baffle blades and drop in 31_phone_bezel_6p1in
+    (or 32_phone_bezel_6p7in) to eliminate all ceiling-light leaks.
 
 Recommended Filament Mapping:
   - Frame & Consoles: PLA Pure Absolute Black (or Matte Black PLA — kills stray glass glare)

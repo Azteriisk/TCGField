@@ -7,6 +7,7 @@ app/dist/
 # Python / CAD
 cad/__pycache__/
 *.py[cod]
+*.blend1
 
 # Generated CAD export packs (~72 MB of .step/.stl).
 # Regenerate locally via `cad/duel_bridge.py` or attach zips to GitHub Releases / MakerWorld.

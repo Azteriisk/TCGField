@@ -1,14 +1,13 @@
 /**
- * TCGField v3.3 — Sync Project Metadata Across All .3mf Bundles & Build 16-Plate Master .3mf
+ * TCGField v3.4 — Sync Project Metadata Across All .3mf Bundles & Build 18-Plate 4-Slot Master .3mf
  *
  * 1. Reads the user's saved Project tab (Title, Description, DesignerCover, DesignerUserId,
  *    Auxiliaries/Model Pictures, Assembly Guide, Bill of Materials, .thumbnails) verbatim from
- *    `00_Calibration_Test_PLA_Pure.3mf` (never overwrites `00`).
- * 2. Syncs that Project tab into `01` through `06` while injecting each bundle's own
- *    `ProfileTitle`, `ProfileDescription`, and `ProfileCover` (`profile_0X_*.png`).
- * 3. Merges all 16 plates (30 objects) from `00`–`06` into a unified 4-filament AMS Lite
- *    `TCGField_v3.3_Full_A1_Master.3mf` (`master_unsliced.3mf` -> Bambu Studio CLI `--slice 0`
- *    -> inject Project tab + Master Profile info + `04_Build_Plates_Overview.png`).
+ *    `profiles/project_tab_source.3mf` (backed up from `00_Calibration_Test_PLA_Pure.3mf`).
+ * 2. Updates Project Title/Description for v3.4 (top-side film, glare baffles, phone bezels)
+ *    and syncs into ALL 9 bundles (`00` through `08`) with dedicated Profile titles/covers.
+ * 3. Merges all 18 plates from `00`–`08` into a unified 4-filament AMS Lite
+ *    `TCGField_v3.4_Full_A1_Master.3mf` using the real GUI-saved 4-slot config.
  *
  * Usage:
  *   node cad/sync_bambu_projects.mjs
@@ -26,9 +25,13 @@ const OUT_ROOT = path.join(__dirname, 'exports', 'bambu_a1');
 const PLATES_DIR = path.join(OUT_ROOT, 'plates');
 const PICS_DIR = path.join(REPO_ROOT, 'docs', 'release', 'pictures');
 const PROFILE_PICS_DIR = path.join(PICS_DIR, 'profiles');
+const RENDERS_DIR = path.join(__dirname, 'renders');
 
 const SOURCE_3MF = path.join(PLATES_DIR, '00_Calibration_Test_PLA_Pure.3mf');
-const MASTER_NAME = 'TCGField_v3.3_Full_A1_Master.3mf';
+const PROJECT_SOURCE_3MF = path.join(OUT_ROOT, 'profiles', 'project_tab_source.3mf');
+const MASTER_CFG_PATH = path.join(OUT_ROOT, 'profiles', 'master_4slot_project_settings.config');
+const MASTER_NAME = 'TCGField_v3.4_Full_A1_Master.3mf';
+const STALE_MASTER_3MF = path.join(PLATES_DIR, 'TCGField_v3.3_Full_A1_Master.3mf');
 const MASTER_3MF = path.join(PLATES_DIR, MASTER_NAME);
 const PLATE_PITCH_MM = 307.2; // 256 * 1.2
 
@@ -252,56 +255,75 @@ function applyProjectAndProfileMetadata(entries, sharedMeta, srcEntries, profile
 }
 
 // ---------------------------------------------------------------------------
-// Bundle Profile Definitions (Matches User-Approved Copy & Exact Stats)
+// Bundle Profile Definitions (v3.4 Exact Measured Stats, Zero Forbidden Chars)
 // ---------------------------------------------------------------------------
 const SYNC_TARGETS = [
   {
+    file: '00_Calibration_Test_PLA_Pure.3mf',
+    title: '00 - Calibration Test Coupon & MX Keycap (PLA Pure, 0.20mm, A1)',
+    coverPath: path.join(PROFILE_PICS_DIR, 'profile_00_calibration_test.png'),
+    paragraphs: [
+      ['Print this quick 55-minute tolerance check first before committing ~3 spools of filament! Now natively exported face-down (Z = 0..14 mm) with zero manual flipping required.'],
+      [
+        'Parts included (1 plate · 55m · 28.8 g):',
+        '- 01_calibration_coupon (tests 1.9 mm glass + film groove, captive M3 hex-nut pockets, MX cutout & EC11 anti-rotation rails)',
+        '- 24_mx_keycap_action (confirms snug cross-stem press-fit on your MX switch)',
+      ],
+      [
+        'Settings (Bambu Lab A1 · 0.4 mm nozzle · Textured PEI Plate):',
+        '- Filament: Bambu PLA Pure Absolute Black',
+        '- Layer Height: 0.20 mm | Walls: 3 | Infill: 15% Gyroid | Supports: OFF | Brim: Auto',
+      ],
+    ],
+  },
+  {
     file: '01_Heat_Parts_PETG_Matte_Black.3mf',
-    title: '01 — Heat-Exposed Power Plenum & Top Phone Decks (PETG Matte, 0.20mm, A1)',
+    title: '01 - Heat-Exposed Power Plenum & Top Phone Decks (PETG Matte, 0.20mm, A1)',
     coverPath: path.join(PROFILE_PICS_DIR, 'profile_01_heat_parts_petg.png'),
     paragraphs: [
       ['Heat-resistant PETG plates for parts that sit directly against the 65W GaN charger and both charging phones (Tier 2 & Tier 3; Tier 1 still needs the two Top Decks).'],
       [
-        'Parts included (3 plates · ~13h 04m · ~516 g):',
-        '- 15_power_plenum & 16_power_plenum_lid (UGREEN X767 65W GaN ventilated housing)',
+        'Parts included (3 plates · 13h 03m · 516.1 g):',
+        '- 15_power_plenum & 16_power_plenum_lid (v3.4 shortened 34 mm top vents strictly over the UGREEN X767 65W GaN footprint)',
         '- 06_top_deck_p1 & 07_top_deck_p2 (dual phone cradles + angled USB-C cable channels)',
       ],
       [
         'Settings (Bambu Lab A1 · 0.4 mm nozzle · Textured PEI Plate):',
-        '- Filament: Bambu PETG Matte Black (recommended over PLA for heat resistance near charging phones/PSU)',
+        '- Filament: Bambu PETG Matte Black (recommended over PLA for heat resistance near charging phones & PSU)',
         '- Layer Height: 0.20 mm | Walls: 3 | Infill: 15% Gyroid | Supports: OFF | Brim: Auto',
       ],
     ],
   },
   {
     file: '02_Core_Frame_PLA_Pure_Black.3mf',
-    title: '02 — Core Hologram Bridge Frame & Legs (PLA Pure Black, 0.20mm, A1)',
+    title: '02 - Core Hologram Bridge Frame, Legs & Glare Baffles (PLA Pure, 0.20mm, A1)',
     coverPath: path.join(PROFILE_PICS_DIR, 'profile_02_core_frame_pla.png'),
     paragraphs: [
-      ['Complete structural frame for TCGField v3.3 (required for all tiers: Tier 1, 2, and 3). Every part is pre-oriented flat on its verified zero-support face.'],
+      ['Complete structural frame for TCGField v3.4 (required for all tiers: Tier 1, 2, and 3). Includes both v3.4 lower ceiling-glare baffles and trimmed 14 mm top glare visors.'],
       [
-        'Parts included (8 plates · ~59h 24m · ~2,094 g — requires 3 spools of 1 kg black):',
-        '- 02–05_cheek_* (4× 45° glass side cheeks with built-in slide-in plate rails)',
-        '- 08–09_base_frame_* (2× lower frame halves with captive M3 nut pockets)',
+        'Parts included (8 plates · 61h 21m · 2,160.1 g — requires 3 spools of 1 kg black):',
+        '- 02-05_cheek_* (4x 45 deg glass side cheeks w/ slide-in plate rails & lower baffle slots)',
+        '- 08-09_base_frame_* (2x lower frame halves with captive M3 nut pockets)',
         '- 10_center_blackout_divider (removable matte-black anti-crosstalk divider w/ grab lip)',
-        '- 11–14_leg_* (4× tool-free dovetail legs)',
-        '- 27_glare_visor (×2 overhead glare hoods)',
+        '- 11-14_leg_* (4x tool-free dovetail legs)',
+        '- 27_glare_visor (2x trimmed 14 mm overhead glare hoods)',
+        '- 28_lower_glare_baffle (2x v3.4 slide-in lower ceiling-glare baffles)',
       ],
       [
         'Settings (Bambu Lab A1 · 0.4 mm nozzle · Textured PEI Plate):',
-        '- Filament: Bambu PLA Pure Absolute Black (or PLA Matte Charcoal — matte black is critical to prevent internal reflections)',
+        '- Filament: Bambu PLA Pure Absolute Black (matte black kills internal reflections)',
         '- Layer Height: 0.20 mm | Walls: 3 | Infill: 15% Gyroid | Supports: OFF | Brim: Auto',
       ],
     ],
   },
   {
     file: '03_Tier3_Consoles_PLA_Pure_Black.3mf',
-    title: '03 — Tier 3 Dual Player Consoles (ESP32-S3 + NFC + MX, 0.20mm, A1)',
+    title: '03 - Tier 3 Dual Player Consoles (ESP32-S3 + NFC + MX, 0.20mm, A1)',
     coverPath: path.join(PROFILE_PICS_DIR, 'profile_03_tier3_consoles.png'),
     paragraphs: [
-      ['Mirrored Player 1 & Player 2 physical control consoles for Tier 3 (ESP32-S3, PN532 NFC reader pocket, EC11 rotary encoder, 2× MX switches, and WS2812B LED bar).'],
+      ['Mirrored Player 1 & Player 2 physical control consoles for Tier 3 (ESP32-S3, PN532 NFC reader pocket, EC11 rotary encoder, 2x MX switches, and WS2812B LED bar).'],
       [
-        'Parts included (1 plate · ~5h 14m · ~185 g):',
+        'Parts included (1 plate · 5h 14m · 185.1 g):',
         '- 17_console_p1_body & 20_console_p2_body',
         '- 18_console_p1_faceplate & 21_console_p2_faceplate (pre-oriented face-down on Textured PEI for a clean matte-textured front face)',
       ],
@@ -314,12 +336,12 @@ const SYNC_TARGETS = [
   },
   {
     file: '04_LED_Diffusers_PLA_Matte_IvoryWhite.3mf',
-    title: '04 — Tier 3 WS2812B LED Diffuser Bars (PLA Matte Ivory White, 0.20mm, A1)',
+    title: '04 - Tier 3 WS2812B LED Diffuser Bars (PLA Matte Ivory White, 0.20mm, A1)',
     coverPath: path.join(PROFILE_PICS_DIR, 'profile_04_led_diffusers.png'),
     paragraphs: [
       ['Snap-in optical light diffusers for the Player 1 & Player 2 WS2812B status LED strips (Tier 3).'],
       [
-        'Parts included (1 plate · ~12m · ~7 g):',
+        'Parts included (1 plate · 12m · 7.0 g):',
         '- 19_led_diffuser_p1 & 22_led_diffuser_p2',
       ],
       [
@@ -331,14 +353,14 @@ const SYNC_TARGETS = [
   },
   {
     file: '05_MX_Keycaps_012mm_PLA_Matte_ScarletRed.3mf',
-    title: '05 — Tier 3 Tactile MX Keycaps (0.12mm High Quality, Zero Supports, A1)',
+    title: '05 - Tier 3 Tactile MX Keycaps (0.12mm High Quality, Zero Supports, A1)',
     coverPath: path.join(PROFILE_PICS_DIR, 'profile_05_mx_keycaps.png'),
     paragraphs: [
       ['Custom low-profile Cherry MX keycaps for Player 1 & Player 2 Action and Phase buttons (Tier 3). Sliced at 0.12 mm for crisp tactile legends and tight MX cross-stem grip.'],
       [
-        'Parts included (1 plate · ~31m · ~5.7 g):',
-        '- 24_mx_keycap_action (×2)',
-        '- 25_mx_keycap_phase (×2)',
+        'Parts included (1 plate · 31m · 5.7 g):',
+        '- 24_mx_keycap_action (2x)',
+        '- 25_mx_keycap_phase (2x)',
       ],
       [
         'Settings (Bambu Lab A1 · 0.4 mm nozzle · Textured PEI Plate):',
@@ -349,17 +371,51 @@ const SYNC_TARGETS = [
   },
   {
     file: '06_Optional_Side_Plate_Blank_PLA_Pure.3mf',
-    title: '06 — Optional Tool-Free Slide-In Side Faceplate Blank (0.20mm, A1)',
+    title: '06 - Optional Tool-Free Slide-In Side Faceplate Blank (0.20mm, A1)',
     coverPath: path.join(PROFILE_PICS_DIR, 'profile_06_side_plate_blank.png'),
     paragraphs: [
-      ['Optional flat slide-in side panel that locks tool-free into the 45° cheek rails (print 1–4 copies). Ideal as a blank canvas for hand-painting, vinyl decals, multi-color AMS graphics, or custom remix geometry.'],
+      ['Optional flat slide-in side panel that locks tool-free into the 45 deg cheek rails (print 1-4 copies). Ideal as a blank canvas for hand-painting, vinyl decals, multi-color AMS graphics, or custom remix geometry.'],
       [
-        'Parts included (1 plate · ~2h 26m · ~99 g per plate):',
+        'Parts included (1 plate · 2h 26m · 99.2 g per plate):',
         '- 29_side_faceplate_blank',
       ],
       [
         'Settings (Bambu Lab A1 · 0.4 mm nozzle · Textured PEI Plate):',
-        '- Filament: Bambu PLA Pure Absolute Black (or any accent/Silk PLA)',
+        '- Filament: Bambu PLA Pure Absolute Black (or any accent or Silk PLA)',
+        '- Layer Height: 0.20 mm | Walls: 3 | Infill: 15% Gyroid | Supports: OFF | Brim: Auto',
+      ],
+    ],
+  },
+  {
+    file: '07_Phone_Bezels_6p1in_PLA_Pure.3mf',
+    title: '07 - Phone Light-Seal Bezels 6.1-6.3in (iPhone 15 Pro, 0.20mm, A1)',
+    coverPath: path.join(RENDERS_DIR, '01_eyeball_P1_200lux_topside_film.png'),
+    paragraphs: [
+      ['Required v3.4 drop-in light-seal bezel adapters for 6.1-6.3 inch phones (such as iPhone 15/16 Pro). Eliminates both vertical ceiling-light side leaks while leaving the phone back open to room air for passive cooling during USB-C charging.'],
+      [
+        'Parts included (1 plate · 58m · 32.8 g):',
+        '- 31_phone_bezel_6p1in (2x, 177.2 x 89.2 x 1.8 mm, 138 x 58 mm active window)',
+      ],
+      [
+        'Settings (Bambu Lab A1 · 0.4 mm nozzle · Textured PEI Plate):',
+        '- Filament: Bambu PLA Pure Absolute Black (matte black kills internal glare)',
+        '- Layer Height: 0.20 mm | Walls: 3 | Infill: 15% Gyroid | Supports: OFF | Brim: Auto',
+      ],
+    ],
+  },
+  {
+    file: '08_Optional_Phone_Bezels_6p7in_PLA_Pure.3mf',
+    title: '08 - Optional Phone Light-Seal Bezels 6.7-6.9in (Pro Max-Ultra, 0.20mm, A1)',
+    coverPath: path.join(RENDERS_DIR, '01_eyeball_P1_200lux_topside_film.png'),
+    paragraphs: [
+      ['Optional v3.4 drop-in light-seal bezel adapters for larger 6.7-6.9 inch phones (Pro Max / Ultra class). Use instead of or alongside the 6.1-6.3 inch bezels.'],
+      [
+        'Parts included (1 plate · 52m · 28.2 g):',
+        '- 32_phone_bezel_6p7in (2x, 177.2 x 89.2 x 1.8 mm, 152 x 60 mm active window)',
+      ],
+      [
+        'Settings (Bambu Lab A1 · 0.4 mm nozzle · Textured PEI Plate):',
+        '- Filament: Bambu PLA Pure Absolute Black (matte black kills internal glare)',
         '- Layer Height: 0.20 mm | Walls: 3 | Infill: 15% Gyroid | Supports: OFF | Brim: Auto',
       ],
     ],
@@ -367,16 +423,24 @@ const SYNC_TARGETS = [
 ];
 
 // ---------------------------------------------------------------------------
-// Step 1: Read Shared Project Tab from 00_Calibration_Test_PLA_Pure.3mf
+// Step 1: Read Shared Project Tab from Backed-Up project_tab_source.3mf
 // ---------------------------------------------------------------------------
-console.log('=== 1. Reading shared Project metadata from 00_Calibration_Test_PLA_Pure.3mf ===');
-if (!fs.existsSync(SOURCE_3MF)) throw new Error(`Source .3mf not found: ${SOURCE_3MF}`);
-const srcEntries = readZipEntries(SOURCE_3MF);
+const projectSrcPath = fs.existsSync(PROJECT_SOURCE_3MF) ? PROJECT_SOURCE_3MF : SOURCE_3MF;
+console.log(`=== 1. Reading shared Project metadata from ${path.basename(projectSrcPath)} ===`);
+if (!fs.existsSync(projectSrcPath)) throw new Error(`Source .3mf not found: ${projectSrcPath}`);
+const srcEntries = readZipEntries(projectSrcPath);
 const srcModelXml = srcEntries.get('3D/3dmodel.model').toString('utf8');
 
+const rawTitle = getMetadataTagValue(srcModelXml, 'Title');
+const rawDesc = getMetadataTagValue(srcModelXml, 'Description');
 const sharedMeta = {
-  Title: getMetadataTagValue(srcModelXml, 'Title'),
-  Description: getMetadataTagValue(srcModelXml, 'Description'),
+  Title: rawTitle ? rawTitle.replace(/v3\.3/g, 'v3.4') : null,
+  Description: rawDesc
+    ? rawDesc
+        .replace(/v3\.3/g, 'v3.4')
+        .replace(/underside reflective mirror film/gi, 'top-side (first-surface) reflective mirror film')
+        .replace(/overhead glare/gi, 'overhead &amp;amp; lower ceiling-glare')
+    : null,
   DesignerCover: getMetadataTagValue(srcModelXml, 'DesignerCover'),
   DesignerUserId: getMetadataTagValue(srcModelXml, 'DesignerUserId'),
 };
@@ -392,9 +456,9 @@ const auxCount = [...srcEntries.keys()].filter(
 console.log(`  ✓ Shared Auxiliary files to sync: ${auxCount}`);
 
 // ---------------------------------------------------------------------------
-// Step 2: Sync Shared Project Tab + Dedicated Profile Details into 01–06
+// Step 2: Sync Shared Project Tab + Dedicated Profile Details into 00–08
 // ---------------------------------------------------------------------------
-console.log('\n=== 2. Syncing Project tab & Profile details into 01–06 ===');
+console.log('\n=== 2. Syncing Project tab & Profile details into 00–08 ===');
 for (const spec of SYNC_TARGETS) {
   const fullPath = path.join(PLATES_DIR, spec.file);
   if (!fs.existsSync(fullPath)) throw new Error(`Missing target .3mf: ${fullPath}`);
@@ -411,14 +475,15 @@ for (const spec of SYNC_TARGETS) {
 }
 
 // ---------------------------------------------------------------------------
-// Step 3: Build Unified 16-Plate Prepare-Ready Master .3mf
+// Step 3: Build Unified 18-Plate 4-Filament AMS Lite Master .3mf
 // ---------------------------------------------------------------------------
-console.log('\n=== 3. Merging 00–06 into unified 16-plate Master .3mf ===');
+console.log('\n=== 3. Merging 00–08 into unified 18-plate 4-slot Master .3mf ===');
 
 const MASTER_SOURCES = [
   {
     file: '00_Calibration_Test_PLA_Pure.3mf',
     plateNames: ['00 Calibration Test (PLA)'],
+    extruder: 1,
     keycap012: false,
   },
   {
@@ -428,12 +493,13 @@ const MASTER_SOURCES = [
       '01b Top Phone Deck P1 (PETG)',
       '01c Top Phone Deck P2 (PETG)',
     ],
+    extruder: 2,
     keycap012: false,
   },
   {
     file: '02_Core_Frame_PLA_Pure_Black.3mf',
     plateNames: [
-      '02a Core Frame Cheeks & Visors (PLA)',
+      '02a Core Frame Plate 1 (PLA)',
       '02b Core Frame Plate 2 (PLA)',
       '02c Core Frame Plate 3 (PLA)',
       '02d Core Frame Plate 4 (PLA)',
@@ -442,26 +508,43 @@ const MASTER_SOURCES = [
       '02g Core Frame Plate 7 (PLA)',
       '02h Core Frame Plate 8 (PLA)',
     ],
+    extruder: 1,
     keycap012: false,
   },
   {
     file: '03_Tier3_Consoles_PLA_Pure_Black.3mf',
     plateNames: ['03 Tier 3 Duel Consoles (PLA)'],
+    extruder: 1,
     keycap012: false,
   },
   {
     file: '04_LED_Diffusers_PLA_Matte_IvoryWhite.3mf',
     plateNames: ['04 LED Diffusers (Ivory PLA)'],
+    extruder: 3,
     keycap012: false,
   },
   {
     file: '05_MX_Keycaps_012mm_PLA_Matte_ScarletRed.3mf',
     plateNames: ['05 MX Keycaps 0.12mm (Scarlet)'],
+    extruder: 4,
     keycap012: true,
+  },
+  {
+    file: '07_Phone_Bezels_6p1in_PLA_Pure.3mf',
+    plateNames: ['07 Phone Bezels 6.1-6.3in (PLA)'],
+    extruder: 1,
+    keycap012: false,
+  },
+  {
+    file: '08_Optional_Phone_Bezels_6p7in_PLA_Pure.3mf',
+    plateNames: ['08 Opt Phone Bezels 6.7-6.9in (PLA)'],
+    extruder: 1,
+    keycap012: false,
   },
   {
     file: '06_Optional_Side_Plate_Blank_PLA_Pure.3mf',
     plateNames: ['06 Optional Side Plate (PLA)'],
+    extruder: 1,
     keycap012: false,
   },
 ];
@@ -494,15 +577,26 @@ masterEntries.set(
   ),
 );
 
-// Use 00's unmodified native Bambu Studio 2.9 project_settings.config (1-slot baseline).
-// Hand-expanding partial filament arrays crashes Bambu Studio's C++ config loader.
-masterEntries.set('Metadata/project_settings.config', srcEntries.get('Metadata/project_settings.config'));
+// Load the genuine Bambu Studio GUI-saved 4-filament AMS Lite project_settings.config verbatim.
+// (Hand-expanding partial filament arrays crashes Bambu Studio's C++ config loader.)
+if (!fs.existsSync(MASTER_CFG_PATH)) {
+  throw new Error(`Missing genuine 4-filament config backup: ${MASTER_CFG_PATH}`);
+}
+masterEntries.set('Metadata/project_settings.config', fs.readFileSync(MASTER_CFG_PATH));
+
+// Count total plates dynamically so the grid never overlaps
+let totalMasterPlates = 0;
+for (const srcSpec of MASTER_SOURCES) {
+  const z = readZipEntries(path.join(PLATES_DIR, srcSpec.file));
+  const msXml = z.get('Metadata/model_settings.config').toString('utf8');
+  totalMasterPlates += (msXml.match(/<plate>/g) || []).length;
+}
 
 let nextPartId = 1; // odd: 1, 3, 5, ...
 let nextObjFileIdx = 1;
-let nextPlateIdx = 0; // 0..15
+let nextPlateIdx = 0;
 let nextIdentifyId = 100;
-const TARGET_GRID_COLS = 4;
+const TARGET_GRID_COLS = Math.ceil(Math.sqrt(totalMasterPlates));
 
 const modelRels = [];
 const modelResources = [];
@@ -579,10 +673,10 @@ for (const srcSpec of MASTER_SOURCES) {
         `  </object>`,
     );
 
-    // Rewrite model_settings <object> block with new IDs, extruder=1 baseline, and optional 0.12mm overrides
+    // Rewrite model_settings <object> block with new IDs, exact AMS Lite extruder slot, and optional 0.12mm overrides
     let body = srcMsObjMap.get(oldObjId);
     if (!body) throw new Error(`Missing model_settings object ${oldObjId} in ${srcSpec.file}`);
-    body = body.replace(/<metadata key="extruder" value="\d+"\/>/, '<metadata key="extruder" value="1"/>');
+    body = body.replace(/<metadata key="extruder" value="\d+"\/>/, `<metadata key="extruder" value="${srcSpec.extruder}"/>`);
     body = body.replace(new RegExp(`<part id="${info.oldPartId}"`), `<part id="${newPartId}"`);
     if (srcSpec.keycap012) {
       const overrideTags =
@@ -654,7 +748,7 @@ for (const srcSpec of MASTER_SOURCES) {
         `    <metadata key="plater_name" value="${xmlEscape(plateName)}"/>\n` +
         `    <metadata key="locked" value="false"/>\n` +
         `    <metadata key="filament_map_mode" value="Auto For Flush"/>\n` +
-        `    <metadata key="filament_maps" value="1"/>\n` +
+        `    <metadata key="filament_maps" value="1 1 1 1"/>\n` +
         `    <metadata key="filament_volume_maps" value="0"/>\n` +
         (thumbTags.length ? thumbTags.join('\n') + '\n' : '') +
         instances.join('\n') +
@@ -707,28 +801,28 @@ masterEntries.set(
 console.log('\n=== 4. Injecting Project tab & Master Profile info into Master .3mf ===');
 
 const masterProfileSpec = {
-  title: 'All-In-One Tier 3 Master (16 Plates · Prepare-Ready · Zero Supports · A1)',
+  title: 'All-In-One Tier 3 Master (18 Plates · 4-Slot AMS Lite · Zero Supports · A1)',
   coverPath: path.join(PICS_DIR, '04_Build_Plates_Overview.png'),
   paragraphs: [
-    ['Complete TCGField v3.3 project in one lightweight Prepare-ready .3mf file — all 16 named plates pre-oriented on their verified zero-support faces (with per-object 0.12 mm / 20% Gyroid overrides already set on Plate 15 MX keycaps).'],
+    ['Complete TCGField v3.4 project in one Prepare-ready .3mf file with all 4 AMS Lite filaments pre-assigned and per-object 0.12 mm / 20% Gyroid overrides on Plate 15 MX keycaps.'],
     [
-      'How to print with AMS Lite (recommended):',
-      '1. Click Sync info in Bambu Studio once your A1 Combo is connected.',
-      '2. Assign filaments to the matching plates before slicing one plate at a time:',
-      '- Plates 1, 5–13, 16: Bambu PLA Pure Absolute Black (#141414)',
-      '- Plates 2–4: Bambu PETG Matte Black (#181818) — heat-exposed plenum & top phone decks',
-      '- Plate 14: Bambu PLA Matte Ivory White (#F2EFE9) — LED diffusers',
-      '- Plate 15: Bambu PLA Matte Scarlet Red (#D93829) — MX keycaps (0.12 mm override included)',
+      'Pre-Assigned AMS Lite Filament Slots:',
+      '- Slot 1: Bambu PLA Pure Absolute Black (#000000) -> Plates 1, 5-13, 16-18',
+      '- Slot 2: Bambu PETG Matte Black (#000000) -> Plates 2-4 (heat-exposed plenum & top decks)',
+      '- Slot 3: Bambu PLA Matte Ivory White (#FFFFFF) -> Plate 14 (LED diffusers)',
+      '- Slot 4: Bambu PLA Matte Scarlet Red (#DE4343) -> Plate 15 (MX keycaps, 0.12 mm override)',
     ],
     [
-      'Plate Overview:',
-      '- Plate 1: 00 Calibration Test (print first!)',
-      '- Plates 2–4: 01 Heat Parts (PETG)',
-      '- Plates 5–12: 02 Core Frame & Legs (PLA Black, ~3 spools)',
-      '- Plate 13: 03 Tier 3 Duel Consoles (PLA Black)',
-      '- Plate 14: 04 LED Diffusers (PLA Ivory White)',
-      '- Plate 15: 05 MX Keycaps at 0.12 mm (PLA Scarlet Red)',
-      '- Plate 16: 06 Optional Slide-In Side Faceplate Blank (PLA Black)',
+      'Plate Overview (18 plates total; core Tier 3 = 15 plates · 81h 19m · 2,906.8 g):',
+      '- Plate 1: 00 Calibration Test (print first! 55m · 28.8 g)',
+      '- Plates 2-4: 01 Heat Parts PETG (13h 03m · 516.1 g)',
+      '- Plates 5-12: 02 Core Frame, Legs, Visors & Lower Baffles PLA (61h 21m · 2,160.1 g)',
+      '- Plate 13: 03 Tier 3 Duel Consoles PLA (5h 14m · 185.1 g)',
+      '- Plate 14: 04 LED Diffusers Ivory PLA (12m · 7.0 g)',
+      '- Plate 15: 05 MX Keycaps 0.12mm Scarlet PLA (31m · 5.7 g)',
+      '- Plate 16: 07 Phone Bezels 6.1-6.3in PLA (58m · 32.8 g)',
+      '- Plate 17: 08 Optional Phone Bezels 6.7-6.9in PLA (52m · 28.2 g)',
+      '- Plate 18: 06 Optional Slide-In Side Plate Blank PLA (2h 26m · 99.2 g)',
     ],
     [
       'Global Baseline Settings (Bambu Lab A1 · 0.4 mm nozzle · Textured PEI Plate):',
@@ -747,6 +841,10 @@ const namedPlates = [...masterMsCheck.matchAll(/key="plater_name"\s+value="([^"]
 const projCfg = JSON.parse(masterEntries.get('Metadata/project_settings.config').toString('utf8'));
 const thumbCount = [...masterEntries.keys()].filter((k) => /^Metadata\/plate_\d+\.png$/.test(k)).length;
 console.log(`  ✓ Master saved: ${(fs.statSync(MASTER_3MF).size / (1024 * 1024)).toFixed(2)} MB (${nextPlateIdx} plates, ${nextObjFileIdx - 1} objects, ${thumbCount} plate thumbnails)`);
-console.log(`  ✓ project_settings baseline: ${(projCfg.filament_settings_id || []).join(', ')} (1-slot native schema)`);
+console.log(`  ✓ project_settings filaments (${(projCfg.filament_settings_id || []).length}): ${(projCfg.filament_settings_id || []).join(', ')}`);
 console.log(`  ✓ Named plates (${namedPlates.length}): ${namedPlates.slice(0, 4).join(' | ')} ... ${namedPlates.slice(-3).join(' | ')}`);
+if (fs.existsSync(STALE_MASTER_3MF)) {
+  fs.unlinkSync(STALE_MASTER_3MF);
+  console.log(`  ✓ Removed stale ${path.basename(STALE_MASTER_3MF)}`);
+}
 console.log('\nAll done!');

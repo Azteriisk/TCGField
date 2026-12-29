@@ -4,7 +4,7 @@
  * Uses the installed Bambu Studio CLI (`bambu-studio.exe`) to:
  *   1. Rotate every Tier 3 STL onto its verified zero-support bed face (Z_min = 0)
  *   2. Recursively flatten Bambu Lab A1 machine, process & filament JSON profiles
- *   3. Arrange, slice, and export 7 ready-to-print `.3mf` bundles
+ *   3. Arrange, slice, and export 9 ready-to-print `.3mf` bundles
  *   4. Parse real plate counts, filament weights (g), and print times from each `.3mf`
  *
  * Usage:
@@ -130,7 +130,7 @@ function orientBinaryStl(srcPath, dstPath, mode) {
 
 console.log('=== 1. Orienting STLs onto zero-support A1 bed faces ===');
 const ORIENT_SPECS = [
-  [path.join(EXPORTS_DIR, '01_calibration_coupon.stl'), '01_calibration_coupon.stl', 'rotX180'],
+  [path.join(EXPORTS_DIR, '01_calibration_coupon.stl'), '01_calibration_coupon.stl', 'id'],
   [path.join(TIER3_DIR, '02_cheek_p1_left.stl'), '02_cheek_p1_left.stl', 'rotY+90'],
   [path.join(TIER3_DIR, '03_cheek_p1_right.stl'), '03_cheek_p1_right.stl', 'rotY-90'],
   [path.join(TIER3_DIR, '04_cheek_p2_left.stl'), '04_cheek_p2_left.stl', 'rotY+90'],
@@ -156,7 +156,10 @@ const ORIENT_SPECS = [
   [path.join(TIER3_DIR, '25_mx_keycap_phase.stl'), '25_mx_keycap_phase.stl', 'id'],
   [path.join(TIER3_DIR, '26_mx_keycap_blank.stl'), '26_mx_keycap_blank.stl', 'id'],
   [path.join(TIER3_DIR, '27_glare_visor.stl'), '27_glare_visor.stl', 'rotX+90'],
+  [path.join(TIER3_DIR, '28_lower_glare_baffle.stl'), '28_lower_glare_baffle.stl', 'rotX+90'],
   [path.join(TIER3_DIR, '29_side_faceplate_blank.stl'), '29_side_faceplate_blank.stl', 'id'],
+  [path.join(TIER3_DIR, '31_phone_bezel_6p1in.stl'), '31_phone_bezel_6p1in.stl', 'id'],
+  [path.join(TIER3_DIR, '32_phone_bezel_6p7in.stl'), '32_phone_bezel_6p7in.stl', 'id'],
 ];
 
 for (const [src, dstName, mode] of ORIENT_SPECS) {
@@ -171,6 +174,9 @@ for (const [src, dstName, mode] of ORIENT_SPECS) {
 // Duplicate multi-copy parts for clean packing
 for (const [srcName, copies] of [
   ['27_glare_visor.stl', ['27_glare_visor_p1.stl', '27_glare_visor_p2.stl']],
+  ['28_lower_glare_baffle.stl', ['28_lower_glare_baffle_p1.stl', '28_lower_glare_baffle_p2.stl']],
+  ['31_phone_bezel_6p1in.stl', ['31_phone_bezel_6p1in_p1.stl', '31_phone_bezel_6p1in_p2.stl']],
+  ['32_phone_bezel_6p7in.stl', ['32_phone_bezel_6p7in_p1.stl', '32_phone_bezel_6p7in_p2.stl']],
   ['24_mx_keycap_action.stl', ['24_mx_keycap_action_p1.stl', '24_mx_keycap_action_p2.stl']],
   ['25_mx_keycap_phase.stl', ['25_mx_keycap_phase_p1.stl', '25_mx_keycap_phase_p2.stl']],
 ]) {
@@ -365,7 +371,7 @@ function formatDuration(sec) {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Slice All 7 Ready-to-Open .3mf Bundles
+// 4. Slice All 9 Ready-to-Open .3mf Bundles
 // ---------------------------------------------------------------------------
 const JOBS = [
   {
@@ -401,6 +407,8 @@ const JOBS = [
       '14_leg_p2_right.stl',
       '27_glare_visor_p1.stl',
       '27_glare_visor_p2.stl',
+      '28_lower_glare_baffle_p1.stl',
+      '28_lower_glare_baffle_p2.stl',
     ],
   },
   {
@@ -440,6 +448,20 @@ const JOBS = [
     process: process020Path,
     filament: filPlaPurePath,
     stls: ['29_side_faceplate_blank.stl'],
+  },
+  {
+    out: '07_Phone_Bezels_6p1in_PLA_Pure.3mf',
+    label: 'PLA Pure Absolute Black',
+    process: process020Path,
+    filament: filPlaPurePath,
+    stls: ['31_phone_bezel_6p1in_p1.stl', '31_phone_bezel_6p1in_p2.stl'],
+  },
+  {
+    out: '08_Optional_Phone_Bezels_6p7in_PLA_Pure.3mf',
+    label: 'PLA Pure Absolute Black (Opt.)',
+    process: process020Path,
+    filament: filPlaPurePath,
+    stls: ['32_phone_bezel_6p7in_p1.stl', '32_phone_bezel_6p7in_p2.stl'],
   },
 ];
 
@@ -482,12 +504,32 @@ for (const r of results) {
   console.log(
     `${r.out.padEnd(46)} | ${String(r.plates).padStart(2)} pl | ${formatDuration(r.seconds).padStart(8)} | ${r.grams.toFixed(1).padStart(7)} g | ${r.label}`,
   );
-  if (!r.out.startsWith('00_') && !r.out.startsWith('06_')) {
+  if (!r.out.startsWith('00_') && !r.out.startsWith('06_') && !r.out.startsWith('08_')) {
     totalSec += r.seconds;
     totalGrams += r.grams;
     totalPlates += r.plates;
   }
 }
 console.log(
-  `\nFull Tier 3 Build (excl. 00 calibration & 06 optional plate): ${totalPlates} plates, ${formatDuration(totalSec)}, ${totalGrams.toFixed(1)} g`,
+  `\nFull Tier 3 Build (01–05 + 07 6.1in bezels; excl. 00 test, 06 opt. side plate, 08 opt. 6.7in bezels): ${totalPlates} plates, ${formatDuration(totalSec)}, ${totalGrams.toFixed(1)} g`,
 );
+const statsJsonPath = path.join(PROFILE_DIR, 'slice_stats_v34.json');
+fs.writeFileSync(
+  statsJsonPath,
+  JSON.stringify(
+    results.map((r) => ({
+      out: r.out,
+      label: r.label,
+      plates: r.plates,
+      seconds: r.seconds,
+      time: formatDuration(r.seconds),
+      grams: +r.grams.toFixed(1),
+      meters: +r.meters.toFixed(2),
+      supportUsed: r.supportUsed,
+      sizeMb: r.sizeMb,
+    })),
+    null,
+    2,
+  ),
+);
+console.log(`Saved slice stats: ${statsJsonPath}`);

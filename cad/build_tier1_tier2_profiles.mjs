@@ -1,10 +1,10 @@
 /**
- * TCGField v3.3 — Dedicated Tier 1 & Tier 2 Bambu Lab A1 .3mf Profile Builder
+ * TCGField v3.4 — Dedicated Tier 1 & Tier 2 Bambu Lab A1 .3mf Profile Builder
  *
  * Generates two standalone MakerWorld-ready `.3mf` print profiles containing
- * strictly required parts only (excludes optional `29_side_faceplate_blank`):
- *   - TCGField_v3.3_Tier1_Core_Bridge_A1.3mf  (17 parts, 100% PLA Pure Black)
- *   - TCGField_v3.3_Tier2_Power_Hub_A1.3mf    (15 PLA + 4 PETG heat parts = 19 parts)
+ * required parts + v3.4 optical light-seals (excludes optional `29_side_faceplate_blank`):
+ *   - TCGField_v3.4_Tier1_Core_Bridge_A1.3mf  (23 parts, 100% PLA Pure Black)
+ *   - TCGField_v3.4_Tier2_Power_Hub_A1.3mf    (21 PLA + 4 PETG heat parts = 25 parts, 4-slot config)
  *
  * Leaves `00_Calibration_Test_PLA_Pure.3mf` and `TCGField_v3.3_Full_A1_Master.3mf`
  * completely untouched.
@@ -30,14 +30,18 @@ const PLATES_DIR = path.join(OUT_ROOT, 'plates');
 const PICS_DIR = path.join(REPO_ROOT, 'docs', 'release', 'pictures', 'profiles');
 const BAMBU_EXE = 'C:\\Program Files\\Bambu Studio\\bambu-studio.exe';
 
-const SOURCE_3MF = path.join(PLATES_DIR, '00_Calibration_Test_PLA_Pure.3mf');
+const SOURCE_3MF = path.join(PROFILE_DIR, 'project_tab_source.3mf');
+const FALLBACK_SOURCE_3MF = path.join(PLATES_DIR, '00_Calibration_Test_PLA_Pure.3mf');
+const MASTER_CFG_PATH = path.join(PROFILE_DIR, 'master_4slot_project_settings.config');
 const PETG_3MF = path.join(PLATES_DIR, '01_Heat_Parts_PETG_Matte_Black.3mf');
-const T1_OUT_NAME = 'TCGField_v3.3_Tier1_Core_Bridge_A1.3mf';
+const T1_OUT_NAME = 'TCGField_v3.4_Tier1_Core_Bridge_A1.3mf';
 const T1_OUT_3MF = path.join(PLATES_DIR, T1_OUT_NAME);
+const STALE_T1_3MF = path.join(PLATES_DIR, 'TCGField_v3.3_Tier1_Core_Bridge_A1.3mf');
 const T2_PLA_TMP_NAME = 'tier2_pla_tmp.3mf';
 const T2_PLA_TMP_3MF = path.join(PROFILE_DIR, T2_PLA_TMP_NAME);
-const T2_OUT_3MF = path.join(PLATES_DIR, 'TCGField_v3.3_Tier2_Power_Hub_A1.3mf');
-const STATS_JSON = path.join(PROFILE_DIR, 'tier1_tier2_stats.json');
+const T2_OUT_3MF = path.join(PLATES_DIR, 'TCGField_v3.4_Tier2_Power_Hub_A1.3mf');
+const STALE_T2_3MF = path.join(PLATES_DIR, 'TCGField_v3.3_Tier2_Power_Hub_A1.3mf');
+const STATS_JSON = path.join(PROFILE_DIR, 'tier1_tier2_stats_v34.json');
 
 const T1_COVER = path.join(PICS_DIR, 'profile_tier1_core_bridge.png');
 const T2_COVER = path.join(PICS_DIR, 'profile_tier2_power_hub.png');
@@ -269,13 +273,20 @@ function copyAuxAndApplyMeta(entries, sharedMeta, srcEntries, title, paragraphs,
 }
 
 // ---------------------------------------------------------------------------
-// 3. Read Shared Project Tab from 00_Calibration_Test_PLA_Pure.3mf
+// 3. Read Shared Project Tab from project_tab_source.3mf (updated to v3.4)
 // ---------------------------------------------------------------------------
-const srcEntries = readZipEntries(SOURCE_3MF);
+const srcPath = fs.existsSync(SOURCE_3MF) ? SOURCE_3MF : FALLBACK_SOURCE_3MF;
+const srcEntries = readZipEntries(srcPath);
 const srcModelXml = srcEntries.get('3D/3dmodel.model').toString('utf8');
+const rawTitle = getMetadataTagValue(srcModelXml, 'Title');
+const rawDesc = getMetadataTagValue(srcModelXml, 'Description');
 const sharedMeta = {
-  Title: getMetadataTagValue(srcModelXml, 'Title'),
-  Description: getMetadataTagValue(srcModelXml, 'Description'),
+  Title: rawTitle ? rawTitle.replace(/v3\.3/g, 'v3.4') : null,
+  Description: rawDesc
+    ? rawDesc
+        .replace(/v3\.3/g, 'v3.4')
+        .replace(/underside reflective mirror film/gi, 'top-side (first-surface) reflective mirror film')
+    : null,
   DesignerCover: getMetadataTagValue(srcModelXml, 'DesignerCover'),
   DesignerUserId: getMetadataTagValue(srcModelXml, 'DesignerUserId'),
 };
@@ -283,8 +294,8 @@ const sharedMeta = {
 let stats;
 
 if (!INJECT_ONLY) {
-  // Orient Tier 1 STLs (17 required parts — excludes optional 29_side_faceplate_blank)
-  console.log('=== 1. Orienting Tier 1 STLs (17 required parts) ===');
+  // Orient Tier 1 STLs (23 parts incl. v3.4 optical light-seals — excludes optional 29_side_faceplate_blank)
+  console.log('=== 1. Orienting Tier 1 STLs (23 parts incl. v3.4 light-seals) ===');
   const t1Dir = path.join(EXPORTS_DIR, 'tier1');
   const t1BedDir = path.join(OUT_ROOT, 'bed_stls_tier1');
   fs.mkdirSync(t1BedDir, { recursive: true });
@@ -306,6 +317,12 @@ if (!INJECT_ONLY) {
     ['23_tier1_card_ledge.stl', '23_tier1_card_ledge_p2.stl', 'id'],
     ['27_glare_visor.stl', '27_glare_visor_p1.stl', 'rotX+90'],
     ['27_glare_visor.stl', '27_glare_visor_p2.stl', 'rotX+90'],
+    ['28_lower_glare_baffle.stl', '28_lower_glare_baffle_p1.stl', 'rotX+90'],
+    ['28_lower_glare_baffle.stl', '28_lower_glare_baffle_p2.stl', 'rotX+90'],
+    ['31_phone_bezel_6p1in.stl', '31_phone_bezel_6p1in_p1.stl', 'id'],
+    ['31_phone_bezel_6p1in.stl', '31_phone_bezel_6p1in_p2.stl', 'id'],
+    ['32_phone_bezel_6p7in.stl', '32_phone_bezel_6p7in_p1.stl', 'id'],
+    ['32_phone_bezel_6p7in.stl', '32_phone_bezel_6p7in_p2.stl', 'id'],
   ];
   const t1Files = t1Specs.map(([src, dst, mode]) => {
     const out = path.join(t1BedDir, dst);
@@ -314,8 +331,8 @@ if (!INJECT_ONLY) {
     return out;
   });
 
-  // Orient Tier 2 PLA STLs (15 required PLA parts — top decks & plenum come from PETG 01 bundle)
-  console.log('\n=== 2. Orienting Tier 2 PLA STLs (15 required PLA parts) ===');
+  // Orient Tier 2 PLA STLs (21 PLA parts incl. v3.4 light-seals — top decks & plenum come from PETG 01 bundle)
+  console.log('\n=== 2. Orienting Tier 2 PLA STLs (21 PLA parts incl. v3.4 light-seals) ===');
   const t2Dir = path.join(EXPORTS_DIR, 'tier2');
   const t2BedDir = path.join(OUT_ROOT, 'bed_stls_tier2');
   fs.mkdirSync(t2BedDir, { recursive: true });
@@ -335,6 +352,12 @@ if (!INJECT_ONLY) {
     ['23_tier1_card_ledge.stl', '23_tier1_card_ledge_p2.stl', 'id'],
     ['27_glare_visor.stl', '27_glare_visor_p1.stl', 'rotX+90'],
     ['27_glare_visor.stl', '27_glare_visor_p2.stl', 'rotX+90'],
+    ['28_lower_glare_baffle.stl', '28_lower_glare_baffle_p1.stl', 'rotX+90'],
+    ['28_lower_glare_baffle.stl', '28_lower_glare_baffle_p2.stl', 'rotX+90'],
+    ['31_phone_bezel_6p1in.stl', '31_phone_bezel_6p1in_p1.stl', 'id'],
+    ['31_phone_bezel_6p1in.stl', '31_phone_bezel_6p1in_p2.stl', 'id'],
+    ['32_phone_bezel_6p7in.stl', '32_phone_bezel_6p7in_p1.stl', 'id'],
+    ['32_phone_bezel_6p7in.stl', '32_phone_bezel_6p7in_p2.stl', 'id'],
   ];
   const t2PlaFiles = t2PlaSpecs.map(([src, dst, mode]) => {
     const out = path.join(t2BedDir, dst);
@@ -416,11 +439,13 @@ if (!INJECT_ONLY) {
   const mergeSources = [
     {
       entries: petgEntries,
+      extruder: 2,
       plateNames: ['T2 Power Plenum & Lid (PETG)', 'T2 Top Phone Deck P1 (PETG)', 'T2 Top Phone Deck P2 (PETG)'],
     },
     {
       entries: t2PlaEntries,
-      plateNames: Array.from({ length: t2PlaSum.plates }, (_, i) => `T2 Frame & Ledges Plate ${i + 1} (PLA)`),
+      extruder: 1,
+      plateNames: Array.from({ length: t2PlaSum.plates }, (_, i) => `T2 Frame, Ledges & Baffles Plate ${i + 1} (PLA)`),
     },
   ];
   const totalPlates = stats.t2.plates;
@@ -440,7 +465,10 @@ if (!INJECT_ONLY) {
       'utf8',
     ),
   );
-  t2Out.set('Metadata/project_settings.config', srcEntries.get('Metadata/project_settings.config'));
+  if (!fs.existsSync(MASTER_CFG_PATH)) {
+    throw new Error(`Missing genuine 4-filament config backup: ${MASTER_CFG_PATH}`);
+  }
+  t2Out.set('Metadata/project_settings.config', fs.readFileSync(MASTER_CFG_PATH));
 
   let nextPartId = 1, nextObjFileIdx = 1, nextPlateIdx = 0, nextIdentifyId = 100;
   const modelRels = [], modelResources = [], modelBuildItems = [], msObjects = [], msPlates = [];
@@ -476,7 +504,7 @@ if (!INJECT_ONLY) {
         `  <object id="${newObjId}" p:UUID="${makeUuid('obj-' + newObjId)}" type="model">\n   <components>\n    <component p:path="/${newObjFile}" objectid="${newPartId}" p:UUID="${makeUuid('comp-' + newPartId)}" transform="${info.compTransform}"/>\n   </components>\n  </object>`,
       );
       let body = srcMsObjMap.get(oldObjId);
-      body = body.replace(/<metadata key="extruder" value="\d+"\/>/, '<metadata key="extruder" value="1"/>');
+      body = body.replace(/<metadata key="extruder" value="\d+"\/>/, `<metadata key="extruder" value="${ms.extruder}"/>`);
       body = body.replace(new RegExp(`<part id="${info.oldPartId}"`), `<part id="${newPartId}"`);
       msObjects.push(`  <object id="${newObjId}">${body}</object>`);
     }
@@ -517,7 +545,7 @@ if (!INJECT_ONLY) {
         );
       }
       msPlates.push(
-        `  <plate>\n    <metadata key="plater_id" value="${dstNum}"/>\n    <metadata key="plater_name" value="${xmlEscape(ms.plateNames[sp])}"/>\n    <metadata key="locked" value="false"/>\n    <metadata key="filament_map_mode" value="Auto For Flush"/>\n    <metadata key="filament_maps" value="1"/>\n    <metadata key="filament_volume_maps" value="0"/>\n${thumbTags.join('\n')}\n${instances.join('\n')}\n  </plate>`,
+        `  <plate>\n    <metadata key="plater_id" value="${dstNum}"/>\n    <metadata key="plater_name" value="${xmlEscape(ms.plateNames[sp])}"/>\n    <metadata key="locked" value="false"/>\n    <metadata key="filament_map_mode" value="Auto For Flush"/>\n    <metadata key="filament_maps" value="1 1 1 1"/>\n    <metadata key="filament_volume_maps" value="0"/>\n${thumbTags.join('\n')}\n${instances.join('\n')}\n  </plate>`,
       );
     }
   }
@@ -543,28 +571,34 @@ copyAuxAndApplyMeta(
   t1Final,
   sharedMeta,
   srcEntries,
-  'Tier 1 — Core Duel Bridge Only (Zero Soldering, 0.20mm, Zero Supports, A1)',
+  'Tier 1 - Core Duel Bridge Only (Zero Soldering, 0.20mm, Zero Supports, A1)',
   [
-    ['Complete standalone Tier 1 TCGField v3.3 build — elevated dual-glass hologram bridge with leaner 444 mm sled legs and plain card ledges. Zero power hub, zero soldering, zero electronics, and zero optional side plates.'],
+    ['Complete standalone Tier 1 TCGField v3.4 build - elevated dual-glass hologram bridge with leaner 444 mm sled legs, plain card ledges, lower ceiling-glare baffles, and drop-in phone light-seal bezels (6.1-6.3in and 6.7-6.9in). Zero power hub, zero soldering, zero electronics.'],
     [
-      `Print Summary (${stats.t1.plates} plates · ~${stats.t1.time} · ~${stats.t1.grams} g PLA):`,
-      '- 02–05_cheek_* (4× 45° glass cheeks with slide-in plate rails)',
-      '- 06–07_top_deck_* (2× screen-down phone cradles)',
-      '- 08–09_base_frame_* (2× lower frame halves with captive M3 hex-nut pockets)',
+      `Print Summary (${stats.t1.plates} plates · ${stats.t1.time} · ${stats.t1.grams} g PLA):`,
+      '- 02-05_cheek_* (4x 45 deg glass cheeks with plate rails & baffle slots)',
+      '- 06-07_top_deck_* (2x screen-down phone cradles)',
+      '- 08-09_base_frame_* (2x lower frame halves with captive M3 hex-nut pockets)',
       '- 10_center_blackout_divider (removable grab-lip blackout divider)',
-      '- 11–14_leg_* (4× leaner 444 mm tool-free dovetail legs)',
-      '- 23_tier1_card_ledge (×2 plain player card rests)',
-      '- 27_glare_visor (×2 overhead glare hoods)',
+      '- 11-14_leg_* (4x leaner 444 mm tool-free dovetail legs)',
+      '- 23_tier1_card_ledge (2x plain player card rests)',
+      '- 27_glare_visor (2x trimmed 14 mm overhead glare hoods)',
+      '- 28_lower_glare_baffle (2x slide-in lower ceiling-glare baffles)',
+      '- 31_phone_bezel_6p1in (2x) + 32_phone_bezel_6p7in (2x drop-in phone light-seal bezels)',
     ],
     [
       'Settings (Bambu Lab A1 · 0.4 mm nozzle · Textured PEI Plate):',
-      '- Filament: Bambu PLA Pure Absolute Black (or matte black PLA — ~3 spools)',
+      '- Filament: Bambu PLA Pure Absolute Black (or matte black PLA - ~3 spools)',
       '- Layer Height: 0.20 mm | Walls: 3 | Infill: 15% Gyroid | Supports: OFF | Brim: Auto',
     ],
   ],
   t1CoverToUse,
 );
 writeZipEntries(T1_OUT_3MF, t1Final);
+if (fs.existsSync(STALE_T1_3MF)) {
+  fs.unlinkSync(STALE_T1_3MF);
+  console.log(`  ✓ Removed stale ${path.basename(STALE_T1_3MF)}`);
+}
 console.log(`  ✓ ${path.basename(T1_OUT_3MF)} (${(fs.statSync(T1_OUT_3MF).size / 1048576).toFixed(2)} MB, cover=${path.basename(t1CoverToUse)})`);
 
 const t2Final = readZipEntries(T2_OUT_3MF);
@@ -572,22 +606,27 @@ copyAuxAndApplyMeta(
   t2Final,
   sharedMeta,
   srcEntries,
-  'Tier 2 — Bridge + 65W Power Hub & Cable Routes (Zero Soldering, 0.20mm, A1)',
+  'Tier 2 - Bridge + 65W Power Hub & Cable Routes (Zero Soldering, 0.20mm, A1)',
   [
-    ['Complete standalone Tier 2 TCGField v3.3 build — full 480 mm chassis with ventilated UGREEN X767 65W GaN power plenum, hidden cheek USB-C cable chimneys, and plain card ledges. Zero soldering, zero physical controls/NFC, and zero optional side plates.'],
+    ['Complete standalone Tier 2 TCGField v3.4 build - full 480 mm chassis with ventilated UGREEN X767 65W GaN power plenum (shortened 34 mm top vents), hidden cheek USB-C cable chimneys, lower ceiling-glare baffles, drop-in phone light-seal bezels, and plain card ledges. Zero soldering, zero physical controls or NFC.'],
     [
-      `Print Summary (${stats.t2.plates} plates · ~${stats.t2.time} · ~${stats.t2.grams} g total):`,
-      `- Plates 1–3 (PETG Matte Black, ~${stats.t2.petgGrams} g): 15/16 power plenum & lid + 06/07 top phone decks`,
-      `- Plates 4–${stats.t2.plates} (PLA Pure Black, ~${stats.t2.plaGrams} g): 02–05 cheeks, 08–09 base frames, 10 divider, 11–14 legs (480 mm), 23 card ledges (×2), 27 glare visors (×2)`,
+      `Print Summary (${stats.t2.plates} plates · ${stats.t2.time} · ${stats.t2.grams} g total):`,
+      `- Slot 2 / Plates 1-3 (PETG Matte Black, ${stats.t2.petgGrams} g): 15-16 power plenum & lid + 06-07 top phone decks`,
+      `- Slot 1 / Plates 4-${stats.t2.plates} (PLA Pure Black, ${stats.t2.plaGrams} g): 02-05 cheeks, 08-09 base frames, 10 divider, 11-14 legs (480 mm), 23 card ledges, 27 visors, 28 lower baffles, 31-32 phone bezels`,
     ],
     [
-      'How to print with AMS Lite:',
-      '- Click Sync info once connected, assign Bambu PETG Matte Black to Plates 1–3 and PLA Pure Absolute Black to Plates 4–' + stats.t2.plates + ', then slice one plate at a time.',
+      'Pre-Assigned AMS Lite Filaments:',
+      '- Slot 1: Bambu PLA Pure Absolute Black -> Plates 4-' + stats.t2.plates,
+      '- Slot 2: Bambu PETG Matte Black -> Plates 1-3 (heat parts)',
       '- Layer Height: 0.20 mm | Walls: 3 | Infill: 15% Gyroid | Supports: OFF | Brim: Auto',
     ],
   ],
   t2CoverToUse,
 );
 writeZipEntries(T2_OUT_3MF, t2Final);
+if (fs.existsSync(STALE_T2_3MF)) {
+  fs.unlinkSync(STALE_T2_3MF);
+  console.log(`  ✓ Removed stale ${path.basename(STALE_T2_3MF)}`);
+}
 console.log(`  ✓ ${path.basename(T2_OUT_3MF)} (${(fs.statSync(T2_OUT_3MF).size / 1048576).toFixed(2)} MB, cover=${path.basename(t2CoverToUse)})`);
 console.log('\nDone!');

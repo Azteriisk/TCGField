@@ -29,11 +29,11 @@ All parts and verified US links live in the [Bill of Materials (`BOM.md`)](BOM.m
 
 ## Before You Start: 3D Printing (`cad/`)
 
-Parametric Build123d source files live in `cad/` (export generated `.stl` / `.step` packs locally with `cad/duel_bridge.py`, or grab pre-exported zips from GitHub Releases when published). The **v3.3 dual-glass `/\` A-frame** is sized around **2× standard 8" × 10" Portrait glass (`202 × 252 × 1.9 mm`)** with an assembled footprint of **`262 × 444–480 × 394 mm`**, and every single printable part fits inside a **`255 × 255 × 255 mm`** bed (Bambu Lab A1 `256³`) with **zero print supports required**.
+Parametric Build123d source files live in `cad/` (export generated `.stl` / `.step` packs locally with `cad/duel_bridge.py`, or grab pre-exported zips from GitHub Releases when published). The **v3.4 dual-glass `/\` A-frame** is sized around **2× standard 8" × 10" Portrait glass (`202 × 252 × 1.9 mm`)** with an assembled footprint of **`262 × 444–480 × 394 mm`**, and every single printable part fits inside a **`255 × 255 × 255 mm`** bed (Bambu Lab A1 `256³`) with **zero print supports required**.
 
-### Printable Parts List (v3.3 Dual-Glass `/\` A-Frame)
-- **4× Side Cheeks** (`P1`/`P2` left & right w/ open-end `2.45 mm` 45° glass grooves, rounded architectural pockets, built-in 45° side-plate rails, and enclosed right-cheek USB-C chimneys on Tier 2/3)
-- **2× Top Phone Decks** (`P1` & `P2` — **both phones sit screen-DOWN**; print **upright** for zero overhangs) + **2× flat slide-in Glare Visors** (`27_glare_visor`, `200 × 1.5 × 20 mm`)
+### Printable Parts List (v3.4 Dual-Glass `/\` A-Frame)
+- **4× Side Cheeks** (`P1`/`P2` left & right w/ open-end `2.45 mm` 45° glass grooves, rounded architectural pockets, built-in 45° side-plate rails, lower glare baffle slots, and enclosed right-cheek USB-C chimneys on Tier 2/3)
+- **2× Top Phone Decks** (`P1` & `P2` — **both phones sit screen-DOWN**; print **upright** for zero overhangs) + **2× trimmed slide-in Glare Visors** (`27_glare_visor`, `200 × 1.5 × 14 mm`) + **2× lower ceiling-glare baffles** (`28_lower_glare_baffle`, `200 × 1.5 × 50 mm`) + **drop-in phone light-seal bezels** (`31_phone_bezel_6p1in` for 6.1–6.3", optional `32_phone_bezel_6p7in` for 6.7–6.9")
 - **2× Open Base Frames** (`P1` & `P2` — Tier 1 skeletonized open center; Tier 2/3 adds hub platform & `14 mm` enclosed P1↔P2 wire channel)
 - **1× Center Blackout Divider** (`10_center_blackout_divider` — `1.5 mm` matte-black PLA sheet with a **`14 mm` proud pull-tab + `+Y` finger-hook top grab lip** so it lifts effortlessly and cannot go in upside down; print flat back-down)
 - **4× Full-Length Rounded Gothic-Arch Sled Legs** (`P1`/`P2` left & right, `150 mm` clear under-arch, tool-free `Y = 0` leg dovetails for flat travel packing, pill sled slots & ballast pockets w/ 45° chamfers, tapered lift-off pegs, tabletop AC exit on left legs; print **upright on sled**)
@@ -63,17 +63,18 @@ The recommended 8" × 10" replacement pack includes **two** `202 × 252 × 1.9 m
 1. Cut two `202 × 252 mm` rectangles from the **Rabbitgoo Silver static-cling film** roll (`B0CX56MV8Z`).
 2. Peel off the clear protective backing liner (stick a piece of tape on both sides of a corner and pull apart).
 3. Lightly mist the clean glass of **Pane #1** and **Pane #2** with water plus one drop of dish soap.
-4. Lay the film onto the **underside (inner-facing) surface** of each glass pane so the **outer top face stays bare tempered glass** — cards can tap and slide forever without scratching the film.
+4. Lay the film onto the **top-side (player/phone-facing, first-surface) surface** of each glass pane — Blender Cycles optical raytracing proved first-surface film eliminates double-image ghosting (`~0.4%` vs `~14%` underside) and gives **12× cleaner** eye-tracking reflection. *(If you prioritize scratch-proof card tapping over ghost-free text, you may optionally apply it to the underside instead.)*
 5. Squeegee water and air bubbles outward from the center with an old credit card, trim any overhanging edges flush with a blade, and let them dry completely.
 
 ### Step 2: Line the Phone Cradles & Hood
 1. Cut strips of **Mesheshe black self-adhesive felt/velvet tape** (`B0D13TBZV1`) and press them along the inner grip walls of both phone cradles. This cushions friends' phones and prevents the face-down phones from slipping.
-2. Add strips along the bright inner corners of the optical hood if you want extra glare absorption in well-lit rooms.
+2. Drop your matching **light-seal bezel adapter** (`31_phone_bezel_6p1in` for iPhone 15/16 Pro / 6.1–6.3" phones, or `32_phone_bezel_6p7in` for Pro Max/Ultra) into each top tray to seal side ceiling-light leaks while keeping the phone back open to air.
+3. Add strips along the bright inner corners of the optical hood if you want extra glare absorption in well-lit rooms.
 
-### Step 3: Seat Both 45° Optic Panes & Center Divider
-1. Slide **Pane #1** (`-Y`, Player 1) and **Pane #2** (`+Y`, Player 2) into the cheeks' `2.45 mm` 45° retention grooves in **Portrait orientation** (`202 mm` wide × `252 mm` slope), with the **silver film facing inward** toward the center spine and **bare tempered glass facing outward** toward each player.
+### Step 3: Seat Both 45° Optic Panes, Divider & Glare Baffles
+1. Slide **Pane #1** (`-Y`, Player 1) and **Pane #2** (`+Y`, Player 2) into the cheeks' `2.45 mm` 45° retention grooves in **Portrait orientation** (`202 mm` wide × `252 mm` slope), with the **silver film facing outward** toward each player/phone (or inward if using the optional scratch-safe underside mount).
 2. Slide the **`10_center_blackout_divider`** down between the panes with its **`+Y` finger-hook grab lip at the top** (`14 mm` proud above the deck) — pull it out anytime for see-through mode.
-3. Slide both flat **`27_glare_visor`** blades into the outer cheek slots beneath the top decks to hide the glowing phone screens from seated eye lines.
+3. Slide both **`27_glare_visor`** blades (`14 mm` drop) into the upper outer cheek slots beneath the top decks, and drop both **`28_lower_glare_baffle`** blades (`Z = 176..226 mm`) straight into the `|Y| = 182 mm` cheek slots to kill the bottom ceiling-light reflection.
 
 ### Step 4: Assemble the Frame (Captive M3 Hex Nuts)
 1. Press **M3 hex nuts** from the Taiss kit (`B0CWXRG6VL`) into the hexagonal pockets on the frame, side pillars, phone cradles, and base bay.
@@ -150,7 +151,7 @@ Use **22 AWG silicone stranded wire** (`B089CQ2N69`) and slip heat-shrink tubing
 ## Quick Troubleshooting
 
 - **Hologram looks washed out:** Make sure both phones are at max OLED brightness, no overhead lamp shines straight onto the glass, and your background canvas is pure `#000000`.
-- **Faint double edge on Player 1's view:** Normal for `1.9 mm` glass with film on the underside (a soft ~1/10th brightness secondary reflection). Keep UI labels crisp and bold; avoid tiny hairline text.
+- **Faint double edge on Player 1's view:** Indicates the Silver film is mounted on the **underside** (`~14%` soft ghost) rather than **top-side first-surface** (`~0.4%` ghost). If keeping film on the underside for scratch resistance, keep UI labels crisp and bold; avoid tiny hairline text.
 - **PN532 isn't detected:** Verify the tiny onboard DIP switch is set to **I2C** and check `SDA`/`SCL` aren't swapped.
 - **ESP32 resets during bright white summon flashes:** Lower WS2812B brightness cap in firmware (40–50% is still plenty bright behind a `1–1.5 mm` white diffuser) and make sure the `330Ω` resistor is in line on `DIN`.
 - **Phone dims mid-duel:** Confirm you are using wired USB-C charging (never Qi wireless behind the phone) and verify Screen Wake Lock is active.

@@ -53,8 +53,9 @@ def build_optical_raytrace():
     solids = build_aframe_assembly_solids()
     extras = []
 
-    screen_z = P.DECK_TOP_TOP_Z - P.PHONE_TRAY_DEPTH  # 370.5 mm (screen-DOWN face)
-    visor_z_limit = P.DECK_TOP_Z - P.VISOR_DROP_Z     # 346.0 mm
+    screen_z = P.DECK_TOP_TOP_Z - P.PHONE_TRAY_DEPTH + P.BEZEL_T  # 372.3 mm (seated on 1.8 mm v3.4 bezel)
+    visor_z_limit = P.DECK_TOP_Z - P.VISOR_DROP_Z     # 352.0 mm (v3.4 trimmed 14 mm visor)
+    baffle_z_limit = P.BAFFLE_Z_MAX                   # 226.0 mm (v3.4 slide-in lower glare baffle)
     console_z_limit = P.CONSOLE_Z_MAX + P.FACEPLATE_T + 15.0  # 204.5 mm (clears top of Ø15.5 EC11 knob!)
 
     for side in (-1.0, 1.0):
@@ -123,6 +124,11 @@ def build_optical_raytrace():
             z_at_visor = (eye + ray_dir * u_visor).Z
             assert z_at_visor < visor_z_limit, (
                 f"{tag}_{rname} clipped visor lip: Z={z_at_visor:.1f} >= {visor_z_limit:.1f}"
+            )
+            u_baffle = (side * P.BAFFLE_Y_MAG - eye.Y) / ray_dir.Y
+            z_at_baffle = (eye + ray_dir * u_baffle).Z
+            assert z_at_baffle > baffle_z_limit, (
+                f"{tag}_{rname} clipped lower glare baffle: Z={z_at_baffle:.1f} <= {baffle_z_limit:.1f}"
             )
             u_con = (side * P.CONSOLE_Y_OUTER - eye.Y) / ray_dir.Y
             z_at_con = (eye + ray_dir * u_con).Z
