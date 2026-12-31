@@ -4250,6 +4250,60 @@ dialog.tcg-dialog::backdrop {
   color: rgba(245, 242, 234, 0.92);
 }
 
+.install-app-pill {
+  position: fixed;
+  left: max(12px, env(safe-area-inset-left));
+  bottom: max(14px, env(safe-area-inset-bottom));
+  z-index: 22;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid rgba(47, 194, 123, 0.55);
+  background: rgba(10, 26, 18, 0.88);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.68);
+  overflow: hidden;
+}
+
+.install-app-btn {
+  min-block-size: 40px;
+  padding: 7px 14px;
+  border: 0;
+  background: transparent;
+  color: #a7f3d0;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.install-app-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 36px;
+  min-block-size: 40px;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid rgba(47, 194, 123, 0.28);
+  background: transparent;
+  color: rgba(167, 243, 208, 0.78);
+  font-family: var(--font-mono);
+  font-size: 1rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  .install-app-btn,
+  .install-app-close {
+    min-block-size: 44px;
+  }
+}
+
 @media (pointer: coarse) {
   .void-action-pill {
     min-block-size: 44px;

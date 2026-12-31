@@ -180,6 +180,14 @@ import type {
   VirtualDeck,
 } from './types';
 import { ScreenWakeManager, toggleFullscreen } from './utils/wakeLock';
+import {
+  canTriggerNativeInstallPrompt,
+  detectInstallPlatform,
+  getInstallInstructions,
+  isStandaloneInstalled,
+  promptNativeInstall,
+  subscribePwaInstall,
+} from './utils/pwaInstall';
 import { VoiceEngine, isVoiceSupported } from './voice/voiceEngine';
 
 interface DeltaFlash {
@@ -487,6 +495,31 @@ export function App() {
     }
   });
   const [touchGuideOpen, setTouchGuideOpen] = useState(false);
+  const [pwaInstalled, setPwaInstalled] = useState(() => isStandaloneInstalled());
+  const [pwaCanPrompt, setPwaCanPrompt] = useState(() => canTriggerNativeInstallPrompt());
+  const [installGuideOpen, setInstallGuideOpen] = useState(false);
+  const [installPillDismissed, setInstallPillDismissed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('tcgfield.installDismissed.v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    return subscribePwaInstall(() => {
+      setPwaInstalled(isStandaloneInstalled());
+      setPwaCanPrompt(canTriggerNativeInstallPrompt());
+    });
+  }, []);
+  const dismissInstallPill = useCallback(() => {
+    playKeyClick();
+    setInstallPillDismissed(true);
+    try {
+      window.localStorage.setItem('tcgfield.installDismissed.v1', '1');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const setTouchHintsEnabled = useCallback((next: boolean) => {
     setTouchHintsOn(next);
     try {
@@ -710,6 +743,23 @@ export function App() {
       calloutTimerRef.current = null;
     }, durationMs);
   }, []);
+
+  const handleInstallAppClick = useCallback(async () => {
+    playKeyClick();
+    if (isStandaloneInstalled()) {
+      setPwaInstalled(true);
+      flashHoloCallout('ALREADY INSTALLED', '#2FC27B', 1100);
+      return;
+    }
+    const outcome = await promptNativeInstall();
+    if (outcome === 'accepted') {
+      setPwaInstalled(true);
+      setInstallGuideOpen(false);
+      flashHoloCallout('INSTALLING TCGFIELD…', '#2FC27B', 1600);
+    } else if (outcome === 'manual') {
+      setInstallGuideOpen(true);
+    }
+  }, [flashHoloCallout]);
   const [listeningNfcCardId, setListeningNfcCardId] = useState<string | null>(null);
   const [lastNfcNotice, setLastNfcNotice] = useState('');
   const [peerScanResult, setPeerScanResult] = useState<PeerScanNotice | null>(null);
@@ -4325,7 +4375,7 @@ export function App() {
       } else if (holoScreen === 'holo-library-action') {
         setLibActionIndex((i) => (i + d + 5) % 5);
       } else if (holoScreen === 'holo-settings') {
-        setMenuIndex((i) => (i + d + 11) % 11);
+        setMenuIndex((i) => (i + d + 12) % 12);
       }
     },
     [allGames, cardFlipped, formatOptions.length, galleryItems.length, glideGalleryTo, holoScreen, selectedGameId],
@@ -4532,18 +4582,19 @@ export function App() {
         openInGameLibrary('catalog');
       }
     } else if (holoScreen === 'holo-settings') {
-      const idx = menuIndex % 11;
+      const idx = menuIndex % 12;
       if (idx === 0) toggleReadableMirror();
       else if (idx === 1) toggleTouchHints();
-      else if (idx === 2) setPlayer((p) => (p === 'p1' ? 'p2' : 'p1'));
-      else if (idx === 3) cycleInputMethod();
-      else if (idx === 4) setPairingOpen(true);
-      else if (idx === 5) void toggleParallax();
-      else if (idx === 6) setCalOverlayOn((c) => !c);
-      else if (idx === 7) toggleSfx();
-      else if (idx === 8)
+      else if (idx === 2) void handleInstallAppClick();
+      else if (idx === 3) setPlayer((p) => (p === 'p1' ? 'p2' : 'p1'));
+      else if (idx === 4) cycleInputMethod();
+      else if (idx === 5) setPairingOpen(true);
+      else if (idx === 6) void toggleParallax();
+      else if (idx === 7) setCalOverlayOn((c) => !c);
+      else if (idx === 8) toggleSfx();
+      else if (idx === 9)
         setTimerMode((m) => (m === 'off' ? 'round-40m' : m === 'round-40m' ? 'turn-60s' : 'off'));
-      else if (idx === 9) {
+      else if (idx === 10) {
         setEditingGame(null);
         setGameBuilderOpen(true);
       } else {
@@ -4822,6 +4873,14 @@ export function App() {
       const items = [
         { title: `OPTICS: ${mirrorMode === 'none' ? 'READABLE' : '45° GLASS'}`, sub: 'SWITCH UPRIGHT HANDHELD ↔ 45° GLASS' },
         { title: touchHintsOn ? 'GAME HINTS: ON' : 'GAME HINTS: OFF', sub: 'REMINDERS FOR LEGAL PLAYS & GESTURES' },
+        {
+          title: pwaInstalled ? 'APP INSTALLED ✓' : 'INSTALL APP',
+          sub: pwaInstalled
+            ? 'RUNNING AS STANDALONE HOME SCREEN APP'
+            : pwaCanPrompt
+              ? '1-TAP ADD TO HOME SCREEN (FULL SCREEN)'
+              : 'ADD TCGFIELD TO YOUR HOME SCREEN',
+        },
         { title: `SEAT: ${player.toUpperCase()}`, sub: 'SWITCH BETWEEN PLAYER 1 & PLAYER 2' },
         { title: `INPUT: ${inputMethod.toUpperCase()}`, sub: 'CYCLE TOUCH / NFC / VOICE / GLASS SCAN' },
         { title: 'PAIR / HARDWARE SETUP', sub: 'ROOM LINK · QR CODE · CONTROLLER SETUP' },
@@ -4843,7 +4902,7 @@ export function App() {
         { title: 'CUSTOM GAME BUILDER', sub: 'CREATE OR EDIT HOMEBREW CARTRIDGES' },
         { title: 'MATCH STATS', sub: 'OPEN SAVED MATCH HISTORY & LEDGER' },
       ];
-      const curIdx = menuIndex % 11;
+      const curIdx = menuIndex % 12;
       const cur = items[curIdx];
       return {
         eyebrow: 'CONSOLE // SETTINGS',
@@ -4852,7 +4911,7 @@ export function App() {
         icon: 'settings',
         accentHex: '#2FC27B',
         index: curIdx,
-        total: 11,
+        total: 12,
         footerHint: menuNavHint,
       };
     }
@@ -5631,6 +5690,7 @@ export function App() {
           target?.closest('.dock-peek-btn') ||
           target?.closest('.floating-hand-pill') ||
           target?.closest('.void-action-pill') ||
+          target?.closest('.install-app-pill') ||
           target?.closest('.handheld-rail') ||
           target?.closest('.handheld-popover') ||
           target?.closest('.handheld-reaction-bar') ||
@@ -9714,6 +9774,84 @@ export function App() {
           )}
         </aside>
       )}
+
+      {/* Subtle, dismissible Install App pill on Start Menu (hidden once already installed) */}
+      {holoScreen === 'start-menu' &&
+        mirrorMode === 'none' &&
+        !pwaInstalled &&
+        !installPillDismissed &&
+        !installGuideOpen &&
+        !controlsVisible && (
+          <div className="install-app-pill" role="region" aria-label="Install TCGField app">
+            <button
+              type="button"
+              className="install-app-btn"
+              onClick={() => void handleInstallAppClick()}
+            >
+              ⬇ {pwaCanPrompt ? 'INSTALL APP' : 'ADD TO HOME SCREEN'}
+            </button>
+            <button
+              type="button"
+              className="install-app-close"
+              aria-label="Dismiss install banner"
+              title="Dismiss (still available in Settings)"
+              onClick={dismissInstallPill}
+            >
+              ×
+            </button>
+          </div>
+        )}
+
+      {/* Platform-Specific Install App Sheet (iOS Safari, In-App Browser, or Manual Android/Desktop fallback) */}
+      {installGuideOpen && (() => {
+        const info = getInstallInstructions(detectInstallPlatform());
+        return (
+          <section
+            className={`handheld-popover touch-guide-sheet ${mirrorClass}`}
+            aria-label="Install TCGField instructions"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="handheld-popover-head">
+              <strong className="handheld-popover-title">{info.headline}</strong>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Close install instructions"
+                onClick={() => setInstallGuideOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+            <ol className="guide-rules-list">
+              {info.steps.map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+            <div className="gallery-menu-footer" style={{ marginTop: 14 }}>
+              <button
+                type="button"
+                className="dock-btn ghost"
+                onClick={() => {
+                  dismissInstallPill();
+                  setInstallGuideOpen(false);
+                }}
+              >
+                HIDE PILL
+              </button>
+              <button
+                type="button"
+                className="dock-btn primary"
+                onClick={() => {
+                  playKeyClick();
+                  setInstallGuideOpen(false);
+                }}
+              >
+                GOT IT
+              </button>
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Game-Specific Controls & Quick Rules Guide (opened from ? on coach pill or HOW TO PLAY in menu) */}
       {touchGuideOpen && (
