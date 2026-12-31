@@ -1277,10 +1277,16 @@ function makeHudBannerTexture(text: string, accentHex: string): THREE.CanvasText
   const ctx = canvas.getContext('2d')!;
   ctx.clearRect(0, 0, w, h);
 
-  const clean = text.trim().toUpperCase().slice(0, 26);
+  const clean = text.trim().toUpperCase().slice(0, 48);
   if (clean) {
     const label = `▸  ${clean}  ◂`;
-    ctx.font = '700 52px "IBM Plex Mono", ui-monospace, monospace';
+    let fontSize = 52;
+    ctx.font = `700 ${fontSize}px "IBM Plex Mono", ui-monospace, monospace`;
+    const maxW = w - 64;
+    while (fontSize > 26 && ctx.measureText(label).width > maxW) {
+      fontSize -= 2;
+      ctx.font = `700 ${fontSize}px "IBM Plex Mono", ui-monospace, monospace`;
+    }
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.shadowColor = accentHex;

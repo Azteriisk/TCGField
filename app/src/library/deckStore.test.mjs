@@ -3,9 +3,11 @@ import test from 'node:test';
 import {
   buildOwnedLookup,
   buildShuffledVirtualPile,
+  dealVirtualDeckOpening,
   findOwnedLibraryCard,
   getDeckSummary,
   getOpeningHandSize,
+  shuffleCards,
   upsertDeckEntryCount,
 } from './deckStore.ts';
 import {
@@ -217,6 +219,40 @@ test('STARTER_PRECON_DECKS contains 16 curated decks including 100-card singleto
   }
   assert.equal(commanderCount, 3, 'Expected 3 100-card MTG Commander starter decks');
   assert.deepEqual(gameCounts, { yugioh: 4, mtg: 6, pokemon: 4, 'custom-template': 2 });
+});
+
+test('dealVirtualDeckOpening separates MTG Commander into Command Zone and shuffles the 99', () => {
+  const urDragonDeck = STARTER_PRECON_DECKS.find((d) => d.id === 'precon-mtg-edh-urdragon');
+  assert.ok(urDragonDeck);
+  const lookup = buildOwnedLookup([]);
+  const dealt = dealVirtualDeckOpening(urDragonDeck, lookup, () => 0.25);
+  assert.equal(dealt.commander?.name, 'The Ur-Dragon');
+  assert.equal(dealt.hand.length, 7);
+  assert.equal(dealt.pile.length, 92);
+  assert.equal(dealt.recommendedVariant, 'commander');
+  assert.equal(
+    [...dealt.hand, ...dealt.pile].some((c) => c.name === 'The Ur-Dragon'),
+    false,
+    'Commander should not be shuffled into the 99',
+  );
+
+  const burnDeck = STARTER_PRECON_DECKS.find((d) => d.id === 'precon-mtg-burn');
+  assert.ok(burnDeck);
+  const burnDealt = dealVirtualDeckOpening(burnDeck, lookup, () => 0.5);
+  assert.equal(burnDealt.commander, null);
+  assert.equal(burnDealt.hand.length, 7);
+  assert.equal(burnDealt.pile.length, 53);
+  assert.equal(burnDealt.recommendedVariant, 'standard');
+
+  const ygo40 = STARTER_PRECON_DECKS.find((d) => d.id === 'precon-ygo-yugi');
+  const ygo20 = STARTER_PRECON_DECKS.find((d) => d.id === 'precon-ygo-speed-red-eyes');
+  assert.equal(dealVirtualDeckOpening(ygo40, lookup, () => 0.5).recommendedVariant, 'standard');
+  assert.equal(dealVirtualDeckOpening(ygo20, lookup, () => 0.5).recommendedVariant, 'speed-duel');
+
+  const sample = [1, 2, 3, 4, 5, 6];
+  const shuffled = shuffleCards(sample, () => 0.1);
+  assert.deepEqual([...shuffled].sort((a, b) => a - b), sample);
+  assert.notDeepEqual(shuffled, sample);
 });
 
 test('playing card theme presets resolve 2-color vs 4-color suits and stock luminance', () => {

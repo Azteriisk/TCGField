@@ -14,15 +14,16 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg', 'pwa-192x192.png', 'pwa-512x512.png'],
       manifest: {
+        id: './',
         name: 'TCGField',
         short_name: 'TCGField',
         description: "Dual-phone Pepper's Ghost tabletop hologram arena for trading card games",
         start_url: './',
         scope: './',
         display: 'standalone',
-        orientation: 'landscape',
+        orientation: 'any',
         background_color: '#000000',
-        theme_color: '#111110',
+        theme_color: '#000000',
         icons: [
           {
             src: 'pwa-192x192.png',
@@ -43,6 +44,9 @@ export default defineConfig({
         ],
       },
       workbox: {
+        skipWaiting: true,
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html,svg,png,json}'],
         navigateFallbackDenylist: [/^\/api\//, /^\/firmware\//],
       },

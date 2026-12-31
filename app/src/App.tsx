@@ -75,13 +75,13 @@ import {
 } from './library/cardLibrary';
 import {
   buildOwnedLookup,
-  buildShuffledVirtualPile,
   createVirtualDeck,
+  dealVirtualDeckOpening,
   defaultMaxCopiesForGame,
   findOwnedLibraryCard,
-  getOpeningHandSize,
   listVirtualDecks,
   saveVirtualDeck,
+  shuffleCards,
   toVirtualDeckEntry,
   upsertDeckEntryCount,
 } from './library/deckStore';
@@ -551,6 +551,7 @@ export function App() {
   const [activeDeckId, setActiveDeckId] = useState<string | null>(null);
   const [virtualPile, setVirtualPile] = useState<ActiveCard[]>([]);
   const [virtualHand, setVirtualHand] = useState<ActiveCard[]>([]);
+  const [virtualCommander, setVirtualCommander] = useState<ActiveCard | null>(null);
   const [virtualHandOpen, setVirtualHandOpen] = useState(false);
   const [selectedHandIdx, setSelectedHandIdx] = useState<number | null>(null);
   const [handCardFlipped, setHandCardFlipped] = useState(false);
@@ -1075,17 +1076,53 @@ export function App() {
   );
 
   const dealVirtualDeck = useCallback(
-    (deck: VirtualDeck) => {
-      const fullPile = buildShuffledVirtualPile(deck, ownedLookup);
-      const opening = getOpeningHandSize(deck.gameId);
-      setVirtualHand(fullPile.slice(0, opening));
-      setVirtualPile(fullPile.slice(opening));
+    (deck: VirtualDeck, opts?: { applyVariant?: boolean }) => {
+      const { hand, pile, commander, recommendedVariant } = dealVirtualDeckOpening(deck, ownedLookup);
+      setVirtualHand(hand);
+      setVirtualPile(pile);
+      setVirtualCommander(commander);
       setActiveDeckId(deck.id);
+      setSelectedHandIdx(null);
+      setHandCardFlipped(false);
       setDeckSearchOpen(false);
       setDeckSearchQuery('');
-      flashHoloCallout(`DECK: ${deck.name.slice(0, 14).toUpperCase()}`, '#2FC27B', 1300);
+      if (opts?.applyVariant && recommendedVariant) {
+        setSelectedVariant(recommendedVariant);
+        const fresh = createInitialState(deck.gameId, recommendedVariant);
+        setDuel(fresh);
+        sendMsg({ type: 'STATE_SYNC', state: fresh });
+      }
+      flashHoloCallout(
+        commander ? `COMMANDER SHUFFLED (99+1)` : `SHUFFLED · ${hand.length} DRAWN`,
+        '#2FC27B',
+        1300,
+      );
     },
-    [flashHoloCallout, ownedLookup],
+    [flashHoloCallout, ownedLookup, sendMsg],
+  );
+
+  const shuffleVirtualPile = useCallback(() => {
+    if (virtualPile.length === 0) {
+      flashHoloCallout('DECK EMPTY', '#FF5422', 1000);
+      return;
+    }
+    setVirtualPile((p) => shuffleCards(p));
+    playDialTick();
+    flashHoloCallout('DECK SHUFFLED', '#38BDF8', 950);
+  }, [flashHoloCallout, virtualPile.length]);
+
+  const returnHandCardToDeck = useCallback(
+    (handIdx: number) => {
+      const card = virtualHand[handIdx];
+      if (!card) return;
+      setVirtualHand((h) => h.filter((_, i) => i !== handIdx));
+      setVirtualPile((p) => shuffleCards([...p, card]));
+      setSelectedHandIdx(null);
+      setHandCardFlipped(false);
+      playDialTick();
+      flashHoloCallout('SHUFFLED INTO DECK', '#38BDF8', 950);
+    },
+    [flashHoloCallout, virtualHand],
   );
 
   const drawFromVirtualDeck = useCallback(
@@ -1145,11 +1182,7 @@ export function App() {
     (pileIdx: number) => {
       const card = virtualPile[pileIdx];
       if (!card) return;
-      const rest = virtualPile.filter((_, i) => i !== pileIdx);
-      for (let i = rest.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [rest[i], rest[j]] = [rest[j], rest[i]];
-      }
+      const rest = shuffleCards(virtualPile.filter((_, i) => i !== pileIdx));
       setVirtualPile(rest);
       setVirtualHand((h) => [...h, card]);
       setDeckSearchOpen(false);
@@ -3115,7 +3148,7 @@ export function App() {
         variant: 'default',
         run: () => {
           setGalleryCardMenuOpen(false);
-          dealVirtualDeck(activeGalleryDeck);
+          dealVirtualDeck(activeGalleryDeck, { applyVariant: true });
           setVirtualHandOpen(true);
           setHoloScreen('duel');
         },
@@ -4000,7 +4033,8 @@ export function App() {
 
   const launchArenaWithVirtualDeck = (deck: VirtualDeck) => {
     playKeyClick();
-    const variant = getDefaultVariant(deck.gameId);
+    const { recommendedVariant } = dealVirtualDeckOpening(deck, ownedLookup);
+    const variant = recommendedVariant ?? getDefaultVariant(deck.gameId);
     setSelectedGameId(deck.gameId);
     setSelectedVariant(variant);
     lastWinnerPromptedRef.current = null;
@@ -4015,7 +4049,9 @@ export function App() {
     setInspectScroll(0);
     setMenuIndex(0);
     setLobbyReady({ p1: false, p2: false });
-    setDuel(createInitialState(deck.gameId, variant));
+    const fresh = createInitialState(deck.gameId, variant);
+    setDuel(fresh);
+    sendMsg({ type: 'STATE_SYNC', state: fresh });
     dealVirtualDeck(deck);
     setVirtualHandOpen(true);
     setHoloScreen('duel');
@@ -6763,7 +6799,7 @@ export function App() {
                       className="dock-btn primary"
                       onClick={() => {
                         setGalleryVoidMenuOpen(false);
-                        dealVirtualDeck(activeGalleryDeck);
+                        dealVirtualDeck(activeGalleryDeck, { applyVariant: true });
                         setVirtualHandOpen(true);
                         setHoloScreen('duel');
                       }}
@@ -7745,6 +7781,28 @@ export function App() {
               >
                 DRAW +1
               </button>
+              {virtualCommander && (
+                <button
+                  type="button"
+                  className="dock-btn active"
+                  title={`Cast Commander ${virtualCommander.name} from Command Zone`}
+                  onClick={() => {
+                    handleSummon(player, virtualCommander, true);
+                    setVirtualHandOpen(false);
+                  }}
+                >
+                  CMD: {virtualCommander.name.split(',')[0].slice(0, 14)}
+                </button>
+              )}
+              <button
+                type="button"
+                className="dock-btn"
+                disabled={virtualPile.length < 2}
+                onClick={shuffleVirtualPile}
+                title="Shuffle remaining virtual deck"
+              >
+                SHUFFLE
+              </button>
               <button
                 type="button"
                 className={deckSearchOpen ? 'dock-btn active' : 'dock-btn'}
@@ -7990,6 +8048,14 @@ export function App() {
                 }}
               >
                 PEEK
+              </button>
+              <button
+                type="button"
+                className="dock-btn ghost"
+                onClick={() => returnHandCardToDeck(selectedHandIdx)}
+                title="Put selected card back into deck and shuffle"
+              >
+                TO DECK
               </button>
               <button
                 type="button"

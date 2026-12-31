@@ -299,38 +299,120 @@ export function getDeckSummary(
   };
 }
 
+export function secureRandomFloat(): number {
+  const c = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (c && typeof c.getRandomValues === 'function') {
+    const buf = new Uint32Array(1);
+    c.getRandomValues(buf);
+    return buf[0] / 0x100000000;
+  }
+  return Math.random();
+}
+
+export function shuffleCards<T>(
+  cards: readonly T[],
+  rng: () => number = secureRandomFloat,
+): T[] {
+  const copy = [...cards];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function entryToActiveCard(
+  deck: VirtualDeck,
+  entry: VirtualDeckEntry,
+  owned: OwnedLookup,
+): ActiveCard {
+  const ownedMatch = findOwnedLibraryCard(owned, deck.gameId, entry.cardId, entry.name);
+  return {
+    id: entry.externalCardId ?? entry.cardId,
+    name: entry.name,
+    type: entry.type,
+    imageUrl: entry.imageUrl ?? ownedMatch?.imageUrl,
+    scanThumbUrl: ownedMatch?.scanThumbUrl,
+    stats: { ...entry.stats },
+    effect: entry.effect ?? ownedMatch?.effect,
+    accentColor: entry.accentColor ?? ownedMatch?.accentColor,
+    nfcUid: ownedMatch?.nfcUids[0],
+    model3d: ownedMatch?.model3d,
+    effects: ownedMatch?.effects,
+    source: ownedMatch ? ownedMatch.source : 'api',
+  };
+}
+
 export function buildShuffledVirtualPile(
   deck: VirtualDeck,
   owned: OwnedLookup,
-  rng: () => number = Math.random,
+  rng: () => number = secureRandomFloat,
 ): ActiveCard[] {
   const pile: ActiveCard[] = [];
   for (const entry of deck.entries) {
-    const ownedMatch = findOwnedLibraryCard(owned, deck.gameId, entry.cardId, entry.name);
     const qty = Math.max(0, entry.count);
     for (let i = 0; i < qty; i++) {
-      pile.push({
-        id: entry.externalCardId ?? entry.cardId,
-        name: entry.name,
-        type: entry.type,
-        imageUrl: entry.imageUrl ?? ownedMatch?.imageUrl,
-        scanThumbUrl: ownedMatch?.scanThumbUrl,
-        stats: { ...entry.stats },
-        effect: entry.effect ?? ownedMatch?.effect,
-        accentColor: entry.accentColor ?? ownedMatch?.accentColor,
-        nfcUid: ownedMatch?.nfcUids[0],
-        model3d: ownedMatch?.model3d,
-        effects: ownedMatch?.effects,
-        source: ownedMatch ? ownedMatch.source : 'api',
-      });
+      pile.push(entryToActiveCard(deck, entry, owned));
     }
   }
-  // Fisher-Yates shuffle
-  for (let i = pile.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
-    [pile[i], pile[j]] = [pile[j], pile[i]];
+  return shuffleCards(pile, rng);
+}
+
+export interface VirtualDeckOpening {
+  hand: ActiveCard[];
+  pile: ActiveCard[];
+  commander: ActiveCard | null;
+  recommendedVariant: string | null;
+}
+
+/**
+ * Shuffles a virtual deck using unbiased Fisher-Yates and deals the opening hand.
+ * For 100-card MTG Commander decks, separates the Commander (first Legendary
+ * Creature/Planeswalker) into the Command Zone and shuffles the remaining 99.
+ */
+export function dealVirtualDeckOpening(
+  deck: VirtualDeck,
+  owned: OwnedLookup,
+  rng: () => number = secureRandomFloat,
+): VirtualDeckOpening {
+  const total = deck.entries.reduce((s, e) => s + Math.max(0, e.count), 0);
+  const firstEntry = deck.entries[0];
+  const isMtgCommander =
+    deck.gameId === 'mtg' &&
+    total === 100 &&
+    Boolean(firstEntry && firstEntry.count === 1 && /legendary\s+(creature|planeswalker)/i.test(firstEntry.type ?? ''));
+
+  let commander: ActiveCard | null = null;
+  const rawPile: ActiveCard[] = [];
+
+  for (let idx = 0; idx < deck.entries.length; idx++) {
+    const entry = deck.entries[idx];
+    if (isMtgCommander && idx === 0) {
+      commander = entryToActiveCard(deck, entry, owned);
+      continue;
+    }
+    const qty = Math.max(0, entry.count);
+    for (let i = 0; i < qty; i++) {
+      rawPile.push(entryToActiveCard(deck, entry, owned));
+    }
   }
-  return pile;
+
+  const shuffled = shuffleCards(rawPile, rng);
+  const opening = getOpeningHandSize(deck.gameId);
+
+  let recommendedVariant: string | null = null;
+  if (deck.gameId === 'mtg') {
+    recommendedVariant = total === 100 ? 'commander' : 'standard';
+  } else if (deck.gameId === 'yugioh') {
+    recommendedVariant = total >= 40 ? 'standard' : 'speed-duel';
+  }
+
+  return {
+    hand: shuffled.slice(0, opening),
+    pile: shuffled.slice(opening),
+    commander,
+    recommendedVariant,
+  };
 }
 
 // ============================================================================
