@@ -2959,7 +2959,10 @@ dialog.tcg-dialog::backdrop {
   transition: opacity 220ms ease, filter 220ms ease;
 }
 
-.arena.arena-hand-dim .touch-overlay,
+.arena.arena-hand-dim .touch-overlay {
+  display: none;
+}
+
 .arena.arena-hand-dim .holo-corner-pill,
 .arena.arena-hand-dim .dock-peek-btn {
   opacity: 0.08;
@@ -2967,7 +2970,7 @@ dialog.tcg-dialog::backdrop {
 }
 
 /* ============================================================================
- * Floating Fanned 3D-Flip Virtual Hand Overlay
+ * Pure Void Floating Fanned 3D-Flip Virtual Hand Overlay
  * ============================================================================ */
 .virtual-hand-overlay {
   position: fixed;
@@ -2978,69 +2981,103 @@ dialog.tcg-dialog::backdrop {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  padding: max(10px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
-    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  padding: max(14px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(14px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
   overflow: hidden;
-  background: radial-gradient(ellipse at 50% 62%, rgba(8, 10, 12, 0.3), rgba(0, 0, 0, 0.72));
+  background: radial-gradient(ellipse at 50% 58%, rgba(6, 8, 12, 0.25), rgba(0, 0, 0, 0.78));
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
-.virtual-hand-topbar,
-.virtual-hand-actionbar {
+.virtual-hand-float-pills {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: 8px;
-  width: min(100%, 940px);
-  padding: 7px 10px;
-  border: 1px solid rgba(245, 242, 234, 0.22);
-  border-radius: 6px;
-  background: rgba(14, 14, 13, 0.86);
+  max-width: min(94vw, 680px);
+  z-index: 30;
+}
+
+.hand-void-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 38px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 242, 234, 0.24);
+  background: rgba(12, 12, 12, 0.72);
+  color: rgba(245, 242, 234, 0.92);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
   backdrop-filter: blur(8px);
 }
 
-.virtual-hand-topbar .select-input {
-  max-inline-size: min(100%, 280px);
+.hand-void-pill.primary {
+  border-color: var(--hud-signal);
+  background: rgba(255, 84, 34, 0.88);
+  color: #0b0b0a;
 }
 
-.virtual-hand-actionbar {
-  justify-content: center;
+.hand-void-pill.active {
+  border-color: var(--felt);
+  background: rgba(16, 40, 28, 0.9);
+  color: #a7f3d0;
 }
 
-.virtual-tutor-panel {
-  width: min(100%, 720px);
-  padding: 8px;
-  border: 1px solid var(--rule);
-  border-radius: 4px;
-  background: rgba(18, 18, 16, 0.94);
-  backdrop-filter: blur(6px);
+.hand-void-pill:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.virtual-hand-whisper {
+  margin: 0;
+  padding: 4px 12px;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-align: center;
+  color: rgba(245, 242, 234, 0.56);
+  pointer-events: none;
+}
+
+.virtual-hand-overlay .handheld-popover {
+  z-index: 60;
 }
 
 .virtual-tutor-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
-  max-height: 110px;
+  gap: 6px;
+  max-height: 180px;
   overflow-y: auto;
 }
 
 .virtual-hand-fan {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: center;
   width: 100%;
   flex: 1 1 auto;
   min-height: 0;
   perspective: 1100px;
-  padding: 18px 28px 14px;
-  overflow-x: auto;
-  overflow-y: visible;
+  padding: 20px 28px 16px;
+  overflow: visible;
 }
 
 .fan-card-slot {
   position: relative;
   flex: 0 0 auto;
-  height: clamp(185px, 44dvh, 295px);
+  height: clamp(210px, 52dvh, 340px);
   aspect-ratio: 63 / 88;
   margin-inline: -16px;
   z-index: var(--fan-z, 10);
@@ -3052,6 +3089,7 @@ dialog.tcg-dialog::backdrop {
   border: 0;
   padding: 0;
   color: inherit;
+  touch-action: none;
 }
 
 .fan-card-slot[data-dense="true"] {

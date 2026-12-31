@@ -78,6 +78,18 @@ export interface FieldPipSpec {
   tapped?: boolean;
 }
 
+export interface HoloFieldCardSpec {
+  instanceId: string;
+  card: ActiveCard;
+  position: CardPosition;
+  faceDown?: boolean;
+  tapped?: boolean;
+  backrow?: boolean;
+  badgeLabel?: string;
+  badgeColor?: string;
+  ownedNfc?: boolean;
+}
+
 export interface HoloGalleryItem {
   id: string;
   card: ActiveCard;
@@ -144,6 +156,40 @@ function makeDeckCountPillTexture(
   return tex;
 }
 
+function makeFieldBadgePillTexture(
+  label: string,
+  accentHex = '#a855f7',
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 168;
+  canvas.height = 56;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 168, 56);
+    ctx.fillStyle = 'rgba(14, 14, 16, 0.94)';
+    ctx.strokeStyle = accentHex;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.roundRect(4, 4, 160, 48, 22);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#f5f2ea';
+    let fontSize = 24;
+    const text = label.slice(0, 10).toUpperCase();
+    ctx.font = `700 ${fontSize}px monospace`;
+    while (fontSize > 16 && ctx.measureText(text).width > 140) {
+      fontSize -= 2;
+      ctx.font = `700 ${fontSize}px monospace`;
+    }
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, 84, 29);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 interface HologramStageProps {
   game: GameConfig;
   player: PlayerId;
@@ -153,6 +199,9 @@ interface HologramStageProps {
   faceDown?: boolean;
   tapped?: boolean;
   fieldPips?: FieldPipSpec[];
+  fieldBoard?: HoloFieldCardSpec[] | null;
+  fieldHitTestRef?: MutableRefObject<((clientX: number, clientY: number) => string | null) | null>;
+  projectionMirrorMode?: MirrorMode;
   vfxEvent: VfxEvent | null;
   mirrorMode: MirrorMode;
   headOffset?: { x: number; y: number } | null;
@@ -1146,15 +1195,18 @@ function makeHudScoreTexture(
   const padX = 34;
   const x = align === 'right' ? w - padX : padX;
 
-  // Clear unit eyebrow ("LP" / "LIFE" / "PRIZES") + optional delta pop
+  // Clear unit eyebrow ("LP" / "LIFE" / "PRIZES") + active turn badge + optional delta pop
   const unitLabel = (lifeLabel || 'LP').toUpperCase();
-  ctx.font = '700 34px "IBM Plex Mono", ui-monospace, monospace';
+  const turnBadgeColor = primary ? '#22D3EE' : '#FF5422';
+  const turnLabel = primary ? '▶ YOUR TURN' : 'OPP TURN ◀';
+
+  ctx.font = '700 32px "IBM Plex Mono", ui-monospace, monospace';
   ctx.textBaseline = 'middle';
   ctx.textAlign = align;
   ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
   ctx.shadowBlur = 10;
-  ctx.fillStyle = isActiveTurn ? '#E5A93B' : '#B8B2A6';
-  ctx.fillText(unitLabel, x, 62);
+  ctx.fillStyle = isActiveTurn ? turnBadgeColor : '#8A857B';
+  ctx.fillText(isActiveTurn ? `${turnLabel} · ${unitLabel}` : `${primary ? 'YOU' : 'OPP'} · ${unitLabel}`, x, 62);
 
   if (typeof delta === 'number' && delta !== 0) {
     const dStr = `${delta >= 0 ? '+' : ''}${delta}`;
@@ -1166,34 +1218,40 @@ function makeHudScoreTexture(
     ctx.fillText(dStr, align === 'right' ? padX + 4 : w - padX - 4, 62);
   }
 
-  // Giant bold numeral (LP / Health readout)
+  // Giant bold numeral (bright & glowing on active turn, subtly dimmed while waiting)
   const lifeStr = String(life);
   ctx.font = '700 176px "IBM Plex Mono", ui-monospace, monospace';
   ctx.textBaseline = 'middle';
   ctx.textAlign = align;
-  ctx.shadowColor = isActiveTurn ? activeColor : 'rgba(245, 242, 234, 0.30)';
-  ctx.shadowBlur = isActiveTurn ? 26 : 14;
-  ctx.fillStyle = primary ? '#F5F2EA' : '#E2DDD2';
+  ctx.shadowColor = isActiveTurn ? turnBadgeColor : 'rgba(0, 0, 0, 0.6)';
+  ctx.shadowBlur = isActiveTurn ? 30 : 8;
+  ctx.fillStyle = isActiveTurn ? '#FFFFFF' : '#9B968B';
   ctx.fillText(lifeStr, x, 168);
 
   // Proportional fighting-game Health / LP Bar (fills outward from inner side)
   const barW = 410;
-  const barH = 22;
+  const barH = isActiveTurn ? 26 : 18;
   const barX = align === 'right' ? w - padX - barW : padX;
   const barY = 266;
   const pct = Math.max(0, Math.min(1, life / Math.max(1, maxLife)));
 
   // Dark framed track
   ctx.shadowBlur = 0;
-  ctx.fillStyle = 'rgba(242, 239, 233, 0.14)';
+  ctx.fillStyle = isActiveTurn ? 'rgba(242, 239, 233, 0.18)' : 'rgba(242, 239, 233, 0.08)';
   ctx.fillRect(barX, barY, barW, barH);
-  ctx.strokeStyle = isActiveTurn ? 'rgba(245, 242, 234, 0.55)' : 'rgba(245, 242, 234, 0.28)';
-  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = isActiveTurn ? turnBadgeColor : 'rgba(245, 242, 234, 0.22)';
+  ctx.lineWidth = isActiveTurn ? 3 : 2;
   ctx.strokeRect(barX, barY, barW, barH);
 
   // Color-coded health fill
   const fillCol =
-    pct <= 0.25 ? '#EF4444' : pct <= 0.55 ? '#F59E0B' : isActiveTurn ? '#22D3EE' : '#34D399';
+    pct <= 0.25
+      ? '#EF4444'
+      : pct <= 0.55
+        ? '#F59E0B'
+        : isActiveTurn
+          ? turnBadgeColor
+          : 'rgba(52, 211, 153, 0.55)';
   const fillW = Math.round(barW * pct);
   if (fillW > 0) {
     const fillX = align === 'right' ? barX + (barW - fillW) : barX;
@@ -1560,6 +1618,9 @@ export function HologramStage({
   faceDown = false,
   tapped = false,
   fieldPips,
+  fieldBoard = null,
+  fieldHitTestRef,
+  projectionMirrorMode = 'none',
   vfxEvent,
   mirrorMode,
   headOffset = null,
@@ -1589,6 +1650,9 @@ export function HologramStage({
     faceDown,
     tapped,
     fieldPips,
+    fieldBoard,
+    fieldHitTestRef,
+    projectionMirrorMode,
     headOffset,
     hudData,
     hudParallaxMode,
@@ -1615,6 +1679,9 @@ export function HologramStage({
     faceDown,
     tapped,
     fieldPips,
+    fieldBoard,
+    fieldHitTestRef,
+    projectionMirrorMode,
     headOffset,
     hudData,
     hudParallaxMode,
@@ -1919,6 +1986,16 @@ export function HologramStage({
       return tex;
     };
 
+    const getFieldPillTex = (label: string, colorHex: string): THREE.CanvasTexture => {
+      const k = `field:${label}|${colorHex}`;
+      let tex = deckPillTexCache.get(k);
+      if (!tex) {
+        tex = makeFieldBadgePillTexture(label, colorHex);
+        deckPillTexCache.set(k, tex);
+      }
+      return tex;
+    };
+
     const galleryTexCache = new Map<
       string,
       { tex: THREE.Texture; loadedArt: boolean; loading: boolean }
@@ -2066,11 +2143,12 @@ export function HologramStage({
     };
 
     const galleryFallbackTex = makeReconstructedCardTexture(null, stateRef.current.game, defaultTint);
-    const galleryFallbackBackTex = makeCardBackSealedTexture(
+    let galleryFallbackBackTex: THREE.Texture = makeCardBackSealedTexture(
       stateRef.current.game,
       '#a855f7',
       stateRef.current.playingCardTheme,
     );
+    let galleryFallbackBackKey = `${stateRef.current.game.id}|${stateRef.current.playingCardTheme?.id ?? ''}`;
     let galleryCenterBackTex: THREE.Texture = makeCardBackInspectTexture(
       null,
       stateRef.current.game,
@@ -2078,9 +2156,11 @@ export function HologramStage({
       0,
     );
     let galleryCenterBackKey = '';
+    let galleryModeActive: 'none' | 'library' | 'board' = 'none';
 
     interface GallerySlotRef {
       group: THREE.Group;
+      mesh: THREE.Mesh;
       frontMat: THREE.ShaderMaterial;
       backMat: THREE.ShaderMaterial;
       edgeMat: THREE.MeshBasicMaterial;
@@ -2088,6 +2168,7 @@ export function HologramStage({
       deckPillMesh: THREE.Mesh;
       deckPillMat: THREE.MeshBasicMaterial;
       boundKey: string;
+      fieldInstanceId: string;
     }
 
     const gallerySlots: GallerySlotRef[] = Array.from({ length: GALLERY_SLOTS }, () => {
@@ -2151,6 +2232,7 @@ export function HologramStage({
       galleryGroup.add(group);
       return {
         group,
+        mesh,
         frontMat,
         backMat,
         edgeMat,
@@ -2158,9 +2240,40 @@ export function HologramStage({
         deckPillMesh,
         deckPillMat,
         boundKey: '',
+        fieldInstanceId: '',
       };
     });
     let galleryScrollPos = 0;
+
+    // Pixel-accurate Raycaster for tapping flanking/backrow 3D cards directly on screen
+    const boardRaycaster = new THREE.Raycaster();
+    const boardPointerNdc = new THREE.Vector2();
+    const runFieldHitTest = (clientX: number, clientY: number): string | null => {
+      if (galleryModeActive !== 'board' || !galleryGroup.visible) return null;
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      let nx = ((clientX - rect.left) / rect.width) * 2 - 1;
+      let ny = -(((clientY - rect.top) / rect.height) * 2 - 1);
+      const pm = stateRef.current.projectionMirrorMode;
+      if (pm === 'flip-y') ny = -ny;
+      else if (pm === 'flip-x') nx = -nx;
+      galleryGroup.updateMatrixWorld(true);
+      camera.updateMatrixWorld(true);
+      boardPointerNdc.set(nx, ny);
+      boardRaycaster.setFromCamera(boardPointerNdc, camera);
+      const targets = gallerySlots
+        .filter((sl) => sl.group.visible && sl.fieldInstanceId)
+        .map((sl) => sl.mesh);
+      if (targets.length === 0) return null;
+      const hits = boardRaycaster.intersectObjects(targets, false);
+      if (hits.length === 0) return null;
+      const hitMesh = hits[0].object;
+      const slot = gallerySlots.find((sl) => sl.mesh === hitMesh);
+      return slot?.fieldInstanceId || null;
+    };
+    if (stateRef.current.fieldHitTestRef) {
+      stateRef.current.fieldHitTestRef.current = runFieldHitTest;
+    }
 
     // Second 3D Card Slab for Side-by-Side "Duel Clash" Combat Preview
     const clashOppGroup = new THREE.Group();
@@ -3125,8 +3238,16 @@ export function HologramStage({
         stateRef.current.cardPosition === 'defense' || stateRef.current.tapped ? Math.PI / 2 : 0;
       currentRotZ += (targetRotZ - currentRotZ) * Math.min(1, dt * 10);
 
-      // Update minimal 3D field slot pips
-      const pips = stateRef.current.fieldPips ?? [];
+      // Update minimal 3D field slot pips (hidden when full 3D flanking cards are displayed)
+      const activeBoardCards =
+        !stateRef.current.gallery &&
+        !stateRef.current.menuVisual &&
+        !stateRef.current.clashPreview &&
+        stateRef.current.fieldBoard &&
+        stateRef.current.fieldBoard.length > 0
+          ? stateRef.current.fieldBoard
+          : null;
+      const pips = activeBoardCards ? [] : (stateRef.current.fieldPips ?? []);
       for (let i = 0; i < pipMeshes.length; i++) {
         const pm = pipMeshes[i];
         const info = pips[i];
@@ -3342,12 +3463,14 @@ export function HologramStage({
       const cant = hMode === 'flat' ? 0.0 : 0.28;
       const floatYou = Math.sin(t * 1.45) * 0.048;
       const floatOpp = Math.sin(t * 1.45 + 1.4) * 0.048;
-      const scoreX = 2.56 + 0.58 * currentClashMix;
+      const hasFieldBoard = Boolean(activeBoardCards && activeBoardCards.length > 0);
+      const scoreX = 2.56 + 0.58 * currentClashMix + (hasFieldBoard ? 0.34 : 0);
+      const scoreY = hasFieldBoard ? 0.68 : 0.08;
       const scoreZ = dirSign * (0.74 + (1 - Math.abs(smoothHeadX)) * 0.07 * posGain);
 
       hudScoreYou.position.set(
         -dirSign * scoreX + smoothHeadX * dirSign * 0.24 * posGain,
-        0.08 + floatYou + smoothHeadY * 0.09 * posGain,
+        scoreY + floatYou + smoothHeadY * 0.09 * posGain,
         scoreZ,
       );
       hudScoreYou.rotation.set(
@@ -3358,7 +3481,7 @@ export function HologramStage({
 
       hudScoreOpp.position.set(
         dirSign * scoreX + smoothHeadX * dirSign * 0.24 * posGain,
-        0.08 + floatOpp + smoothHeadY * 0.09 * posGain,
+        scoreY + floatOpp + smoothHeadY * 0.09 * posGain,
         scoreZ,
       );
       hudScoreOpp.rotation.set(
@@ -3372,7 +3495,30 @@ export function HologramStage({
       const showScores = stateRef.current.showScoreHud !== false && !activeGallery;
       hudScoreYou.visible = showScores;
       hudScoreOpp.visible = showScores;
+      if (stateRef.current.fieldHitTestRef) {
+        stateRef.current.fieldHitTestRef.current = runFieldHitTest;
+      }
+      const backKeyNow = `${stateRef.current.game.id}|${stateRef.current.playingCardTheme?.id ?? ''}`;
+      if (backKeyNow !== galleryFallbackBackKey) {
+        galleryFallbackBackKey = backKeyNow;
+        const nextBack = makeCardBackSealedTexture(
+          stateRef.current.game,
+          stateRef.current.game.vfxTheme.primary || '#a855f7',
+          stateRef.current.playingCardTheme,
+        );
+        galleryFallbackBackTex.dispose();
+        galleryFallbackBackTex = nextBack;
+      }
+
       if (activeGallery) {
+        if (galleryModeActive === 'board') {
+          for (const sl of gallerySlots) {
+            sl.fieldInstanceId = '';
+            sl.deckPillMesh.scale.set(1, 1, 1);
+            sl.deckPillMesh.position.set(-0.52, -0.96, 0.036);
+          }
+        }
+        galleryModeActive = 'library';
         cardGroup.visible = false;
         clashOppGroup.visible = false;
         menuPanelMesh.visible = false;
@@ -3534,7 +3680,15 @@ export function HologramStage({
           syncGallerySlidingWindow(items, anchorIdx, galleryScrollDir, g, fallbackTint);
         }
       } else if (showMenu) {
-        if (galleryGroup.visible) releaseAllGalleryTextures();
+        if (galleryModeActive !== 'none') {
+          releaseAllGalleryTextures();
+          for (const sl of gallerySlots) {
+            sl.fieldInstanceId = '';
+            sl.deckPillMesh.scale.set(1, 1, 1);
+            sl.deckPillMesh.position.set(-0.52, -0.96, 0.036);
+          }
+          galleryModeActive = 'none';
+        }
         galleryGroup.visible = false;
         cardGroup.visible = false;
         clashOppGroup.visible = false;
@@ -3561,10 +3715,146 @@ export function HologramStage({
           0,
         );
       } else {
-        if (galleryGroup.visible) releaseAllGalleryTextures();
-        galleryGroup.visible = false;
         menuPanelMesh.visible = false;
         cardGroup.visible = true;
+
+        if (activeBoardCards && activeBoardCards.length > 0) {
+          if (galleryModeActive === 'library') {
+            releaseAllGalleryTextures();
+          }
+          const enteringBoard = galleryModeActive !== 'board';
+          galleryModeActive = 'board';
+          galleryGroup.visible = true;
+
+          const g = stateRef.current.game;
+          const fallbackTint = g.vfxTheme.primary || '#38BDF8';
+          const frontList = activeBoardCards.filter((c) => !c.backrow).slice(0, 4);
+          const backList = activeBoardCards
+            .filter((c) => c.backrow)
+            .slice(0, Math.max(0, GALLERY_SLOTS - frontList.length));
+          const ordered: Array<{
+            spec: HoloFieldCardSpec;
+            row: 'front' | 'back';
+            idxInRow: number;
+          }> = [
+            ...frontList.map((spec, idxInRow) => ({ spec, row: 'front' as const, idxInRow })),
+            ...backList.map((spec, idxInRow) => ({ spec, row: 'back' as const, idxInRow })),
+          ];
+
+          const frontXSlots = [-2.02, 2.02, -3.05, 3.05];
+          const frontYSlots = [-0.14, -0.14, -0.36, -0.36];
+          const frontZSlots = [-0.56, -0.56, -1.04, -1.04];
+          const frontScales = [0.58, 0.58, 0.48, 0.48];
+
+          const hasFront = frontList.length > 0;
+          const backXSlots = hasFront ? [-1.72, 1.72, -2.68, 2.68, 0] : [-1.96, 1.96, -2.92, 2.92, 0];
+          const backY = hasFront ? -1.08 : -0.44;
+          const backZ = hasFront ? -0.92 : -0.76;
+          const backScale = hasFront ? 0.43 : 0.51;
+
+          const lerpK = enteringBoard ? 1 : Math.min(1, dt * 10);
+
+          for (let s = 0; s < GALLERY_SLOTS; s++) {
+            const sl = gallerySlots[s];
+            const entry = ordered[s];
+            if (!entry) {
+              sl.group.visible = false;
+              sl.fieldInstanceId = '';
+              continue;
+            }
+            const { spec, row, idxInRow } = entry;
+            const wasNew = !sl.group.visible || sl.fieldInstanceId !== spec.instanceId;
+            sl.fieldInstanceId = spec.instanceId;
+
+            const cardTint = spec.faceDown
+              ? '#E5A93B'
+              : (spec.badgeColor ?? spec.card.accentColor ?? fallbackTint);
+
+            if (spec.faceDown) {
+              const sealedKey = `sealed|${galleryFallbackBackKey}`;
+              if (sl.boundKey !== sealedKey || sl.frontMat.uniforms.uMap.value !== galleryFallbackBackTex) {
+                sl.boundKey = sealedKey;
+                sl.frontMat.uniforms.uMap.value = galleryFallbackBackTex;
+                sl.frontMat.needsUpdate = true;
+              }
+            } else {
+              const { key, tex } = getOrCreateGalleryTex(
+                { id: spec.instanceId, card: spec.card, ownedNfc: spec.ownedNfc },
+                g,
+                cardTint,
+              );
+              if (sl.boundKey !== key || sl.frontMat.uniforms.uMap.value !== tex) {
+                sl.boundKey = key;
+                sl.frontMat.uniforms.uMap.value = tex;
+                sl.frontMat.needsUpdate = true;
+              }
+            }
+
+            if (sl.backMat.uniforms.uMap.value !== galleryFallbackBackTex) {
+              sl.backMat.uniforms.uMap.value = galleryFallbackBackTex;
+              sl.backMat.needsUpdate = true;
+            }
+
+            sl.frontMat.uniforms.uTint.value.set(cardTint);
+            sl.frontMat.uniforms.uTime.value = t;
+            sl.frontMat.uniforms.uPulse.value = spec.faceDown ? 0.12 : 0.08;
+            sl.edgeMat.color.set(cardTint);
+            sl.nfcMesh.visible = Boolean(spec.ownedNfc && !spec.faceDown);
+
+            if (spec.badgeLabel) {
+              const pTex = getFieldPillTex(spec.badgeLabel, spec.badgeColor ?? cardTint);
+              if (sl.deckPillMat.map !== pTex) {
+                sl.deckPillMat.map = pTex;
+                sl.deckPillMat.needsUpdate = true;
+              }
+              sl.deckPillMesh.scale.set(1.22, 1.0, 1);
+              sl.deckPillMesh.position.set(0, -0.96, 0.036);
+              sl.deckPillMesh.visible = true;
+            } else {
+              sl.deckPillMesh.visible = false;
+            }
+
+            const baseX = row === 'front' ? frontXSlots[idxInRow] : backXSlots[idxInRow % backXSlots.length];
+            const baseY = row === 'front' ? frontYSlots[idxInRow] : backY;
+            const baseZ = row === 'front' ? frontZSlots[idxInRow] : backZ;
+            const targetScale = row === 'front' ? frontScales[idxInRow] : backScale;
+            const bob = Math.sin(t * 1.7 + s * 1.15) * 0.032;
+
+            const tx = baseX * dirSign + smoothHeadX * dirSign * 0.10 * posGain;
+            const ty = baseY + bob + smoothHeadY * 0.05 * posGain;
+            const tz = baseZ * dirSign;
+
+            const yawTowardCenter = -Math.sign(baseX) * (row === 'front' ? 0.22 : 0.14) * dirSign;
+            const targetRotX = (row === 'back' ? -0.12 : 0) + cardTrackX * 0.5;
+            const targetRotY = baseRotY + yawTowardCenter + cardTrackY * 0.5;
+            const targetRotZ = spec.position === 'defense' || spec.tapped ? Math.PI / 2 : 0;
+
+            const k = wasNew ? 1 : lerpK;
+            sl.group.position.x += (tx - sl.group.position.x) * k;
+            sl.group.position.y += (ty - sl.group.position.y) * k;
+            sl.group.position.z += (tz - sl.group.position.z) * k;
+            const curSc = sl.group.scale.x || targetScale;
+            sl.group.scale.setScalar(curSc + (targetScale - curSc) * k);
+            sl.group.rotation.x += (targetRotX - sl.group.rotation.x) * k;
+            sl.group.rotation.y += (targetRotY - sl.group.rotation.y) * k;
+            sl.group.rotation.z += (targetRotZ - sl.group.rotation.z) * k;
+            sl.group.visible = true;
+          }
+        } else {
+          if (galleryModeActive === 'library') {
+            releaseAllGalleryTextures();
+          }
+          if (galleryModeActive !== 'none') {
+            for (const sl of gallerySlots) {
+              sl.group.visible = false;
+              sl.fieldInstanceId = '';
+              sl.deckPillMesh.scale.set(1, 1, 1);
+              sl.deckPillMesh.position.set(-0.52, -0.96, 0.036);
+            }
+            galleryModeActive = 'none';
+          }
+          galleryGroup.visible = false;
+        }
       }
 
       // Anime-style rolling 3D LP counter (0.55 s eased roll + throttled ~22fps redraw + 65ms Duel-Disk tick)
@@ -3734,6 +4024,9 @@ export function HologramStage({
       dieWire.geometry.dispose();
       (dieWire.material as THREE.Material).dispose();
       renderer.dispose();
+      if (stateRef.current.fieldHitTestRef) {
+        stateRef.current.fieldHitTestRef.current = null;
+      }
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }

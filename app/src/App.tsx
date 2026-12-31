@@ -56,6 +56,7 @@ import { getSignatureEffect } from './games/signatureEffects';
 import {
   HologramStage,
   type ClashVisualSpec,
+  type HoloFieldCardSpec,
   type HoloGalleryItem,
   type HoloGalleryMotion,
   type HoloGallerySpec,
@@ -327,6 +328,7 @@ export function App() {
   const arenaPointerStartRef = useRef<{ x: number; y: number; t: number } | null>(null);
   const duelHoldTimerRef = useRef<number | null>(null);
   const duelHoldFiredRef = useRef(false);
+  const fieldHitTestRef = useRef<((clientX: number, clientY: number) => string | null) | null>(null);
   const arenaLastTapRef = useRef<{ x: number; y: number; t: number } | null>(null);
   const singleTapTimerRef = useRef<number | null>(null);
   const arenaScrollDragRef = useRef<{ lastY: number; moved: boolean } | null>(null);
@@ -571,6 +573,16 @@ export function App() {
   const [virtualHandOpen, setVirtualHandOpen] = useState(false);
   const [selectedHandIdx, setSelectedHandIdx] = useState<number | null>(null);
   const [handCardFlipped, setHandCardFlipped] = useState(false);
+  const [handCardMenuOpen, setHandCardMenuOpen] = useState(false);
+  const [handDeckMenuOpen, setHandDeckMenuOpen] = useState(false);
+  const handCardGestureRef = useRef<{
+    idx: number;
+    x: number;
+    y: number;
+    holdFired: boolean;
+    moved: boolean;
+    timer: number | null;
+  } | null>(null);
   const [deckSearchOpen, setDeckSearchOpen] = useState(false);
   const [deckSearchQuery, setDeckSearchQuery] = useState('');
   const [cardSheetOpen, setCardSheetOpen] = useState(false);
@@ -824,16 +836,33 @@ export function App() {
   const enemyId: PlayerId = player === 'p1' ? 'p2' : 'p1';
   const myField = duel.field?.[player] ?? [];
   const oppField = duel.field?.[enemyId] ?? [];
-  const seatDisplay = useMemo(
-    () =>
-      resolveSeatDisplay(
-        duel,
-        game,
-        player,
-        localInspectId ?? (inspectSide === 'enemy' ? duel.selectedSlot?.[enemyId] : null),
-      ),
-    [duel, enemyId, game, inspectSide, localInspectId, player],
-  );
+  const seatDisplay = useMemo(() => {
+    const oppList = duel.field?.[enemyId] ?? [];
+    const enemyFocusId =
+      duel.selectedSlot?.[enemyId] ??
+      (oppList.length > 0 ? oppList[oppList.length - 1].instanceId : null);
+
+    if (!localInspectId && inspectSide === 'enemy' && !enemyFocusId) {
+      const base = resolveSeatDisplay(duel, game, player, null);
+      return {
+        ...base,
+        card: null,
+        fieldCard: null,
+        faceDown: false,
+        position: 'attack' as const,
+        tapped: false,
+        viewingOpponent: true,
+        badgeText: undefined,
+      };
+    }
+
+    return resolveSeatDisplay(
+      duel,
+      game,
+      player,
+      localInspectId ?? (inspectSide === 'enemy' ? enemyFocusId : null),
+    );
+  }, [duel, enemyId, game, inspectSide, localInspectId, player]);
   const myOwnCard = duel.activeCard[player];
   const oppCard = duel.activeCard[enemyId];
   const myCard = seatDisplay.card;
@@ -2465,6 +2494,48 @@ export function App() {
     };
   }, [clashPreviewObj]);
 
+  const focusFieldCardById = useCallback(
+    (instanceId: string) => {
+      const curField = duelRef.current.field;
+      const inMy = (curField?.[player] ?? []).some((fc) => fc.instanceId === instanceId);
+      if (inMy) {
+        playDialTick();
+        setClashTargetId(null);
+        setPrivatePeek(null);
+        setInspectSide('self');
+        setLocalInspectId(null);
+        setCardFlipped(false);
+        setInspectScroll(0);
+        setDuel((prev) => {
+          const next: DuelState = {
+            ...prev,
+            selectedSlot: {
+              p1: prev.selectedSlot?.p1 ?? null,
+              p2: prev.selectedSlot?.p2 ?? null,
+              [player]: instanceId,
+            },
+          };
+          sendMsg({ type: 'STATE_SYNC', state: next });
+          return next;
+        });
+        return true;
+      }
+      const inOpp = (curField?.[enemyId] ?? []).some((fc) => fc.instanceId === instanceId);
+      if (inOpp) {
+        playDialTick();
+        setClashTargetId(null);
+        setPrivatePeek(null);
+        setInspectSide('enemy');
+        setLocalInspectId(instanceId);
+        setCardFlipped(false);
+        setInspectScroll(0);
+        return true;
+      }
+      return false;
+    },
+    [enemyId, player, sendMsg],
+  );
+
   const stageActiveCard = useMemo<ActiveCard | null>(() => {
     if (privatePeek && privatePeek.expiresAt > Date.now()) return privatePeek.card;
     if (clashVisualSpec && activeMyFieldCard) return activeMyFieldCard.card;
@@ -2481,6 +2552,104 @@ export function App() {
           ? false
           : seatDisplay.faceDown;
 
+  // Multi-card 3D battlefield spec (all non-focused cards on the active side rendered in 3D space)
+  const fieldBoardSpec = useMemo<HoloFieldCardSpec[] | null>(() => {
+    if (
+      holoScreen !== 'duel' ||
+      viewScope !== 'field' ||
+      clashVisualSpec ||
+      (privatePeek && privatePeek.expiresAt > Date.now())
+    ) {
+      return null;
+    }
+    const viewingOpp = seatDisplay.viewingOpponent || inspectSide === 'enemy';
+    const sideList = viewingOpp ? oppField : myField;
+    if (sideList.length <= 1) return null;
+
+    const heroId = seatDisplay.fieldCard?.instanceId ?? (viewingOpp ? activeOppFieldCard?.instanceId : activeMyFieldCard?.instanceId);
+    const others = sideList.filter((fc) => fc.instanceId !== heroId);
+    if (others.length === 0) return null;
+
+    const isMtgLandFc = (fc: (typeof others)[number]) =>
+      game.id === 'mtg' &&
+      (/\bland\b/i.test(fc.card.type ?? '') || /\bland\b/i.test(String(fc.card.stats?.typeLine ?? '')));
+
+    const toSpec = (fc: (typeof others)[number], override?: Partial<HoloFieldCardSpec>): HoloFieldCardSpec => {
+      const hidden = Boolean(fc.faceDown) || (viewingOpp && game.id === 'playing-cards' && duel.variant === 'blackjack' && !duel.blackjackRevealed);
+      const isBackrow = fc.zone === 'spell-trap' || fc.zone === 'bench';
+      let badgeLabel: string | undefined;
+      let badgeColor: string | undefined;
+
+      if (hidden) {
+        badgeLabel = 'SET';
+        badgeColor = '#E5A93B';
+      } else if (game.id === 'yugioh' && fc.position === 'defense') {
+        badgeLabel = 'DEF';
+        badgeColor = '#38BDF8';
+      } else if (game.id === 'mtg' && fc.tapped) {
+        badgeLabel = 'TAP';
+        badgeColor = '#E5A93B';
+      } else if (game.id === 'mtg' && (fc.counters ?? 0) > 0) {
+        badgeLabel = `+${fc.counters}/+${fc.counters}`;
+        badgeColor = '#2FC27B';
+      } else if (game.id === 'pokemon' && (fc.attachedEnergy ?? 0) > 0) {
+        badgeLabel = `⚡${fc.attachedEnergy}`;
+        badgeColor = '#FACC15';
+      } else if (game.id === 'pokemon' && fc.zone === 'bench') {
+        badgeLabel = 'BENCH';
+        badgeColor = '#38BDF8';
+      }
+
+      return {
+        instanceId: fc.instanceId,
+        card: hidden ? { id: `hidden-${fc.instanceId}`, name: 'Set Card', stats: {}, source: 'custom' } : fc.card,
+        position: fc.position,
+        faceDown: hidden,
+        tapped: Boolean(fc.tapped),
+        backrow: isBackrow,
+        badgeLabel,
+        badgeColor,
+        ownedNfc: Boolean(fc.card.nfcUid),
+        ...override,
+      };
+    };
+
+    if (game.id === 'mtg') {
+      const nonLands = others.filter((fc) => !isMtgLandFc(fc));
+      const lands = others.filter((fc) => isMtgLandFc(fc));
+      const specs = nonLands.map((fc) => toSpec(fc, { backrow: false }));
+      if (lands.length > 0) {
+        const topLand = lands[lands.length - 1];
+        specs.push(
+          toSpec(topLand, {
+            backrow: true,
+            tapped: lands.every((l) => Boolean(l.tapped)),
+            badgeLabel: lands.length > 1 ? `×${lands.length} LAND` : 'LAND',
+            badgeColor: '#2FC27B',
+          }),
+        );
+      }
+      return specs;
+    }
+
+    return others.map((fc) => toSpec(fc));
+  }, [
+    activeMyFieldCard?.instanceId,
+    activeOppFieldCard?.instanceId,
+    clashVisualSpec,
+    duel.blackjackRevealed,
+    duel.variant,
+    game.id,
+    holoScreen,
+    inspectSide,
+    myField,
+    oppField,
+    privatePeek,
+    seatDisplay.fieldCard?.instanceId,
+    seatDisplay.viewingOpponent,
+    viewScope,
+  ]);
+
   const stageScopeTint =
     privatePeek && privatePeek.expiresAt > Date.now()
       ? '#38BDF8'
@@ -2488,9 +2657,47 @@ export function App() {
         ? '#A855F7'
         : viewScope === 'stat-edit'
           ? '#2FC27B'
-          : !clashVisualSpec && seatDisplay.viewingOpponent
-            ? '#E5A93B'
-            : undefined;
+          : !clashVisualSpec && duel.turn === enemyId
+            ? '#FF5422'
+            : !clashVisualSpec && seatDisplay.viewingOpponent
+              ? '#E5A93B'
+              : !clashVisualSpec && holoScreen === 'duel'
+                ? '#38BDF8'
+                : undefined;
+
+  // Auto-swap view to opponent's side on opponent's turn (strictly masking face-down cards & hand),
+  // and auto-return to your own side when your turn begins.
+  const prevDuelTurnRef = useRef<PlayerId>(duel.turn);
+  useEffect(() => {
+    if (holoScreen !== 'duel') {
+      prevDuelTurnRef.current = duel.turn;
+      return;
+    }
+    if (prevDuelTurnRef.current !== duel.turn) {
+      prevDuelTurnRef.current = duel.turn;
+      setClashTargetId(null);
+      setCardFlipped(false);
+      setInspectScroll(0);
+      setLocalInspectId(null);
+      setViewScope('field');
+      if (duel.turn === enemyId) {
+        setInspectSide('enemy');
+        setCardSheetOpen(false);
+        setVirtualHandOpen(false);
+      } else {
+        setInspectSide('self');
+      }
+    }
+  }, [duel.turn, enemyId, holoScreen]);
+
+  // While watching opponent's turn, keep hero spotlight tracking their newest played card
+  const oppSelectedSlotId = duel.selectedSlot?.[enemyId] ?? null;
+  useEffect(() => {
+    if (holoScreen === 'duel' && duel.turn === enemyId && inspectSide === 'enemy') {
+      setLocalInspectId(null);
+      setCardFlipped(false);
+    }
+  }, [duel.turn, enemyId, holoScreen, inspectSide, oppSelectedSlotId]);
 
   const stageStatMods = useMemo(() => {
     const fc =
@@ -2573,6 +2780,9 @@ export function App() {
 
     const chainCount = duel.chainStack?.length ?? 0;
 
+    const isMyTurn = duel.turn === player;
+    const oppTurnLabel = botActive ? `BOT TURN (${BOT_DIFFICULTY_META[botDifficulty].label})` : "OPPONENT'S TURN";
+
     let bannerText: string | undefined;
     let bannerColor: string | undefined;
     if (duel.winner) {
@@ -2607,12 +2817,15 @@ export function App() {
     } else if (chainCount > 0) {
       bannerText = `CHAIN ${chainCount}`;
       bannerColor = '#E5A93B';
+    } else if (!isMyTurn) {
+      bannerText = seatDisplay.faceDown ? `${oppTurnLabel} · SET CARD` : oppTurnLabel;
+      bannerColor = '#FF5422';
     } else if (seatDisplay.viewingOpponent) {
-      bannerText = seatDisplay.faceDown ? 'OPP · SET CARD' : 'OPP FIELD · ATK=CLASH';
+      bannerText = seatDisplay.faceDown ? 'YOUR TURN · OPP SET' : 'YOUR TURN · OPP FIELD';
       bannerColor = '#E5A93B';
     } else if (seatDisplay.badgeText) {
-      bannerText = seatDisplay.badgeText;
-      bannerColor = '#E5A93B';
+      bannerText = `YOUR TURN · ${seatDisplay.badgeText}`;
+      bannerColor = '#38BDF8';
     } else if (game.id === 'mtg' && (duel.commanderDamage?.[player] ?? 0) >= 15) {
       bannerText = `CMDR DMG ${duel.commanderDamage?.[player] ?? 0}/21`;
       bannerColor = '#FF5422';
@@ -2622,20 +2835,9 @@ export function App() {
     } else if (duel.phase === 'SCANNING') {
       bannerText = 'SCANNING';
       bannerColor = '#22FF99';
-    } else if (!myCard && !seatDisplay.viewingOpponent) {
-      if (inputMethod === 'voice') {
-        bannerText = voiceOn ? 'VOICE READY · SAY SUMMON' : 'TAP MIC TO SPEAK';
-        bannerColor = voiceOn ? '#2FC27B' : '#E5A93B';
-      } else if (inputMethod === 'glass-scan') {
-        bannerText = 'PLACE CARD · TAP SCAN';
-        bannerColor = '#38BDF8';
-      } else if (inputMethod === 'touch') {
-        bannerText = 'OPEN ACTIONS TO SUMMON';
-        bannerColor = '#A8A296';
-      } else {
-        bannerText = 'TAP NFC TO SUMMON';
-        bannerColor = '#38BDF8';
-      }
+    } else {
+      bannerText = `YOUR TURN · ${duel.step}`;
+      bannerColor = '#38BDF8';
     }
 
     const oppVisibleCard =
@@ -2676,7 +2878,7 @@ export function App() {
       bannerColor,
       accentHex: stageScopeTint ?? (seatDisplay.faceDown ? '#E5A93B' : (stageActiveCard?.accentColor ?? game.vfxTheme.primary ?? '#FF5422')),
     };
-  }, [activeMyFieldCard, activeOppFieldCard, clashPreviewObj, clashVisualSpec, deltaFlash, duel.blackjackRevealed, duel.chainStack?.length, duel.commanderDamage, duel.field, duel.life, duel.phase, duel.selectedSlot, duel.turn, duel.variant, duel.winner, enemyId, formattedTimer, game.cardSource.type, game.id, game.lifeLabel, game.lifeVariants, game.startingLife, game.statFields, game.vfxTheme.primary, gyIndex, gyList.length, holoCallout, inputMethod, localInspectId, myCard, oppCard, player, privatePeek, reactionChoiceIdx, reactionOptions, seatDisplay.badgeText, seatDisplay.faceDown, seatDisplay.fieldCard, seatDisplay.viewingOpponent, stageActiveCard?.accentColor, stageScopeTint, timerMode, timerRemainingSec, viewScope, voiceOn]);
+  }, [activeMyFieldCard, activeOppFieldCard, botActive, botDifficulty, clashPreviewObj, clashVisualSpec, deltaFlash, duel.blackjackRevealed, duel.chainStack?.length, duel.commanderDamage, duel.field, duel.life, duel.phase, duel.selectedSlot, duel.step, duel.turn, duel.variant, duel.winner, enemyId, formattedTimer, game.cardSource.type, game.id, game.lifeLabel, game.lifeVariants, game.startingLife, game.statFields, game.vfxTheme.primary, gyIndex, gyList.length, holoCallout, localInspectId, myCard, oppCard, player, privatePeek, reactionChoiceIdx, reactionOptions, seatDisplay.badgeText, seatDisplay.faceDown, seatDisplay.fieldCard, seatDisplay.viewingOpponent, stageActiveCard?.accentColor, stageScopeTint, timerMode, timerRemainingSec, viewScope]);
 
   const cycleHudParallaxMode = useCallback(() => {
     playKeyClick();
@@ -5090,6 +5292,14 @@ export function App() {
           e.preventDefault();
           playKeyClick();
           dismissTouchHint();
+          const hitId = fieldHitTestRef.current?.(e.clientX, e.clientY);
+          if (hitId) {
+            focusFieldCardById(hitId);
+            setLifePadOpen(false);
+            setToolsPopoverOpen(false);
+            setCardSheetOpen(true);
+            return;
+          }
           const rx = e.clientX / Math.max(1, window.innerWidth);
           const ry = e.clientY / Math.max(1, window.innerHeight);
           const onCard = Boolean(stageActiveCard) && rx >= 0.28 && rx <= 0.72 && ry >= 0.12 && ry <= 0.88;
@@ -5206,6 +5416,14 @@ export function App() {
             duelHoldFiredRef.current = true;
             playKeyClick();
             dismissTouchHint();
+            const hitId = fieldHitTestRef.current?.(cx, cy);
+            if (hitId) {
+              focusFieldCardById(hitId);
+              setLifePadOpen(false);
+              setToolsPopoverOpen(false);
+              setCardSheetOpen(true);
+              return;
+            }
             const rx = cx / Math.max(1, window.innerWidth);
             const ry = cy / Math.max(1, window.innerHeight);
             const onCard = Boolean(stageActiveCard) && rx >= 0.28 && rx <= 0.72 && ry >= 0.12 && ry <= 0.88;
@@ -5410,10 +5628,15 @@ export function App() {
           arenaLastTapRef.current = null;
           return;
         }
-        // Pure Void Duel tap: tap card to flip, tap empty void to open hand, tap edges to step field
+        // Pure Void Duel tap: tap flanking card to focus it, tap center card to flip, tap empty void to open hand
         if (holoScreen === 'duel' && !virtualHandOpen && !controlsVisible && Math.hypot(dx, dy) < 18) {
-          const ratio = e.clientX / Math.max(1, window.innerWidth);
           dismissTouchHint();
+          const hitId = fieldHitTestRef.current?.(e.clientX, e.clientY);
+          if (hitId && focusFieldCardById(hitId)) {
+            arenaLastTapRef.current = { x: e.clientX, y: e.clientY, t: now };
+            return;
+          }
+          const ratio = e.clientX / Math.max(1, window.innerWidth);
           if (ratio < 0.22 && (myField.length > 1 || oppField.length > 1)) {
             handleCarouselStep(-1);
           } else if (ratio > 0.78 && (myField.length > 1 || oppField.length > 1)) {
@@ -5462,6 +5685,9 @@ export function App() {
           faceDown={holoScreen === 'holo-library' ? false : stageFaceDown}
           tapped={seatDisplay.tapped}
           fieldPips={holoScreen === 'duel' ? seatDisplay.fieldPips : []}
+          fieldBoard={fieldBoardSpec}
+          fieldHitTestRef={fieldHitTestRef}
+          projectionMirrorMode={mirrorMode}
           vfxEvent={vfxEvent}
           mirrorMode="none"
           headOffset={parallaxOn ? headOffset : null}
@@ -8156,169 +8382,105 @@ export function App() {
         </>
       )}
 
-      {/* Floating Fanned 3D-Flip Virtual Hand Overlay (private to your side; dims background hologram) */}
+      {/* Pure Void Floating Fanned Virtual Hand (zero top/bottom chrome bars; swipe ↑ to play, hold for options) */}
       {holoScreen === 'duel' && virtualHandOpen && (
         <aside
           className={`virtual-hand-overlay ${mirrorClass}`}
           aria-label="Private floating fanned virtual hand"
           onClick={() => {
+            if (handCardMenuOpen || handDeckMenuOpen || deckSearchOpen) {
+              setHandCardMenuOpen(false);
+              setHandDeckMenuOpen(false);
+              setDeckSearchOpen(false);
+              return;
+            }
             playKeyClick();
             setVirtualHandOpen(false);
           }}
+          onContextMenu={(e) => {
+            const target = e.target as HTMLElement | null;
+            if (target?.closest('.handheld-popover') || target?.closest('.fan-card-slot')) return;
+            e.preventDefault();
+            playKeyClick();
+            setHandCardMenuOpen(false);
+            setHandDeckMenuOpen(true);
+          }}
         >
-          <div className="virtual-hand-topbar" onClick={(e) => e.stopPropagation()}>
-            <div className="row-gap wrap" style={{ gap: 6 }}>
-              <span className="rack-index" style={{ color: 'var(--hud-bone)' }}>
-                HAND ({virtualHand.length}) · DECK ({virtualPile.length})
-              </span>
-              {(decksForSelectedGame.length > 0 || starterDecksForSelectedGame.length > 0) && (
-                <select
-                  className="select-input"
-                  aria-label="Switch active virtual deck"
-                  value={activeDeck?.gameId === game.id ? activeDeck.id : ''}
-                  onChange={(e) => {
-                    const chosen =
-                      virtualDecks.find((d) => d.id === e.target.value) ??
-                      getStarterDeckById(e.target.value);
-                    if (chosen) dealVirtualDeck(chosen);
-                  }}
-                >
-                  {decksForSelectedGame.length > 0 && (
-                    <optgroup label="Your Virtual Decks">
-                      {decksForSelectedGame.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {starterDecksForSelectedGame.length > 0 && (
-                    <optgroup label="Starter Pre-Con Decks">
-                      {starterDecksForSelectedGame.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
-              )}
-            </div>
-            <div className="row-gap wrap" style={{ gap: 4 }}>
+          {/* Minimal floating status chips (no full-width dark bar) */}
+          <div className="virtual-hand-float-pills" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="hand-void-pill"
+              onClick={() => {
+                playKeyClick();
+                setHandCardMenuOpen(false);
+                setHandDeckMenuOpen((v) => !v);
+              }}
+              title="Deck options (shuffle, search, mulligan, switch deck)"
+            >
+              HAND {virtualHand.length} · DECK {virtualPile.length} ▾
+            </button>
+            <button
+              type="button"
+              className="hand-void-pill primary"
+              disabled={virtualPile.length === 0}
+              onClick={() => drawFromVirtualDeck(1)}
+            >
+              + DRAW
+            </button>
+            {virtualCommander && (
               <button
                 type="button"
-                className="dock-btn primary"
-                disabled={virtualPile.length === 0}
-                onClick={() => drawFromVirtualDeck(1)}
-              >
-                DRAW +1
-              </button>
-              {virtualCommander && (
-                <button
-                  type="button"
-                  className="dock-btn active"
-                  title={`Cast Commander ${virtualCommander.name} from Command Zone`}
-                  onClick={() => {
-                    handleSummon(player, virtualCommander, true);
-                    setVirtualHandOpen(false);
-                  }}
-                >
-                  CMD: {virtualCommander.name.split(',')[0].slice(0, 14)}
-                </button>
-              )}
-              <button
-                type="button"
-                className="dock-btn"
-                disabled={virtualPile.length < 2}
-                onClick={shuffleVirtualPile}
-                title="Shuffle remaining virtual deck"
-              >
-                SHUFFLE
-              </button>
-              <button
-                type="button"
-                className={deckSearchOpen ? 'dock-btn active' : 'dock-btn'}
-                disabled={virtualPile.length === 0}
+                className="hand-void-pill active"
+                title={`Cast Commander ${virtualCommander.name} from Command Zone`}
                 onClick={() => {
-                  playKeyClick();
-                  setDeckSearchOpen((o) => !o);
-                }}
-              >
-                SEARCH
-              </button>
-              {activeDeck && activeDeck.gameId === game.id && (
-                <button
-                  type="button"
-                  className="dock-btn"
-                  onClick={() => dealVirtualDeck(activeDeck)}
-                  title="Reshuffle deck and deal a fresh opening hand"
-                >
-                  MULLIGAN
-                </button>
-              )}
-              <button
-                type="button"
-                className="dock-btn"
-                onClick={() => openInGameLibrary('decks')}
-                title="Create or edit virtual decks without leaving the Arena"
-              >
-                BUILD DECK
-              </button>
-              <button
-                type="button"
-                className="dock-btn ghost"
-                onClick={() => {
-                  playKeyClick();
+                  handleSummon(player, virtualCommander, true);
+                  setHandCardMenuOpen(false);
+                  setHandDeckMenuOpen(false);
                   setVirtualHandOpen(false);
                 }}
               >
-                CLOSE
+                CMD: {virtualCommander.name.split(',')[0].slice(0, 14)}
               </button>
-            </div>
+            )}
           </div>
 
-          {deckSearchOpen && (
-            <div
-              className="virtual-tutor-panel stack"
-              style={{ gap: 6 }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <input
-                type="search"
-                className="text-input"
-                value={deckSearchQuery}
-                onChange={(e) => setDeckSearchQuery(e.target.value)}
-                placeholder="Search remaining deck to tutor into hand (auto-shuffles after)..."
-                aria-label="Search remaining virtual deck"
-              />
-              <div className="virtual-tutor-list">
-                {virtualPile
-                  .map((card, idx) => ({ card, idx }))
-                  .filter(({ card }) =>
-                    !deckSearchQuery.trim() ||
-                    card.name.toLowerCase().includes(deckSearchQuery.trim().toLowerCase()),
-                  )
-                  .slice(0, 20)
-                  .map(({ card, idx }) => (
-                    <button
-                      key={`${card.id}-${idx}`}
-                      type="button"
-                      className="chip"
-                      onClick={() => tutorFromVirtualPile(idx)}
-                    >
-                      {card.nfcUid ? '✓ ' : ''}
-                      {card.name}
-                    </button>
-                  ))}
-              </div>
-            </div>
-          )}
-
-          <div className="virtual-hand-fan" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="virtual-hand-fan"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                if (handCardMenuOpen || handDeckMenuOpen || deckSearchOpen) {
+                  setHandCardMenuOpen(false);
+                  setHandDeckMenuOpen(false);
+                  setDeckSearchOpen(false);
+                } else {
+                  playKeyClick();
+                  setVirtualHandOpen(false);
+                }
+              }
+            }}
+          >
             {virtualHand.length === 0 ? (
-              <p className="muted-note">
-                Hand is empty. Tap <strong>DRAW +1</strong> or pick a virtual deck above.
-              </p>
+              <div className="gallery-empty-pill" onClick={(e) => e.stopPropagation()}>
+                <span>Hand is empty — tap + DRAW or pick a deck.</span>
+                <div className="gallery-empty-pill-actions">
+                  <button
+                    type="button"
+                    className="rail-btn primary"
+                    disabled={virtualPile.length === 0}
+                    onClick={() => drawFromVirtualDeck(1)}
+                  >
+                    + DRAW
+                  </button>
+                  <button
+                    type="button"
+                    className="rail-btn"
+                    onClick={() => setHandDeckMenuOpen(true)}
+                  >
+                    DECKS
+                  </button>
+                </div>
+              </div>
             ) : (
               virtualHand.map((card, idx) => {
                 const n = virtualHand.length;
@@ -8348,7 +8510,90 @@ export function App() {
                     }
                     aria-pressed={isSelected}
                     aria-label={`${card.name}${isFlipped ? ' (stats back showing)' : ''}`}
-                    onClick={() => {
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      playKeyClick();
+                      setSelectedHandIdx(idx);
+                      setHandDeckMenuOpen(false);
+                      setHandCardMenuOpen(true);
+                    }}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      const prev = handCardGestureRef.current;
+                      if (prev?.timer) window.clearTimeout(prev.timer);
+                      const g: {
+                        idx: number;
+                        x: number;
+                        y: number;
+                        holdFired: boolean;
+                        moved: boolean;
+                        timer: number | null;
+                      } = {
+                        idx,
+                        x: e.clientX,
+                        y: e.clientY,
+                        holdFired: false,
+                        moved: false,
+                        timer: null,
+                      };
+                      g.timer = window.setTimeout(() => {
+                        g.holdFired = true;
+                        g.timer = null;
+                        playKeyClick();
+                        setSelectedHandIdx(idx);
+                        setHandDeckMenuOpen(false);
+                        setHandCardMenuOpen(true);
+                      }, 340);
+                      handCardGestureRef.current = g;
+                    }}
+                    onPointerMove={(e) => {
+                      const g = handCardGestureRef.current;
+                      if (!g || g.idx !== idx) return;
+                      if (Math.hypot(e.clientX - g.x, e.clientY - g.y) > 12) {
+                        g.moved = true;
+                        if (g.timer) {
+                          window.clearTimeout(g.timer);
+                          g.timer = null;
+                        }
+                      }
+                    }}
+                    onPointerCancel={() => {
+                      const g = handCardGestureRef.current;
+                      if (g?.timer) window.clearTimeout(g.timer);
+                      handCardGestureRef.current = null;
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      const g = handCardGestureRef.current;
+                      if (g?.timer) window.clearTimeout(g.timer);
+                      handCardGestureRef.current = null;
+                      if (!g || g.holdFired) return;
+                      const dx = e.clientX - g.x;
+                      const dy = e.clientY - g.y;
+                      // Swipe UP on card -> Summon straight onto the hologram field!
+                      if (dy < -48 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+                        setHandCardMenuOpen(false);
+                        setHandDeckMenuOpen(false);
+                        playFromVirtualHand(idx, 'summon');
+                        return;
+                      }
+                      // Swipe DOWN -> Close hand back to duel
+                      if (dy > 64 && Math.abs(dy) > Math.abs(dx) * 1.3) {
+                        playKeyClick();
+                        setHandCardMenuOpen(false);
+                        setHandDeckMenuOpen(false);
+                        setVirtualHandOpen(false);
+                        return;
+                      }
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (handCardMenuOpen || handDeckMenuOpen) {
+                        setHandCardMenuOpen(false);
+                        setHandDeckMenuOpen(false);
+                        return;
+                      }
                       if (isSelected) {
                         playCardFlip();
                         setHandCardFlipped((f) => !f);
@@ -8407,7 +8652,7 @@ export function App() {
                         <div className="fan-back-effect">
                           {card.effect?.trim() || 'No effect text recorded.'}
                         </div>
-                        <span className="fan-back-hint">TAP CARD TO FLIP BACK</span>
+                        <span className="fan-back-hint">TAP TO FLIP · SWIPE ↑ PLAY</span>
                       </div>
                     </div>
                   </button>
@@ -8416,88 +8661,284 @@ export function App() {
             )}
           </div>
 
-          {selectedHandCard && selectedHandIdx !== null && (
-            <div className="virtual-hand-actionbar" onClick={(e) => e.stopPropagation()}>
-              <button
-                type="button"
-                className="dock-btn"
-                aria-label="Previous card in hand"
-                onClick={() => {
-                  playDialTick();
-                  setHandCardFlipped(false);
-                  setSelectedHandIdx((cur) => ((cur ?? 0) - 1 + virtualHand.length) % virtualHand.length);
-                }}
-              >
-                ◀
-              </button>
-              <strong className="fan-selected-title" title={selectedHandCard.name}>
-                {selectedHandCard.name}
-              </strong>
-              <button
-                type="button"
-                className="dock-btn"
-                aria-label="Next card in hand"
-                onClick={() => {
-                  playDialTick();
-                  setHandCardFlipped(false);
-                  setSelectedHandIdx((cur) => ((cur ?? 0) + 1) % virtualHand.length);
-                }}
-              >
-                ▶
-              </button>
-              <button
-                type="button"
-                className="dock-btn primary"
-                onClick={() => playFromVirtualHand(selectedHandIdx, 'summon')}
-              >
-                SUMMON
-              </button>
-              {game.id === 'yugioh' && (
+          {/* Whisper-quiet pure-text gesture caption (no box or border) */}
+          {!handCardMenuOpen && !handDeckMenuOpen && !deckSearchOpen && virtualHand.length > 0 && (
+            <p className="virtual-hand-whisper" aria-hidden="true">
+              SWIPE CARD ↑ TO PLAY · TAP TO FLIP · HOLD CARD FOR OPTIONS · TAP OUTSIDE TO CLOSE
+            </p>
+          )}
+
+          {/* Hold-on-Card Sheet inside Virtual Hand */}
+          {handCardMenuOpen && selectedHandCard && selectedHandIdx !== null && (
+            <section
+              className="handheld-popover"
+              aria-label="Hand card actions"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="handheld-popover-head">
+                <strong className="handheld-popover-title">{selectedHandCard.name}</strong>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Close card options"
+                  onClick={() => setHandCardMenuOpen(false)}
+                >
+                  ×
+                </button>
+              </div>
+              <div className="handheld-btn-grid">
+                <button
+                  type="button"
+                  className="dock-btn primary"
+                  onClick={() => {
+                    setHandCardMenuOpen(false);
+                    playFromVirtualHand(selectedHandIdx, 'summon');
+                  }}
+                >
+                  SUMMON / PLAY
+                </button>
+                {game.id === 'yugioh' && (
+                  <button
+                    type="button"
+                    className="dock-btn"
+                    onClick={() => {
+                      setHandCardMenuOpen(false);
+                      playFromVirtualHand(selectedHandIdx, 'set');
+                    }}
+                  >
+                    SET FACE-DOWN
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={handCardFlipped ? 'dock-btn active' : 'dock-btn'}
+                  onClick={() => {
+                    playCardFlip();
+                    setHandCardFlipped((f) => !f);
+                    setHandCardMenuOpen(false);
+                  }}
+                >
+                  {handCardFlipped ? 'SHOW FRONT' : 'FLIP / STATS'}
+                </button>
                 <button
                   type="button"
                   className="dock-btn"
-                  onClick={() => playFromVirtualHand(selectedHandIdx, 'set')}
+                  onClick={() => {
+                    setHandCardMenuOpen(false);
+                    playFromVirtualHand(selectedHandIdx, 'peek');
+                    setVirtualHandOpen(false);
+                  }}
                 >
-                  SET
+                  PRIVATE PEEK
                 </button>
+                <button
+                  type="button"
+                  className="dock-btn ghost"
+                  onClick={() => {
+                    setHandCardMenuOpen(false);
+                    returnHandCardToDeck(selectedHandIdx);
+                  }}
+                >
+                  RETURN TO DECK
+                </button>
+                <button
+                  type="button"
+                  className="dock-btn ghost"
+                  onClick={() => {
+                    setHandCardMenuOpen(false);
+                    playFromVirtualHand(selectedHandIdx, 'discard');
+                  }}
+                >
+                  SEND TO GY
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* Deck Options Sheet inside Virtual Hand (Draw, Shuffle, Tutor, Mulligan, Switch Deck) */}
+          {handDeckMenuOpen && (
+            <section
+              className="handheld-popover"
+              aria-label="Deck options"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="handheld-popover-head">
+                <div className="row-gap" style={{ gap: 8, minWidth: 0 }}>
+                  <strong className="handheld-popover-title">DECK OPTIONS</strong>
+                  <span className="rack-index">
+                    HAND {virtualHand.length} · DECK {virtualPile.length}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Close deck options"
+                  onClick={() => setHandDeckMenuOpen(false)}
+                >
+                  ×
+                </button>
+              </div>
+
+              {(decksForSelectedGame.length > 0 || starterDecksForSelectedGame.length > 0) && (
+                <div className="gallery-menu-section">
+                  <span className="gallery-menu-label">ACTIVE DECK</span>
+                  <select
+                    className="select-input gallery-menu-select"
+                    aria-label="Switch active virtual deck"
+                    value={activeDeck?.gameId === game.id ? activeDeck.id : ''}
+                    onChange={(e) => {
+                      const chosen =
+                        virtualDecks.find((d) => d.id === e.target.value) ??
+                        getStarterDeckById(e.target.value);
+                      if (chosen) {
+                        dealVirtualDeck(chosen, { applyVariant: true });
+                        setHandDeckMenuOpen(false);
+                      }
+                    }}
+                  >
+                    {decksForSelectedGame.length > 0 && (
+                      <optgroup label="Your Decks">
+                        {decksForSelectedGame.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {starterDecksForSelectedGame.length > 0 && (
+                      <optgroup label="Starter Pre-Cons">
+                        {starterDecksForSelectedGame.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                </div>
               )}
-              <button
-                type="button"
-                className={handCardFlipped ? 'dock-btn active' : 'dock-btn'}
-                onClick={() => {
-                  playCardFlip();
-                  setHandCardFlipped((f) => !f);
-                }}
-              >
-                {handCardFlipped ? 'FRONT' : 'FLIP / STATS'}
-              </button>
-              <button
-                type="button"
-                className="dock-btn"
-                onClick={() => {
-                  playFromVirtualHand(selectedHandIdx, 'peek');
-                  setVirtualHandOpen(false);
-                }}
-              >
-                PEEK
-              </button>
-              <button
-                type="button"
-                className="dock-btn ghost"
-                onClick={() => returnHandCardToDeck(selectedHandIdx)}
-                title="Put selected card back into deck and shuffle"
-              >
-                TO DECK
-              </button>
-              <button
-                type="button"
-                className="dock-btn ghost"
-                onClick={() => playFromVirtualHand(selectedHandIdx, 'discard')}
-              >
-                GY
-              </button>
-              <span className="fan-hw-hint">DIAL ↻ · PRESS FLIP · ACT SUMMON</span>
-            </div>
+
+              <div className="handheld-btn-grid">
+                <button
+                  type="button"
+                  className="dock-btn primary"
+                  disabled={virtualPile.length === 0}
+                  onClick={() => {
+                    drawFromVirtualDeck(1);
+                    setHandDeckMenuOpen(false);
+                  }}
+                >
+                  DRAW +1
+                </button>
+                <button
+                  type="button"
+                  className="dock-btn"
+                  disabled={virtualPile.length < 2}
+                  onClick={() => {
+                    shuffleVirtualPile();
+                    setHandDeckMenuOpen(false);
+                  }}
+                >
+                  SHUFFLE
+                </button>
+                <button
+                  type="button"
+                  className={deckSearchOpen ? 'dock-btn active' : 'dock-btn'}
+                  disabled={virtualPile.length === 0}
+                  onClick={() => {
+                    playKeyClick();
+                    setHandDeckMenuOpen(false);
+                    setDeckSearchOpen(true);
+                  }}
+                >
+                  SEARCH / TUTOR
+                </button>
+                {activeDeck && activeDeck.gameId === game.id && (
+                  <button
+                    type="button"
+                    className="dock-btn"
+                    onClick={() => {
+                      dealVirtualDeck(activeDeck);
+                      setHandDeckMenuOpen(false);
+                    }}
+                  >
+                    MULLIGAN
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="dock-btn"
+                  onClick={() => {
+                    setHandDeckMenuOpen(false);
+                    openInGameLibrary('decks');
+                  }}
+                >
+                  BUILD DECK
+                </button>
+                <button
+                  type="button"
+                  className="dock-btn ghost"
+                  onClick={() => {
+                    playKeyClick();
+                    setHandDeckMenuOpen(false);
+                    setVirtualHandOpen(false);
+                  }}
+                >
+                  CLOSE HAND
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* Deck Tutor Search Sheet */}
+          {deckSearchOpen && (
+            <section
+              className="handheld-popover"
+              aria-label="Search remaining deck"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="handheld-popover-head">
+                <strong className="handheld-popover-title">SEARCH DECK ({virtualPile.length})</strong>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Close deck search"
+                  onClick={() => setDeckSearchOpen(false)}
+                >
+                  ×
+                </button>
+              </div>
+              <div className="stack" style={{ gap: 8 }}>
+                <input
+                  type="search"
+                  className="select-input gallery-menu-search"
+                  value={deckSearchQuery}
+                  onChange={(e) => setDeckSearchQuery(e.target.value)}
+                  placeholder="Search card to add to hand (auto-shuffles after)..."
+                  aria-label="Search remaining virtual deck"
+                />
+                <div className="virtual-tutor-list">
+                  {virtualPile
+                    .map((card, idx) => ({ card, idx }))
+                    .filter(({ card }) =>
+                      !deckSearchQuery.trim() ||
+                      card.name.toLowerCase().includes(deckSearchQuery.trim().toLowerCase()),
+                    )
+                    .slice(0, 24)
+                    .map(({ card, idx }) => (
+                      <button
+                        key={`${card.id}-${idx}`}
+                        type="button"
+                        className="chip"
+                        onClick={() => tutorFromVirtualPile(idx)}
+                      >
+                        {card.nfcUid ? '✓ ' : ''}
+                        {card.name}
+                      </button>
+                    ))}
+                </div>
+              </div>
+            </section>
           )}
         </aside>
       )}
