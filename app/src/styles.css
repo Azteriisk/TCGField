@@ -4153,9 +4153,12 @@ dialog.tcg-dialog::backdrop {
 .gallery-menu-select,
 .gallery-menu-search {
   inline-size: 100%;
-  block-size: 44px;
+  min-block-size: 44px;
   min-inline-size: 0;
   flex: 0 0 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .gallery-menu-row > .gallery-menu-select,
@@ -4206,7 +4209,6 @@ dialog.tcg-dialog::backdrop {
   .gallery-menu-search,
   .gallery-chip-select {
     min-block-size: 40px;
-    block-size: 40px;
     font-size: 0.84rem;
   }
 }
