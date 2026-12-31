@@ -1,7 +1,7 @@
 {
   "$schema": "../schema.json",
   "id": "pokemon",
-  "name": "Pokémon TCG",
+  "name": "Pokémon",
   "startingLife": 6,
   "lifeVariants": {
     "standard": 6,

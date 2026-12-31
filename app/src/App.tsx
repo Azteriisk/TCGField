@@ -57,6 +57,7 @@ import {
   HologramStage,
   type ClashVisualSpec,
   type HoloGalleryItem,
+  type HoloGalleryMotion,
   type HoloGallerySpec,
   type HoloHudData,
   type HoloMenuVisual,
@@ -438,12 +439,66 @@ export function App() {
   const [galleryHasMore, setGalleryHasMore] = useState(false);
   const [galleryLoading, setGalleryLoading] = useState(false);
   const [galleryNote, setGalleryNote] = useState<string | null>(null);
-  const [galleryFilterOpen, setGalleryFilterOpen] = useState(false);
+  const [galleryCardMenuOpen, setGalleryCardMenuOpen] = useState(false);
+  const [galleryVoidMenuOpen, setGalleryVoidMenuOpen] = useState(false);
+  const [galleryHintDismissed, setGalleryHintDismissed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('tcgfield.galleryHintSeen.v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [galleryDeckId, setGalleryDeckId] = useState<string>('');
   const galleryReturnScreenRef = useRef<HoloScreen>('start-menu');
-  const galleryWheelLastMsRef = useRef(0);
+  const galleryMotionRef = useRef<HoloGalleryMotion>({
+    pos: 0,
+    vel: 0,
+    dragging: false,
+    targetIndex: 0,
+    lastReportedIndex: 0,
+  });
+  const galleryHoldTimerRef = useRef<number | null>(null);
+  const galleryGestureRef = useRef<{
+    x: number;
+    y: number;
+    startPos: number;
+    samples: Array<{ x: number; t: number }>;
+    moved: boolean;
+    holdFired: boolean;
+    wasCoasting: boolean;
+    hitZone: 'center-card' | 'left-card' | 'right-card' | 'void';
+  } | null>(null);
+  const galleryMenuOpenRef = useRef(false);
+  galleryMenuOpenRef.current = galleryCardMenuOpen || galleryVoidMenuOpen;
+  const dismissGalleryHint = useCallback(() => {
+    setGalleryHintDismissed((prev) => {
+      if (prev) return prev;
+      try {
+        window.localStorage.setItem('tcgfield.galleryHintSeen.v1', '1');
+      } catch {
+        // ignore storage errors
+      }
+      return true;
+    });
+  }, []);
+  const closeGalleryMenus = useCallback(() => {
+    setGalleryCardMenuOpen(false);
+    setGalleryVoidMenuOpen(false);
+  }, []);
+  const resetGalleryScroll = useCallback((idx = 0) => {
+    galleryMotionRef.current = {
+      pos: idx,
+      vel: 0,
+      dragging: false,
+      targetIndex: idx,
+      lastReportedIndex: idx,
+    };
+    setLibGalleryIndex(idx);
+  }, []);
   const openAdvancedLibrary = useCallback((tab: 'collection' | 'catalog' | 'decks') => {
     playKeyClick();
+    setGalleryCardMenuOpen(false);
+    setGalleryVoidMenuOpen(false);
     setDialogLibraryTab(tab);
     setLibraryOpen(true);
   }, []);
@@ -454,12 +509,13 @@ export function App() {
         holoScreenRef.current === 'holo-library-action' ? 'start-menu' : holoScreenRef.current;
     }
     setGallerySource(tab);
-    setLibGalleryIndex(0);
+    resetGalleryScroll(0);
     setCardFlipped(false);
     setInspectScroll(0);
-    setGalleryFilterOpen(false);
+    setGalleryCardMenuOpen(false);
+    setGalleryVoidMenuOpen(false);
     setHoloScreen('holo-library');
-  }, []);
+  }, [resetGalleryScroll]);
   const [exitOpen, setExitOpen] = useState(false);
   const [gameBuilderOpen, setGameBuilderOpen] = useState(false);
   const [editingGame, setEditingGame] = useState<GameConfig | null>(null);
@@ -1808,9 +1864,19 @@ export function App() {
   }, [closeHandheldPopovers, controlsVisible, holoScreen, mirrorMode, virtualHandOpen]);
 
   useEffect(() => {
+    if (holoScreen !== 'holo-library' || controlsVisible) {
+      closeGalleryMenus();
+    }
+  }, [closeGalleryMenus, controlsVisible, holoScreen]);
+
+  useEffect(() => {
     if (singleTapTimerRef.current !== null) {
       window.clearTimeout(singleTapTimerRef.current);
       singleTapTimerRef.current = null;
+    }
+    if (galleryHoldTimerRef.current !== null) {
+      window.clearTimeout(galleryHoldTimerRef.current);
+      galleryHoldTimerRef.current = null;
     }
   }, [holoScreen]);
 
@@ -2091,7 +2157,11 @@ export function App() {
           holoConfirmRef.current?.();
         } else if (ev.key === 'Backspace' || ev.key === 'Escape') {
           ev.preventDefault();
-          holoBackRef.current?.();
+          if (holoScreenRef.current === 'holo-library' && galleryMenuOpenRef.current) {
+            closeGalleryMenus();
+          } else {
+            holoBackRef.current?.();
+          }
         } else if (ev.key === 'f' || ev.key === 'F') {
           holoFlipRef.current?.();
         } else if (cardFlippedRef.current && ev.key === 'ArrowDown') {
@@ -2472,12 +2542,12 @@ export function App() {
       setGalleryPage(1);
       setGalleryHasMore(false);
       setGalleryNote(null);
-      setLibGalleryIndex(0);
+      resetGalleryScroll(0);
       setCardFlipped(false);
       setInspectScroll(0);
       setGalleryDeckId('');
     }
-  }, [game.cardSource.type, game.id]);
+  }, [game.cardSource.type, game.id, resetGalleryScroll]);
 
   // Debounced live API fetch for the in-game 3D Catalog
   useEffect(() => {
@@ -2560,7 +2630,13 @@ export function App() {
           effects: c.effects,
           source: c.source,
         };
-        return { id: c.id, card, ownedNfc: Boolean(ownedHit || c.nfcUid), deckCount: cnt };
+        return {
+          id: c.id,
+          card,
+          ownedNfc: Boolean(ownedHit || c.nfcUid),
+          ownedCount: ownedHit?.nfcUids.length ?? (c.nfcUid ? 1 : 0),
+          deckCount: cnt,
+        };
       });
     }
 
@@ -2584,6 +2660,7 @@ export function App() {
             id: c.id,
             card,
             ownedNfc: c.nfcUids.length > 0,
+            ownedCount: c.nfcUids.length,
             deckCount: cnt,
           };
         });
@@ -2613,6 +2690,7 @@ export function App() {
           id: e.cardId,
           card,
           ownedNfc: Boolean(ownedHit),
+          ownedCount: ownedHit?.nfcUids.length ?? 0,
           deckCount: e.count,
         };
       });
@@ -2771,13 +2849,56 @@ export function App() {
     handleSummon(player, card);
   }, [activeGalleryItem, game.cardSource.type, handleSummon, player]);
 
-  const updateGalleryFilters = useCallback((patch: Partial<CatalogFilters>) => {
-    setGalleryFilters((prev) => ({ ...prev, ...patch }));
-    setGalleryPage(1);
-    setLibGalleryIndex(0);
-    setCardFlipped(false);
-    setInspectScroll(0);
+  const updateGalleryFilters = useCallback(
+    (patch: Partial<CatalogFilters>) => {
+      setGalleryFilters((prev) => ({ ...prev, ...patch }));
+      setGalleryPage(1);
+      resetGalleryScroll(0);
+      setCardFlipped(false);
+      setInspectScroll(0);
+    },
+    [resetGalleryScroll],
+  );
+
+  const glideGalleryTo = useCallback(
+    (idx: number) => {
+      if (galleryItems.length === 0) return;
+      const clamped = Math.max(0, Math.min(galleryItems.length - 1, idx));
+      const m = galleryMotionRef.current;
+      m.vel = 0;
+      m.dragging = false;
+      m.targetIndex = clamped;
+      setCardFlipped(false);
+      setInspectScroll(0);
+    },
+    [galleryItems.length],
+  );
+
+  const handleGalleryIndexChange = useCallback((idx: number) => {
+    playDialTick();
+    setLibGalleryIndex((prev) => {
+      if (prev !== idx) {
+        setCardFlipped(false);
+        setInspectScroll(0);
+      }
+      return idx;
+    });
   }, []);
+
+  const classifyGalleryHit = useCallback(
+    (clientX: number, clientY: number): 'center-card' | 'left-card' | 'right-card' | 'void' => {
+      if (galleryItems.length === 0) return 'void';
+      const rx = clientX / Math.max(1, window.innerWidth);
+      const ry = clientY / Math.max(1, window.innerHeight);
+      if (rx >= 0.28 && rx <= 0.72 && ry >= 0.10 && ry <= 0.90) return 'center-card';
+      if (rx >= 0.04 && rx < 0.28 && ry >= 0.16 && ry <= 0.84 && safeGalleryIdx > 0) return 'left-card';
+      if (rx > 0.72 && rx <= 0.96 && ry >= 0.16 && ry <= 0.84 && safeGalleryIdx < galleryItems.length - 1) {
+        return 'right-card';
+      }
+      return 'void';
+    },
+    [galleryItems.length, safeGalleryIdx],
+  );
 
   const gallerySpec = useMemo<HoloGallerySpec | null>(() => {
     if (holoScreen !== 'holo-library') return null;
@@ -3103,7 +3224,11 @@ export function App() {
         if (cardFlipped) {
           setInspectScroll((s) => Math.max(0, Math.min(1, s + d * 0.18)));
         } else if (galleryItems.length > 0) {
-          setLibGalleryIndex((i) => Math.max(0, Math.min(galleryItems.length - 1, i + d)));
+          const cur =
+            galleryMotionRef.current.targetIndex !== null
+              ? galleryMotionRef.current.targetIndex
+              : Math.round(galleryMotionRef.current.pos);
+          glideGalleryTo(cur + d);
         }
       } else if (holoScreen === 'holo-library-action') {
         setLibActionIndex((i) => (i + d + 5) % 5);
@@ -3111,7 +3236,7 @@ export function App() {
         setMenuIndex((i) => (i + d + 10) % 10);
       }
     },
-    [allGames, cardFlipped, formatOptions.length, galleryItems.length, holoScreen, selectedGameId],
+    [allGames, cardFlipped, formatOptions.length, galleryItems.length, glideGalleryTo, holoScreen, selectedGameId],
   );
 
   const handleHoloBack = useCallback(() => {
@@ -3133,7 +3258,7 @@ export function App() {
       setMenuIndex(0);
       setHoloScreen('select-format');
     } else if (holoScreen === 'holo-library') {
-      setGalleryFilterOpen(false);
+      closeGalleryMenus();
       setHoloScreen(galleryReturnScreenRef.current || 'start-menu');
     } else if (holoScreen === 'holo-library-action') {
       setHoloScreen('holo-library');
@@ -3141,7 +3266,7 @@ export function App() {
       setMenuIndex(0);
       setHoloScreen('start-menu');
     }
-  }, [holoScreen, playScope]);
+  }, [closeGalleryMenus, holoScreen, playScope]);
 
   const handleHoloFlip = useCallback(() => {
     if (holoScreen === 'holo-library') {
@@ -4235,10 +4360,35 @@ export function App() {
         'arena',
         arenaShake ? 'shake' : '',
         handActiveInDuel ? 'arena-hand-dim' : '',
+        holoScreen === 'holo-library' ? 'arena-gallery-mode' : '',
         mirrorMode === 'none' && controlsVisible ? 'controls-open-flat' : '',
       ]
         .filter(Boolean)
         .join(' ')}
+      onContextMenu={(e) => {
+        if (holoScreen !== 'holo-library') return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('.gallery-hold-menu') || target?.closest('dialog')) return;
+        e.preventDefault();
+        playKeyClick();
+        dismissGalleryHint();
+        const zone = classifyGalleryHit(e.clientX, e.clientY);
+        if (zone === 'center-card') {
+          setGalleryVoidMenuOpen(false);
+          setGalleryCardMenuOpen(true);
+        } else if (zone === 'left-card') {
+          glideGalleryTo(safeGalleryIdx - 1);
+          setGalleryVoidMenuOpen(false);
+          setGalleryCardMenuOpen(true);
+        } else if (zone === 'right-card') {
+          glideGalleryTo(safeGalleryIdx + 1);
+          setGalleryVoidMenuOpen(false);
+          setGalleryCardMenuOpen(true);
+        } else {
+          setGalleryCardMenuOpen(false);
+          setGalleryVoidMenuOpen(true);
+        }
+      }}
       onPointerDown={(e) => {
         const target = e.target as HTMLElement | null;
         if (
@@ -4251,23 +4401,124 @@ export function App() {
           target?.closest('.handheld-popover') ||
           target?.closest('.handheld-reaction-bar') ||
           target?.closest('.handheld-gesture-hint') ||
-          target?.closest('.holo-gallery-topbar') ||
-          target?.closest('.holo-gallery-filters') ||
-          target?.closest('.holo-gallery-rail') ||
+          target?.closest('.gallery-hold-menu') ||
+          target?.closest('.gallery-empty-pill') ||
           target?.closest('dialog')
         ) {
           arenaPointerStartRef.current = null;
           arenaScrollDragRef.current = null;
+          galleryGestureRef.current = null;
           return;
         }
+
+        if (holoScreen === 'holo-library') {
+          if (galleryHoldTimerRef.current !== null) {
+            window.clearTimeout(galleryHoldTimerRef.current);
+            galleryHoldTimerRef.current = null;
+          }
+          if (galleryCardMenuOpen || galleryVoidMenuOpen) {
+            arenaPointerStartRef.current = { x: e.clientX, y: e.clientY, t: Date.now() };
+            galleryGestureRef.current = null;
+            return;
+          }
+          const m = galleryMotionRef.current;
+          const wasCoasting = Math.abs(m.vel) > 0.5;
+          m.vel = 0;
+          m.targetIndex = null;
+          const hitZone = classifyGalleryHit(e.clientX, e.clientY);
+          const nowPerf = performance.now();
+          const gesture = {
+            x: e.clientX,
+            y: e.clientY,
+            startPos: m.pos,
+            samples: [{ x: e.clientX, t: nowPerf }],
+            moved: false,
+            holdFired: false,
+            wasCoasting,
+            hitZone,
+          };
+          galleryGestureRef.current = gesture;
+          arenaScrollDragRef.current = cardFlipped ? { lastY: e.clientY, moved: false } : null;
+
+          galleryHoldTimerRef.current = window.setTimeout(() => {
+            galleryHoldTimerRef.current = null;
+            if (galleryGestureRef.current !== gesture || gesture.moved) return;
+            gesture.holdFired = true;
+            m.dragging = false;
+            m.vel = 0;
+            playKeyClick();
+            dismissGalleryHint();
+            if (gesture.hitZone === 'center-card') {
+              setGalleryVoidMenuOpen(false);
+              setGalleryCardMenuOpen(true);
+            } else if (gesture.hitZone === 'left-card') {
+              glideGalleryTo(safeGalleryIdx - 1);
+              setGalleryVoidMenuOpen(false);
+              setGalleryCardMenuOpen(true);
+            } else if (gesture.hitZone === 'right-card') {
+              glideGalleryTo(safeGalleryIdx + 1);
+              setGalleryVoidMenuOpen(false);
+              setGalleryCardMenuOpen(true);
+            } else {
+              setGalleryCardMenuOpen(false);
+              setGalleryVoidMenuOpen(true);
+            }
+          }, 380);
+          return;
+        }
+
         arenaPointerStartRef.current = { x: e.clientX, y: e.clientY, t: Date.now() };
-        if ((holoScreen === 'duel' || holoScreen === 'holo-library') && cardFlipped) {
+        if (holoScreen === 'duel' && cardFlipped) {
           arenaScrollDragRef.current = { lastY: e.clientY, moved: false };
         } else {
           arenaScrollDragRef.current = null;
         }
       }}
       onPointerMove={(e) => {
+        if (holoScreen === 'holo-library' && galleryGestureRef.current) {
+          const g = galleryGestureRef.current;
+          const dx = e.clientX - g.x;
+          const dy = e.clientY - g.y;
+          if (Math.hypot(dx, dy) > 10 && galleryHoldTimerRef.current !== null) {
+            window.clearTimeout(galleryHoldTimerRef.current);
+            galleryHoldTimerRef.current = null;
+          }
+          if (cardFlipped && arenaScrollDragRef.current && Math.abs(dy) >= Math.abs(dx)) {
+            const sdy = e.clientY - arenaScrollDragRef.current.lastY;
+            if (Math.abs(sdy) > 3) {
+              arenaScrollDragRef.current.moved = true;
+              g.moved = true;
+              arenaScrollDragRef.current.lastY = e.clientY;
+              setInspectScroll((s) => Math.max(0, Math.min(1, s - sdy / 220)));
+            }
+            return;
+          }
+          if (
+            !cardFlipped &&
+            !g.holdFired &&
+            galleryItems.length > 0 &&
+            (Math.abs(dx) > 8 || galleryMotionRef.current.dragging)
+          ) {
+            g.moved = true;
+            const m = galleryMotionRef.current;
+            m.dragging = true;
+            m.targetIndex = null;
+            const cardPx = Math.max(115, Math.min(240, window.innerWidth * 0.25));
+            const maxIdx = Math.max(0, galleryItems.length - 1);
+            let nextPos = g.startPos - dx / cardPx;
+            if (nextPos < 0) nextPos *= 0.28;
+            else if (nextPos > maxIdx) nextPos = maxIdx + (nextPos - maxIdx) * 0.28;
+            m.pos = nextPos;
+            const nowPerf = performance.now();
+            g.samples.push({ x: e.clientX, t: nowPerf });
+            while (g.samples.length > 2 && nowPerf - g.samples[0].t > 95) {
+              g.samples.shift();
+            }
+            dismissGalleryHint();
+          }
+          return;
+        }
+
         const drag = arenaScrollDragRef.current;
         if (!drag || !cardFlipped) return;
         const dy = e.clientY - drag.lastY;
@@ -4277,7 +4528,67 @@ export function App() {
           setInspectScroll((s) => Math.max(0, Math.min(1, s - dy / 220)));
         }
       }}
+      onPointerCancel={() => {
+        if (galleryHoldTimerRef.current !== null) {
+          window.clearTimeout(galleryHoldTimerRef.current);
+          galleryHoldTimerRef.current = null;
+        }
+        galleryGestureRef.current = null;
+        galleryMotionRef.current.dragging = false;
+        arenaPointerStartRef.current = null;
+        arenaScrollDragRef.current = null;
+      }}
       onPointerUp={(e) => {
+        if (galleryHoldTimerRef.current !== null) {
+          window.clearTimeout(galleryHoldTimerRef.current);
+          galleryHoldTimerRef.current = null;
+        }
+        if (holoScreen === 'holo-library') {
+          const start = arenaPointerStartRef.current;
+          arenaPointerStartRef.current = null;
+          arenaScrollDragRef.current = null;
+          if (galleryCardMenuOpen || galleryVoidMenuOpen) {
+            if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 18) {
+              closeGalleryMenus();
+            }
+            galleryGestureRef.current = null;
+            return;
+          }
+          const g = galleryGestureRef.current;
+          galleryGestureRef.current = null;
+          if (!g || g.holdFired) return;
+          const m = galleryMotionRef.current;
+          if (m.dragging) {
+            m.dragging = false;
+            const first = g.samples[0];
+            const last = g.samples[g.samples.length - 1];
+            const dtMs = last.t - first.t;
+            const cardPx = Math.max(115, Math.min(240, window.innerWidth * 0.25));
+            if (dtMs >= 12) {
+              const rawVel = -((last.x - first.x) / cardPx) / (dtMs / 1000);
+              const clampedVel = Math.max(-24, Math.min(24, rawVel));
+              m.vel = Math.abs(clampedVel) < 0.55 ? 0 : clampedVel;
+            } else {
+              m.vel = 0;
+            }
+            return;
+          }
+          if (g.moved || g.wasCoasting) return;
+          if (Math.hypot(e.clientX - g.x, e.clientY - g.y) < 18) {
+            if (g.hitZone === 'center-card') {
+              playCardFlip();
+              setCardFlipped((f) => !f);
+              setInspectScroll(0);
+              dismissGalleryHint();
+            } else if (g.hitZone === 'left-card') {
+              glideGalleryTo(safeGalleryIdx - 1);
+            } else if (g.hitZone === 'right-card') {
+              glideGalleryTo(safeGalleryIdx + 1);
+            }
+          }
+          return;
+        }
+
         const drag = arenaScrollDragRef.current;
         arenaScrollDragRef.current = null;
         const start = arenaPointerStartRef.current;
@@ -4309,19 +4620,7 @@ export function App() {
           arenaLastTapRef.current = null;
           return;
         }
-        // Direct tap on 3D Console Menus or 3D Gallery (left=prev, center=select/flip, right=next)
-        if (holoScreen === 'holo-library' && Math.hypot(dx, dy) < 18) {
-          const ratio = e.clientX / Math.max(1, window.innerWidth);
-          if (ratio < 0.28) handleHoloDial(-1);
-          else if (ratio > 0.72) handleHoloDial(1);
-          else {
-            playCardFlip();
-            setCardFlipped((f) => !f);
-            setInspectScroll(0);
-          }
-          arenaLastTapRef.current = null;
-          return;
-        }
+        // Direct tap on 3D Console Menus (left=prev, center=select, right=next)
         if (holoScreen !== 'duel' && Math.hypot(dx, dy) < 18) {
           const ratio = e.clientX / Math.max(1, window.innerWidth);
           if (ratio < 0.28) handleHoloDial(-1);
@@ -4350,7 +4649,7 @@ export function App() {
           }
           arenaLastTapRef.current = null;
           dismissTouchHint();
-          if (holoScreen === 'duel' || holoScreen === 'holo-library') {
+          if (holoScreen === 'duel') {
             playCardFlip();
             setCardFlipped((f) => !f);
             setInspectScroll(0);
@@ -4382,14 +4681,13 @@ export function App() {
         }
       }}
       onWheel={(e) => {
-        if (holoScreen === 'holo-library' && !cardFlipped) {
-          const now = performance.now();
-          if (now - galleryWheelLastMsRef.current > 140) {
-            const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-            if (Math.abs(delta) > 6) {
-              galleryWheelLastMsRef.current = now;
-              handleHoloDial(delta > 0 ? 1 : -1);
-            }
+        if (holoScreen === 'holo-library' && !cardFlipped && galleryItems.length > 0) {
+          const m = galleryMotionRef.current;
+          m.targetIndex = null;
+          const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+          if (Math.abs(delta) > 2) {
+            m.vel = Math.max(-18, Math.min(18, m.vel + (delta / 90) * 3.4));
+            dismissGalleryHint();
           }
           return;
         }
@@ -4436,6 +4734,8 @@ export function App() {
           statMods={holoScreen === 'duel' ? stageStatMods : null}
           menuVisual={activeMenuVisual}
           gallery={gallerySpec}
+          galleryMotionRef={galleryMotionRef}
+          onGalleryIndexChange={handleGalleryIndexChange}
           showScoreHud={holoScreen === 'duel'}
           playingCardTheme={playingCardTheme}
           onVisualTierChange={(_, corsUrl) => {
@@ -5693,432 +5993,529 @@ export function App() {
           </button>
         )}
 
-      {/* In-Game 3D Floating Card Library Controls (diegetic translucent glass over WebGL ribbon) */}
-      {holoScreen === 'holo-library' && !controlsVisible && mirrorMode === 'none' && (
+      {/* Pure Void 3D Card Library — zero persistent top/bottom bars; hold card or void for options */}
+      {holoScreen === 'holo-library' && !controlsVisible && (
         <>
-          <div className="holo-gallery-topbar" role="toolbar" aria-label="In-game 3D card library controls">
-            <div className="rail-group" role="group" aria-label="Library source">
-              <button
-                type="button"
-                className="rail-btn"
-                aria-pressed={gallerySource === 'catalog'}
-                onClick={() => {
-                  playKeyClick();
-                  setGallerySource('catalog');
-                  setLibGalleryIndex(0);
-                  setCardFlipped(false);
-                }}
-              >
-                ALL
-              </button>
-              <button
-                type="button"
-                className="rail-btn"
-                aria-pressed={gallerySource === 'collection'}
-                onClick={() => {
-                  playKeyClick();
-                  setGallerySource('collection');
-                  setLibGalleryIndex(0);
-                  setCardFlipped(false);
-                }}
-              >
-                MY CARDS
-              </button>
-              {game.cardSource.type !== 'playing-cards' && (
+          {!galleryHintDismissed &&
+            !galleryCardMenuOpen &&
+            !galleryVoidMenuOpen &&
+            galleryItems.length > 0 &&
+            mirrorMode === 'none' && (
+              <div className="handheld-gesture-hint" role="note">
+                <span>SWIPE TO SCROLL · TAP CARD TO FLIP · HOLD CARD OR VOID FOR MENU</span>
                 <button
                   type="button"
-                  className="rail-btn"
-                  aria-pressed={gallerySource === 'decks'}
-                  onClick={() => {
-                    playKeyClick();
-                    setGallerySource('decks');
-                    setLibGalleryIndex(0);
-                    setCardFlipped(false);
-                  }}
+                  aria-label="Dismiss gallery gesture hint"
+                  onClick={dismissGalleryHint}
                 >
-                  DECKS
+                  ×
                 </button>
-              )}
-            </div>
-
-            <select
-              className="select-input gallery-compact-select"
-              aria-label="Select game"
-              value={game.id}
-              onChange={(e) => {
-                playKeyClick();
-                setSelectedGameId(e.target.value);
-                setSelectedVariant(getDefaultVariant(e.target.value));
-              }}
-            >
-              {allGames.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name}
-                </option>
-              ))}
-            </select>
-
-            <input
-              type="search"
-              className="select-input gallery-compact-search"
-              aria-label="Search cards"
-              placeholder="Search cards…"
-              value={galleryFilters.query}
-              onChange={(e) => updateGalleryFilters({ query: e.target.value })}
-            />
-
-            {gallerySource === 'decks' && game.cardSource.type !== 'playing-cards' && (
-              <>
-                <select
-                  className="select-input gallery-compact-select"
-                  aria-label="Select deck"
-                  value={activeGalleryDeck?.id ?? ''}
-                  onChange={(e) => {
-                    playKeyClick();
-                    setGalleryDeckId(e.target.value);
-                    setActiveDeckId(e.target.value);
-                    setLibGalleryIndex(0);
-                  }}
-                >
-                  {decksForSelectedGame.length > 0 && (
-                    <optgroup label="Your Decks">
-                      {decksForSelectedGame.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {starterDecksForSelectedGame.length > 0 && (
-                    <optgroup label="Starter Pre-Cons">
-                      {starterDecksForSelectedGame.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.name}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
-                <button
-                  type="button"
-                  className="rail-btn"
-                  onClick={() => {
-                    void createVirtualDeck(game.id, `${game.name} Deck ${decksForSelectedGame.length + 1}`).then(
-                      async (created) => {
-                        await refreshVirtualDecks();
-                        setGalleryDeckId(created.id);
-                        setActiveDeckId(created.id);
-                        flashHoloCallout('NEW DECK READY', '#A855F7', 950);
-                      },
-                    );
-                  }}
-                >
-                  + NEW
-                </button>
-              </>
+              </div>
             )}
 
-            <button
-              type="button"
-              className="rail-btn"
-              aria-expanded={galleryFilterOpen}
-              onClick={() => {
-                playKeyClick();
-                setGalleryFilterOpen((v) => !v);
-              }}
-            >
-              {game.cardSource.type === 'playing-cards' ? 'THEMES ▾' : 'FILTER ▾'}
-            </button>
-          </div>
-
-          {galleryFilterOpen && (
-            <div className="holo-gallery-filters" role="group" aria-label="Card filters">
-              {game.cardSource.type === 'ygoprodeck' && (
-                <>
-                  <select
-                    className="select-input gallery-chip-select"
-                    aria-label="Filter by Yu-Gi-Oh type"
-                    value={galleryFilters.ygoType ?? ''}
-                    onChange={(e) => updateGalleryFilters({ ygoType: e.target.value || undefined })}
-                  >
-                    <option value="">All Types</option>
-                    {YGO_TYPES.map((t) => (
-                      <option key={t} value={t}>{t}</option>
-                    ))}
-                  </select>
-                  <select
-                    className="select-input gallery-chip-select"
-                    aria-label="Filter by Yu-Gi-Oh attribute"
-                    value={galleryFilters.ygoAttribute ?? ''}
-                    onChange={(e) => updateGalleryFilters({ ygoAttribute: e.target.value || undefined })}
-                  >
-                    <option value="">All Attrs</option>
-                    {YGO_ATTRIBUTES.map((a) => (
-                      <option key={a} value={a}>{a}</option>
-                    ))}
-                  </select>
-                  <select
-                    className="select-input gallery-chip-select"
-                    aria-label="Sort Yu-Gi-Oh cards"
-                    value={galleryFilters.sort}
-                    onChange={(e) => updateGalleryFilters({ sort: e.target.value })}
-                  >
-                    {YGO_SORTS.map((s) => (
-                      <option key={s.id} value={s.id}>{s.label}</option>
-                    ))}
-                  </select>
-                </>
+          {galleryItems.length === 0 && !galleryVoidMenuOpen && (
+            <div className="gallery-empty-pill" role="status">
+              <span>
+                {galleryLoading
+                  ? 'Loading 3D cards…'
+                  : galleryNote
+                    ? galleryNote
+                    : gallerySource === 'collection'
+                      ? 'No saved cards yet — hold background to switch view'
+                      : gallerySource === 'decks'
+                        ? 'Deck is empty — hold background to browse All Cards'
+                        : 'No matching cards — hold background to adjust filters'}
+              </span>
+              {!galleryLoading && (
+                <button
+                  type="button"
+                  className="rail-btn"
+                  onClick={() => {
+                    playKeyClick();
+                    setGalleryVoidMenuOpen(true);
+                  }}
+                >
+                  OPTIONS
+                </button>
               )}
-
-              {game.cardSource.type === 'scryfall' && (
-                <>
-                  {MTG_COLORS.map((c) => {
-                    const active = galleryFilters.mtgColors?.includes(c.id) ?? false;
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        className="rail-btn"
-                        aria-pressed={active}
-                        onClick={() => {
-                          const prev = galleryFilters.mtgColors ?? [];
-                          const next = active ? prev.filter((x) => x !== c.id) : [...prev, c.id];
-                          updateGalleryFilters({ mtgColors: next });
-                        }}
-                      >
-                        {c.label}
-                      </button>
-                    );
-                  })}
-                  <select
-                    className="select-input gallery-chip-select"
-                    aria-label="Filter by MTG type"
-                    value={galleryFilters.mtgType ?? ''}
-                    onChange={(e) => updateGalleryFilters({ mtgType: e.target.value || undefined })}
-                  >
-                    <option value="">All Types</option>
-                    {MTG_TYPES.map((t) => (
-                      <option key={t} value={t}>{t}</option>
-                    ))}
-                  </select>
-                  <select
-                    className="select-input gallery-chip-select"
-                    aria-label="Sort MTG cards"
-                    value={galleryFilters.sort}
-                    onChange={(e) => updateGalleryFilters({ sort: e.target.value })}
-                  >
-                    {MTG_SORTS.map((s) => (
-                      <option key={s.id} value={s.id}>{s.label}</option>
-                    ))}
-                  </select>
-                </>
-              )}
-
-              {game.cardSource.type === 'pokemontcg' && (
-                <>
-                  <select
-                    className="select-input gallery-chip-select"
-                    aria-label="Filter by Pokémon supertype"
-                    value={galleryFilters.pkmnSupertype ?? ''}
-                    onChange={(e) => updateGalleryFilters({ pkmnSupertype: e.target.value || undefined })}
-                  >
-                    <option value="">All Categories</option>
-                    {PKMN_SUPERTYPES.map((t) => (
-                      <option key={t} value={t}>{t}</option>
-                    ))}
-                  </select>
-                  <select
-                    className="select-input gallery-chip-select"
-                    aria-label="Filter by Pokémon energy type"
-                    value={galleryFilters.pkmnType ?? ''}
-                    onChange={(e) => updateGalleryFilters({ pkmnType: e.target.value || undefined })}
-                  >
-                    <option value="">All Types</option>
-                    {PKMN_TYPES.map((t) => (
-                      <option key={t} value={t}>{t}</option>
-                    ))}
-                  </select>
-                  <select
-                    className="select-input gallery-chip-select"
-                    aria-label="Filter by Pokémon stage"
-                    value={galleryFilters.pkmnSubtype ?? ''}
-                    onChange={(e) => updateGalleryFilters({ pkmnSubtype: e.target.value || undefined })}
-                  >
-                    <option value="">All Stages</option>
-                    {PKMN_SUBTYPES.map((t) => (
-                      <option key={t} value={t}>{t}</option>
-                    ))}
-                  </select>
-                  <select
-                    className="select-input gallery-chip-select"
-                    aria-label="Sort Pokémon cards"
-                    value={galleryFilters.sort}
-                    onChange={(e) => updateGalleryFilters({ sort: e.target.value })}
-                  >
-                    {PKMN_SORTS.map((s) => (
-                      <option key={s.id} value={s.id}>{s.label}</option>
-                    ))}
-                  </select>
-                </>
-              )}
-
-              {game.cardSource.type === 'playing-cards' && (
-                <>
-                  <select
-                    className="select-input gallery-chip-select"
-                    aria-label="Filter by suit"
-                    value={galleryFilters.pcSuit ?? ''}
-                    onChange={(e) => updateGalleryFilters({ pcSuit: e.target.value || undefined })}
-                  >
-                    <option value="">All Suits</option>
-                    {PC_SUITS.map((s) => (
-                      <option key={s} value={s}>{s}</option>
-                    ))}
-                  </select>
-                  {PLAYING_CARD_THEMES.map((th) => (
-                    <button
-                      key={th.id}
-                      type="button"
-                      className="rail-btn"
-                      aria-pressed={playingCardTheme.id === th.id}
-                      onClick={() => {
-                        playKeyClick();
-                        updatePlayingCardTheme(th);
-                      }}
-                    >
-                      {th.name}
-                    </button>
-                  ))}
-                </>
-              )}
-
-              <button
-                type="button"
-                className="rail-btn"
-                onClick={() => updateGalleryFilters(createDefaultCatalogFilters(game.cardSource.type))}
-              >
-                CLEAR
-              </button>
             </div>
           )}
 
-          <div className="holo-gallery-status" role="status">
-            {galleryLoading
-              ? 'Loading 3D cards…'
-              : galleryNote
-                ? galleryNote
-                : activeGalleryItem
-                  ? `${activeGalleryItem.card.name}${activeGalleryItem.ownedNfc ? ' · NFC OWNED' : ''}${(activeGalleryItem.deckCount ?? 0) > 0 ? ` · ×${activeGalleryItem.deckCount} IN DECK` : ''}`
-                  : gallerySource === 'collection'
-                    ? 'No saved cards yet — browse ALL or tag an NFC card'
-                    : gallerySource === 'decks'
-                      ? 'Deck empty — switch to ALL and tap + DECK'
-                      : 'No matching cards found'}
-          </div>
-
-          <div className="holo-gallery-rail" role="toolbar" aria-label="3D card library actions">
-            <div className="rail-group" role="group" aria-label="Browse cards">
-              <button
-                type="button"
-                className="rail-btn"
-                aria-label="Previous card"
-                onClick={() => handleHoloDial(-1)}
-              >
-                ◀
-              </button>
-              <span className="gallery-count-label">
-                {galleryItems.length > 0 ? `${safeGalleryIdx + 1}/${galleryItems.length}` : '0/0'}
-              </span>
-              <button
-                type="button"
-                className="rail-btn"
-                aria-label="Next card"
-                onClick={() => handleHoloDial(1)}
-              >
-                ▶
-              </button>
-            </div>
-
-            <span className="rail-sep" role="separator" aria-orientation="vertical" />
-
-            <div className="rail-group" role="group" aria-label="Card actions">
-              <button
-                type="button"
-                className="rail-btn"
-                aria-pressed={cardFlipped}
-                onClick={() => {
-                  playCardFlip();
-                  setCardFlipped((f) => !f);
-                  setInspectScroll(0);
-                }}
-              >
-                {cardFlipped ? 'FRONT' : 'FLIP'}
-              </button>
-              <button
-                type="button"
-                className="rail-btn primary"
-                aria-disabled={!activeGalleryItem}
-                onClick={() => void handleGallerySummonActive()}
-              >
-                SUMMON
-              </button>
-              {game.cardSource.type !== 'playing-cards' && (
-                <>
-                  {(activeGalleryItem?.deckCount ?? 0) > 0 && (
-                    <button
-                      type="button"
-                      className="rail-btn"
-                      onClick={() => void handleGalleryDeckDelta(-1)}
-                    >
-                      − DECK
-                    </button>
+          {/* Hold-on-Card Options Sheet */}
+          {galleryCardMenuOpen && activeGalleryItem && (
+            <section
+              className="handheld-popover gallery-hold-menu gallery-card-menu"
+              aria-label="Card options"
+            >
+              <div className="handheld-popover-head">
+                <div className="row-gap" style={{ gap: 8, minWidth: 0 }}>
+                  <strong className="handheld-popover-title">{activeGalleryItem.card.name}</strong>
+                  {(activeGalleryItem.deckCount ?? 0) > 0 && (
+                    <span className="rack-index" style={{ color: '#d8b4fe' }}>
+                      ×{activeGalleryItem.deckCount} IN DECK
+                    </span>
                   )}
-                  <button
-                    type="button"
-                    className="rail-btn hand-accent"
-                    aria-disabled={!activeGalleryItem}
-                    onClick={() => void handleGalleryDeckDelta(1)}
-                  >
-                    + DECK{(activeGalleryItem?.deckCount ?? 0) > 0 ? ` (${activeGalleryItem!.deckCount})` : ''}
-                  </button>
-                  {activeGalleryDeck && activeGalleryDeck.entries.length > 0 && (
+                  {(activeGalleryItem.ownedCount ?? 0) > 0 && (
+                    <span className="rack-index" style={{ color: '#6ee7b7' }}>
+                      OWNED ×{activeGalleryItem.ownedCount}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Close card options"
+                  onClick={() => setGalleryCardMenuOpen(false)}
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className="handheld-btn-grid">
+                {game.cardSource.type !== 'playing-cards' && (
+                  <>
                     <button
                       type="button"
-                      className="rail-btn"
+                      className="dock-btn active"
+                      onClick={() => void handleGalleryDeckDelta(1)}
+                    >
+                      + ADD TO DECK
+                      {(activeGalleryItem.deckCount ?? 0) > 0 ? ` (×${activeGalleryItem.deckCount})` : ''}
+                    </button>
+                    {(activeGalleryItem.deckCount ?? 0) > 0 && (
+                      <button
+                        type="button"
+                        className="dock-btn"
+                        onClick={() => void handleGalleryDeckDelta(-1)}
+                      >
+                        − REMOVE FROM DECK
+                      </button>
+                    )}
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="dock-btn primary"
+                  onClick={() => {
+                    setGalleryCardMenuOpen(false);
+                    void handleGallerySummonActive();
+                  }}
+                >
+                  SUMMON TO ARENA
+                </button>
+                <button
+                  type="button"
+                  className="dock-btn"
+                  onClick={() => {
+                    playCardFlip();
+                    setCardFlipped((f) => !f);
+                    setInspectScroll(0);
+                    setGalleryCardMenuOpen(false);
+                  }}
+                >
+                  {cardFlipped ? 'SHOW FRONT' : 'FLIP / STATS'}
+                </button>
+                {game.cardSource.type !== 'playing-cards' &&
+                  activeGalleryDeck &&
+                  activeGalleryDeck.entries.length > 0 && (
+                    <button
+                      type="button"
+                      className="dock-btn"
                       onClick={() => {
+                        setGalleryCardMenuOpen(false);
                         dealVirtualDeck(activeGalleryDeck);
                         setVirtualHandOpen(true);
                         setHoloScreen('duel');
                       }}
                     >
-                      PLAY DECK
+                      PLAY ACTIVE DECK
                     </button>
                   )}
-                </>
-              )}
-              <button
-                type="button"
-                className="rail-btn"
-                aria-disabled={!activeHoloLibCard}
-                onClick={() => {
-                  if (!activeHoloLibCard) return;
-                  playKeyClick();
-                  setPendingNfcAssign(null);
-                  setNfcAssignOpen(true);
-                }}
-              >
-                TAG NFC
-              </button>
-              <button
-                type="button"
-                className="rail-btn"
-                title="Open advanced bulk deck import & card studio"
-                onClick={() => openAdvancedLibrary(gallerySource)}
-              >
-                ADV
-              </button>
-            </div>
-          </div>
+                <button
+                  type="button"
+                  className="dock-btn"
+                  aria-disabled={!activeHoloLibCard}
+                  onClick={() => {
+                    if (!activeHoloLibCard) return;
+                    playKeyClick();
+                    setGalleryCardMenuOpen(false);
+                    setPendingNfcAssign(null);
+                    setNfcAssignOpen(true);
+                  }}
+                >
+                  TAG NFC
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* Hold-on-Background / Void Menu (Switch View, Change Game, Search, Filters) */}
+          {galleryVoidMenuOpen && (
+            <section
+              className="handheld-popover gallery-hold-menu gallery-void-menu"
+              aria-label="Library view and filters"
+            >
+              <div className="handheld-popover-head">
+                <div className="row-gap" style={{ gap: 8, minWidth: 0 }}>
+                  <strong className="handheld-popover-title">LIBRARY & FILTERS</strong>
+                  <span className="rack-index">
+                    {galleryItems.length > 0 ? `${safeGalleryIdx + 1}/${galleryItems.length}` : '0'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Close library menu"
+                  onClick={() => setGalleryVoidMenuOpen(false)}
+                >
+                  ×
+                </button>
+              </div>
+
+              <div className="gallery-menu-section">
+                <span className="gallery-menu-label">VIEW</span>
+                <div className="handheld-btn-grid" role="group" aria-label="Library source">
+                  <button
+                    type="button"
+                    className="dock-btn"
+                    aria-pressed={gallerySource === 'catalog'}
+                    onClick={() => {
+                      playKeyClick();
+                      setGallerySource('catalog');
+                      resetGalleryScroll(0);
+                      setCardFlipped(false);
+                    }}
+                  >
+                    ALL CARDS
+                  </button>
+                  <button
+                    type="button"
+                    className="dock-btn"
+                    aria-pressed={gallerySource === 'collection'}
+                    onClick={() => {
+                      playKeyClick();
+                      setGallerySource('collection');
+                      resetGalleryScroll(0);
+                      setCardFlipped(false);
+                    }}
+                  >
+                    MY CARDS
+                  </button>
+                  {game.cardSource.type !== 'playing-cards' && (
+                    <button
+                      type="button"
+                      className="dock-btn"
+                      aria-pressed={gallerySource === 'decks'}
+                      onClick={() => {
+                        playKeyClick();
+                        setGallerySource('decks');
+                        resetGalleryScroll(0);
+                        setCardFlipped(false);
+                      }}
+                    >
+                      DECKS
+                    </button>
+                  )}
+                </div>
+
+                {gallerySource === 'decks' && game.cardSource.type !== 'playing-cards' && (
+                  <div className="gallery-menu-row">
+                    <select
+                      className="select-input gallery-menu-select"
+                      aria-label="Select deck"
+                      value={activeGalleryDeck?.id ?? ''}
+                      onChange={(e) => {
+                        playKeyClick();
+                        setGalleryDeckId(e.target.value);
+                        setActiveDeckId(e.target.value);
+                        resetGalleryScroll(0);
+                      }}
+                    >
+                      {decksForSelectedGame.length > 0 && (
+                        <optgroup label="Your Decks">
+                          {decksForSelectedGame.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {starterDecksForSelectedGame.length > 0 && (
+                        <optgroup label="Starter Pre-Cons">
+                          {starterDecksForSelectedGame.map((d) => (
+                            <option key={d.id} value={d.id}>
+                              {d.name}
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                    <button
+                      type="button"
+                      className="dock-btn"
+                      onClick={() => {
+                        void createVirtualDeck(
+                          game.id,
+                          `${game.name} Deck ${decksForSelectedGame.length + 1}`,
+                        ).then(async (created) => {
+                          await refreshVirtualDecks();
+                          setGalleryDeckId(created.id);
+                          setActiveDeckId(created.id);
+                          resetGalleryScroll(0);
+                          flashHoloCallout('NEW DECK READY', '#A855F7', 950);
+                        });
+                      }}
+                    >
+                      + NEW DECK
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="gallery-menu-section">
+                <span className="gallery-menu-label">GAME</span>
+                <select
+                  className="select-input gallery-menu-select"
+                  aria-label="Change game"
+                  value={game.id}
+                  onChange={(e) => {
+                    playKeyClick();
+                    setSelectedGameId(e.target.value);
+                    setSelectedVariant(getDefaultVariant(e.target.value));
+                  }}
+                >
+                  {allGames.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="gallery-menu-section">
+                <span className="gallery-menu-label">SEARCH</span>
+                <div className="gallery-menu-row">
+                  <input
+                    type="search"
+                    className="select-input gallery-menu-search"
+                    aria-label="Search cards"
+                    placeholder="Search cards…"
+                    value={galleryFilters.query}
+                    onChange={(e) => updateGalleryFilters({ query: e.target.value })}
+                  />
+                  {galleryFilters.query && (
+                    <button
+                      type="button"
+                      className="dock-btn ghost"
+                      onClick={() => updateGalleryFilters({ query: '' })}
+                    >
+                      CLEAR
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="gallery-menu-section">
+                <span className="gallery-menu-label">
+                  {game.cardSource.type === 'playing-cards' ? 'SUIT & THEME' : 'FILTERS'}
+                </span>
+                <div className="handheld-btn-grid">
+                  {game.cardSource.type === 'ygoprodeck' && (
+                    <>
+                      <select
+                        className="select-input gallery-chip-select"
+                        aria-label="Filter by Yu-Gi-Oh type"
+                        value={galleryFilters.ygoType ?? ''}
+                        onChange={(e) => updateGalleryFilters({ ygoType: e.target.value || undefined })}
+                      >
+                        <option value="">All Types</option>
+                        {YGO_TYPES.map((t) => (
+                          <option key={t} value={t}>{t}</option>
+                        ))}
+                      </select>
+                      <select
+                        className="select-input gallery-chip-select"
+                        aria-label="Filter by Yu-Gi-Oh attribute"
+                        value={galleryFilters.ygoAttribute ?? ''}
+                        onChange={(e) => updateGalleryFilters({ ygoAttribute: e.target.value || undefined })}
+                      >
+                        <option value="">All Attrs</option>
+                        {YGO_ATTRIBUTES.map((a) => (
+                          <option key={a} value={a}>{a}</option>
+                        ))}
+                      </select>
+                      <select
+                        className="select-input gallery-chip-select"
+                        aria-label="Sort Yu-Gi-Oh cards"
+                        value={galleryFilters.sort}
+                        onChange={(e) => updateGalleryFilters({ sort: e.target.value })}
+                      >
+                        {YGO_SORTS.map((s) => (
+                          <option key={s.id} value={s.id}>{s.label}</option>
+                        ))}
+                      </select>
+                    </>
+                  )}
+
+                  {game.cardSource.type === 'scryfall' && (
+                    <>
+                      {MTG_COLORS.map((c) => {
+                        const active = galleryFilters.mtgColors?.includes(c.id) ?? false;
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            className="dock-btn"
+                            aria-pressed={active}
+                            onClick={() => {
+                              const prev = galleryFilters.mtgColors ?? [];
+                              const next = active ? prev.filter((x) => x !== c.id) : [...prev, c.id];
+                              updateGalleryFilters({ mtgColors: next });
+                            }}
+                          >
+                            {c.label}
+                          </button>
+                        );
+                      })}
+                      <select
+                        className="select-input gallery-chip-select"
+                        aria-label="Filter by MTG type"
+                        value={galleryFilters.mtgType ?? ''}
+                        onChange={(e) => updateGalleryFilters({ mtgType: e.target.value || undefined })}
+                      >
+                        <option value="">All Types</option>
+                        {MTG_TYPES.map((t) => (
+                          <option key={t} value={t}>{t}</option>
+                        ))}
+                      </select>
+                      <select
+                        className="select-input gallery-chip-select"
+                        aria-label="Sort MTG cards"
+                        value={galleryFilters.sort}
+                        onChange={(e) => updateGalleryFilters({ sort: e.target.value })}
+                      >
+                        {MTG_SORTS.map((s) => (
+                          <option key={s.id} value={s.id}>{s.label}</option>
+                        ))}
+                      </select>
+                    </>
+                  )}
+
+                  {game.cardSource.type === 'pokemontcg' && (
+                    <>
+                      <select
+                        className="select-input gallery-chip-select"
+                        aria-label="Filter by Pokémon category"
+                        value={galleryFilters.pkmnSupertype ?? ''}
+                        onChange={(e) => updateGalleryFilters({ pkmnSupertype: e.target.value || undefined })}
+                      >
+                        <option value="">All Categories</option>
+                        {PKMN_SUPERTYPES.map((t) => (
+                          <option key={t} value={t}>{t}</option>
+                        ))}
+                      </select>
+                      <select
+                        className="select-input gallery-chip-select"
+                        aria-label="Filter by Pokémon energy type"
+                        value={galleryFilters.pkmnType ?? ''}
+                        onChange={(e) => updateGalleryFilters({ pkmnType: e.target.value || undefined })}
+                      >
+                        <option value="">All Types</option>
+                        {PKMN_TYPES.map((t) => (
+                          <option key={t} value={t}>{t}</option>
+                        ))}
+                      </select>
+                      <select
+                        className="select-input gallery-chip-select"
+                        aria-label="Filter by Pokémon stage"
+                        value={galleryFilters.pkmnSubtype ?? ''}
+                        onChange={(e) => updateGalleryFilters({ pkmnSubtype: e.target.value || undefined })}
+                      >
+                        <option value="">All Stages</option>
+                        {PKMN_SUBTYPES.map((t) => (
+                          <option key={t} value={t}>{t}</option>
+                        ))}
+                      </select>
+                      <select
+                        className="select-input gallery-chip-select"
+                        aria-label="Sort Pokémon cards"
+                        value={galleryFilters.sort}
+                        onChange={(e) => updateGalleryFilters({ sort: e.target.value })}
+                      >
+                        {PKMN_SORTS.map((s) => (
+                          <option key={s.id} value={s.id}>{s.label}</option>
+                        ))}
+                      </select>
+                    </>
+                  )}
+
+                  {game.cardSource.type === 'playing-cards' && (
+                    <>
+                      <select
+                        className="select-input gallery-chip-select"
+                        aria-label="Filter by suit"
+                        value={galleryFilters.pcSuit ?? ''}
+                        onChange={(e) => updateGalleryFilters({ pcSuit: e.target.value || undefined })}
+                      >
+                        <option value="">All Suits</option>
+                        {PC_SUITS.map((s) => (
+                          <option key={s} value={s}>{s}</option>
+                        ))}
+                      </select>
+                      {PLAYING_CARD_THEMES.map((th) => (
+                        <button
+                          key={th.id}
+                          type="button"
+                          className="dock-btn"
+                          aria-pressed={playingCardTheme.id === th.id}
+                          onClick={() => {
+                            playKeyClick();
+                            updatePlayingCardTheme(th);
+                          }}
+                        >
+                          {th.name}
+                        </button>
+                      ))}
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    className="dock-btn ghost"
+                    onClick={() => updateGalleryFilters(createDefaultCatalogFilters(game.cardSource.type))}
+                  >
+                    RESET FILTERS
+                  </button>
+                </div>
+              </div>
+
+              <div className="gallery-menu-footer">
+                {game.cardSource.type !== 'playing-cards' &&
+                  activeGalleryDeck &&
+                  activeGalleryDeck.entries.length > 0 && (
+                    <button
+                      type="button"
+                      className="dock-btn primary"
+                      onClick={() => {
+                        setGalleryVoidMenuOpen(false);
+                        dealVirtualDeck(activeGalleryDeck);
+                        setVirtualHandOpen(true);
+                        setHoloScreen('duel');
+                      }}
+                    >
+                      PLAY DECK ({activeGalleryDeck.name.slice(0, 16)})
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  className="dock-btn ghost"
+                  onClick={() => openAdvancedLibrary(gallerySource)}
+                >
+                  BULK IMPORT / STUDIO
+                </button>
+              </div>
+            </section>
+          )}
         </>
       )}
 

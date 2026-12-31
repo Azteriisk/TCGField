@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type MutableRefObject } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { playLpRollTick } from '../audio/sfx';
@@ -82,6 +82,7 @@ export interface HoloGalleryItem {
   id: string;
   card: ActiveCard;
   ownedNfc?: boolean;
+  ownedCount?: number;
   deckCount?: number;
 }
 
@@ -89,6 +90,14 @@ export interface HoloGallerySpec {
   items: HoloGalleryItem[];
   activeIndex: number;
   loading?: boolean;
+}
+
+export interface HoloGalleryMotion {
+  pos: number;
+  vel: number;
+  dragging: boolean;
+  targetIndex: number | null;
+  lastReportedIndex: number;
 }
 
 function resolveWebglCardImageUrl(url: string): string {
@@ -107,21 +116,24 @@ function resolveWebglCardImageUrl(url: string): string {
   return url;
 }
 
-function makeDeckCountPillTexture(count: number): THREE.CanvasTexture {
+function makeDeckCountPillTexture(
+  count: number,
+  kind: 'deck' | 'owned' = 'deck',
+): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 96;
   canvas.height = 44;
   const ctx = canvas.getContext('2d');
   if (ctx) {
     ctx.clearRect(0, 0, 96, 44);
-    ctx.fillStyle = 'rgba(17, 17, 16, 0.92)';
-    ctx.strokeStyle = '#a855f7';
+    ctx.fillStyle = kind === 'owned' ? 'rgba(10, 26, 20, 0.94)' : 'rgba(17, 17, 16, 0.94)';
+    ctx.strokeStyle = kind === 'owned' ? '#10b981' : '#a855f7';
     ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.roundRect(4, 4, 88, 36, 18);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = '#f3e8ff';
+    ctx.fillStyle = kind === 'owned' ? '#d1fae5' : '#f3e8ff';
     ctx.font = '700 22px monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -154,6 +166,8 @@ interface HologramStageProps {
   statMods?: { atkMod?: number; defMod?: number } | null;
   menuVisual?: HoloMenuVisual | null;
   gallery?: HoloGallerySpec | null;
+  galleryMotionRef?: MutableRefObject<HoloGalleryMotion>;
+  onGalleryIndexChange?: (index: number) => void;
   showScoreHud?: boolean;
   playingCardTheme?: PlayingCardTheme;
   onVisualTierChange?: (tier: CardVisualTier, corsFallbackImageUrl?: string) => void;
@@ -1542,6 +1556,8 @@ export function HologramStage({
   statMods = null,
   menuVisual = null,
   gallery = null,
+  galleryMotionRef,
+  onGalleryIndexChange,
   showScoreHud = true,
   playingCardTheme,
   onVisualTierChange,
@@ -1567,6 +1583,8 @@ export function HologramStage({
     statMods,
     menuVisual,
     gallery,
+    galleryMotionRef,
+    onGalleryIndexChange,
     showScoreHud,
     playingCardTheme,
     onVisualTierChange,
@@ -1591,6 +1609,8 @@ export function HologramStage({
     statMods,
     menuVisual,
     gallery,
+    galleryMotionRef,
+    onGalleryIndexChange,
     showScoreHud,
     playingCardTheme,
     onVisualTierChange,
@@ -1871,12 +1891,13 @@ export function HologramStage({
 
     const gallerySlotGeo = new THREE.BoxGeometry(1.72, 2.4, 0.05);
     const galleryDeckPillGeo = new THREE.PlaneGeometry(0.5, 0.23);
-    const deckPillTexCache = new Map<number, THREE.CanvasTexture>();
-    const getDeckPillTex = (count: number) => {
-      let tex = deckPillTexCache.get(count);
+    const deckPillTexCache = new Map<string, THREE.CanvasTexture>();
+    const getDeckPillTex = (count: number, kind: 'deck' | 'owned' = 'deck') => {
+      const k = `${kind}:${count}`;
+      let tex = deckPillTexCache.get(k);
       if (!tex) {
-        tex = makeDeckCountPillTexture(count);
-        deckPillTexCache.set(count, tex);
+        tex = makeDeckCountPillTexture(count, kind);
+        deckPillTexCache.set(k, tex);
       }
       return tex;
     };
@@ -2026,13 +2047,13 @@ export function HologramStage({
       mesh.add(nfcMesh);
 
       const deckPillMat = new THREE.MeshBasicMaterial({
-        map: getDeckPillTex(1),
+        map: getDeckPillTex(1, 'deck'),
         transparent: true,
         depthWrite: false,
         side: THREE.FrontSide,
       });
       const deckPillMesh = new THREE.Mesh(galleryDeckPillGeo, deckPillMat);
-      deckPillMesh.position.set(-0.56, 0.99, 0.034);
+      deckPillMesh.position.set(-0.56, -0.98, 0.034);
       deckPillMesh.renderOrder = 2;
       deckPillMesh.visible = false;
       mesh.add(deckPillMesh);
@@ -3269,11 +3290,53 @@ export function HologramStage({
 
         const items = activeGallery.items;
         const maxIdx = Math.max(0, items.length - 1);
-        const targetIdx = Math.max(0, Math.min(maxIdx, activeGallery.activeIndex));
-        if (Math.abs(targetIdx - galleryScrollPos) > 8) {
-          galleryScrollPos = targetIdx;
+        const motion = stateRef.current.galleryMotionRef?.current;
+        if (motion) {
+          if (motion.dragging) {
+            galleryScrollPos = motion.pos;
+          } else if (motion.targetIndex !== null) {
+            const tgt = Math.max(0, Math.min(maxIdx, motion.targetIndex));
+            if (Math.abs(tgt - motion.pos) > 8) {
+              motion.pos = tgt;
+              motion.targetIndex = null;
+            } else {
+              motion.pos += (tgt - motion.pos) * Math.min(1, dt * 11);
+              if (Math.abs(tgt - motion.pos) < 0.008) {
+                motion.pos = tgt;
+                motion.targetIndex = null;
+              }
+            }
+            galleryScrollPos = motion.pos;
+          } else {
+            motion.pos += motion.vel * dt;
+            motion.vel *= Math.exp(-3.6 * dt);
+            if (motion.pos < 0) {
+              motion.pos *= Math.exp(-14 * dt);
+              motion.vel *= 0.45;
+            } else if (motion.pos > maxIdx) {
+              motion.pos = maxIdx + (motion.pos - maxIdx) * Math.exp(-14 * dt);
+              motion.vel *= 0.45;
+            }
+            if (Math.abs(motion.vel) < 0.35 && motion.pos >= -0.05 && motion.pos <= maxIdx + 0.05) {
+              motion.vel = 0;
+              const snap = Math.max(0, Math.min(maxIdx, Math.round(motion.pos)));
+              motion.pos += (snap - motion.pos) * Math.min(1, dt * 12);
+              if (Math.abs(snap - motion.pos) < 0.004) motion.pos = snap;
+            }
+            galleryScrollPos = motion.pos;
+          }
+          const snapped = Math.max(0, Math.min(maxIdx, Math.round(galleryScrollPos)));
+          if (snapped !== motion.lastReportedIndex) {
+            motion.lastReportedIndex = snapped;
+            stateRef.current.onGalleryIndexChange?.(snapped);
+          }
         } else {
-          galleryScrollPos += (targetIdx - galleryScrollPos) * Math.min(1, dt * 10);
+          const targetIdx = Math.max(0, Math.min(maxIdx, activeGallery.activeIndex));
+          if (Math.abs(targetIdx - galleryScrollPos) > 8) {
+            galleryScrollPos = targetIdx;
+          } else {
+            galleryScrollPos += (targetIdx - galleryScrollPos) * Math.min(1, dt * 10);
+          }
         }
         const anchorIdx = Math.round(galleryScrollPos);
         const g = stateRef.current.game;
@@ -3306,7 +3369,14 @@ export function HologramStage({
           sl.nfcMesh.visible = Boolean(item.ownedNfc || item.card.nfcUid);
 
           if ((item.deckCount ?? 0) > 0) {
-            const pTex = getDeckPillTex(item.deckCount!);
+            const pTex = getDeckPillTex(item.deckCount!, 'deck');
+            if (sl.deckPillMat.map !== pTex) {
+              sl.deckPillMat.map = pTex;
+              sl.deckPillMat.needsUpdate = true;
+            }
+            sl.deckPillMesh.visible = true;
+          } else if ((item.ownedCount ?? 0) > 0) {
+            const pTex = getDeckPillTex(item.ownedCount!, 'owned');
             if (sl.deckPillMat.map !== pTex) {
               sl.deckPillMat.map = pTex;
               sl.deckPillMat.needsUpdate = true;
