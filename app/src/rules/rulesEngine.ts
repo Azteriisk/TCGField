@@ -751,6 +751,40 @@ export function resolveReviveFromGraveyard(
   };
 }
 
+export function resolveSendToGraveyard(
+  state: DuelState,
+  actor: PlayerId,
+  instanceId?: string,
+): { next: DuelState; summary: string } {
+  const field = ensureField(state);
+  const targetId = instanceId ?? state.selectedSlot?.[actor];
+  const idx = field[actor].findIndex((x) => x.instanceId === targetId);
+  if (idx < 0) {
+    const summary = 'No active card on field to send to graveyard.';
+    return { next: state, summary };
+  }
+  const [removed] = field[actor].splice(idx, 1);
+  const gy = [removed.card, ...(state.graveyard?.[actor] ?? [])];
+  const summary = `${actor.toUpperCase()} sent ${removed.card.name} to graveyard.`;
+  return {
+    next: syncActiveCards({
+      ...state,
+      field,
+      graveyard: {
+        p1: actor === 'p1' ? gy : [...(state.graveyard?.p1 ?? [])],
+        p2: actor === 'p2' ? gy : [...(state.graveyard?.p2 ?? [])],
+      },
+      selectedSlot: {
+        p1: actor === 'p1' ? (field.p1[0]?.instanceId ?? null) : (state.selectedSlot?.p1 ?? null),
+        p2: actor === 'p2' ? (field.p2[0]?.instanceId ?? null) : (state.selectedSlot?.p2 ?? null),
+      },
+      actionLog: pushLog(state, actor, summary),
+      lastEvent: summary,
+    }),
+    summary,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // MTG & Pokémon Field Mechanics
 // ---------------------------------------------------------------------------

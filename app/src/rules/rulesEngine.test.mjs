@@ -23,6 +23,7 @@ import {
   resolveReactionResponse,
   resolveRetreatSwitch,
   resolveSeatDisplay,
+  resolveSendToGraveyard,
   resolveSetStatus,
   resolveSummonRule,
   resolveSummonToken,
@@ -411,4 +412,30 @@ test('MTG Commander Damage (21 lethal) & Pokémon Weakness 2x KO math', () => {
   assert.match(hit.summary, /WEAKNESS ×2!/i);
   assert.match(hit.summary, /KO!/i);
   assert.deepEqual(hit.lifeChanges, [{ player: 'p1', delta: -1 }]);
+});
+
+test('resolveSendToGraveyard moves selected card to graveyard and updates activeCard', () => {
+  let st = makeState(ygo, 'standard');
+  st.casualMode = true;
+  st = resolveSummonRule(st, ygo, 'p1', CELTIC_GUARD).next;
+  st = resolveSummonRule(st, ygo, 'p1', DARK_MAGICIAN).next;
+  assert.equal(st.field.p1.length, 2);
+  assert.equal(st.activeCard.p1?.name, 'Dark Magician');
+
+  const dmId = st.selectedSlot.p1;
+  const r1 = resolveSendToGraveyard(st, 'p1', dmId);
+  assert.equal(r1.next.field.p1.length, 1);
+  assert.equal(r1.next.graveyard.p1[0].name, 'Dark Magician');
+  assert.equal(r1.next.activeCard.p1?.name, 'Celtic Guardian');
+  assert.match(r1.summary, /sent Dark Magician to graveyard/i);
+  assert.match(r1.next.actionLog[0].summary, /Dark Magician/i);
+
+  const r2 = resolveSendToGraveyard(r1.next, 'p1');
+  assert.equal(r2.next.field.p1.length, 0);
+  assert.equal(r2.next.activeCard.p1, null);
+  assert.equal(r2.next.graveyard.p1[0].name, 'Celtic Guardian');
+  assert.equal(r2.next.graveyard.p1[1].name, 'Dark Magician');
+
+  const empty = resolveSendToGraveyard(r2.next, 'p1');
+  assert.match(empty.summary, /No active card/i);
 });
