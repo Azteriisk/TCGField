@@ -1264,11 +1264,19 @@ export function resolveAttackRule(
     }
   } else if (game.id === 'pokemon') {
     const move = atkMech.attacks[attackIndex] ?? atkMech.attacks[0];
-    const dmg = move?.damage ?? 0;
+    const rawDmg = move?.damage ?? 0;
     const defActive = field[defender].find((fc) => fc.zone === 'active') ?? field[defender][0];
     if (!defActive) {
-      summary = `${atkFc.card.name} uses ${move?.name ?? 'Attack'} (${dmg} dmg) — no defending Pokémon.`;
+      summary = `${atkFc.card.name} uses ${move?.name ?? 'Attack'} (${rawDmg} dmg) — no defending Pokémon.`;
     } else {
+      const mod = computePokemonTypeModifier(
+        String(atkFc.card.stats.types ?? ''),
+        String(defActive.card.stats.types ?? ''),
+        defActive.card.stats.weakness !== undefined ? String(defActive.card.stats.weakness) : undefined,
+        defActive.card.stats.resistance !== undefined ? String(defActive.card.stats.resistance) : undefined,
+      );
+      const dmg = rawDmg > 0 ? Math.max(0, rawDmg * mod.mult - mod.resist) : 0;
+      const modSuffix = mod.note ? ` ${mod.note}` : '';
       const hp = toNumber(defActive.card.stats.hp) ?? 60;
       const taken = (defActive.damageTaken ?? 0) + dmg;
       if (taken >= hp) {
@@ -1287,10 +1295,10 @@ export function resolveAttackRule(
             detail: `${defActive.card.name} KO'd! Promote a Bench Pokémon.`,
           };
         }
-        summary = `KO! ${atkFc.card.name} uses ${move?.name ?? 'Attack'} (${dmg}) — ${defActive.card.name} knocked out (-${prizes} Prize${prizes > 1 ? 's' : ''})!`;
+        summary = `KO! ${atkFc.card.name} uses ${move?.name ?? 'Attack'} (${dmg}${modSuffix}) — ${defActive.card.name} knocked out (-${prizes} Prize${prizes > 1 ? 's' : ''})!`;
       } else {
         defActive.damageTaken = taken;
-        summary = `${atkFc.card.name} uses ${move?.name ?? 'Attack'} (${dmg} dmg) — ${defActive.card.name} at ${taken}/${hp} dmg.`;
+        summary = `${atkFc.card.name} uses ${move?.name ?? 'Attack'} (${dmg} dmg${modSuffix}) — ${defActive.card.name} at ${taken}/${hp} dmg.`;
       }
     }
   } else if (game.id === 'playing-cards') {
@@ -2059,4 +2067,92 @@ export function findPhaseReminders(
   const hit = allCards.find((c) => needle.test(c.effect ?? ''));
   if (!hit) return null;
   return `${step === 'END' ? 'END' : 'STANDBY'}: ${hit.name.slice(0, 14)}`;
+}
+
+// ---------------------------------------------------------------------------
+// MTG Commander Damage (21 lethal) & Pokémon Weakness (2x) / Resistance (-20)
+// ---------------------------------------------------------------------------
+export function resolveCommanderDamage(
+  state: DuelState,
+  targetPlayer: PlayerId,
+  delta: number,
+): RuleResolution {
+  const prev = state.commanderDamage?.[targetPlayer] ?? 0;
+  const nextVal = Math.max(0, prev + delta);
+  const commanderDamage: Record<PlayerId, number> = {
+    p1: state.commanderDamage?.p1 ?? 0,
+    p2: state.commanderDamage?.p2 ?? 0,
+    [targetPlayer]: nextVal,
+  };
+  const lifeChanges = delta !== 0 ? [{ player: targetPlayer, delta: -delta }] : [];
+  const isLethal = nextVal >= 21;
+  const winner = isLethal ? opponentOf(targetPlayer) : state.winner;
+  const summary = isLethal
+    ? `LETHAL COMMANDER DAMAGE (${nextVal}/21)! ${opponentOf(targetPlayer).toUpperCase()} wins!`
+    : `${targetPlayer.toUpperCase()} Commander DMG: ${nextVal}/21`;
+
+  return {
+    next: {
+      ...state,
+      commanderDamage,
+      winner,
+      actionLog: pushLog(state, opponentOf(targetPlayer), summary),
+      lastEvent: summary,
+    },
+    lifeChanges,
+    summary,
+  };
+}
+
+const CLASSIC_WEAKNESS_MAP: Record<string, string> = {
+  fire: 'water',
+  grass: 'fire',
+  water: 'lightning',
+  lightning: 'fighting',
+  fighting: 'psychic',
+  psychic: 'darkness',
+};
+
+export function computePokemonTypeModifier(
+  attackerTypesRaw: string,
+  defenderTypesRaw: string,
+  defenderWeaknessRaw?: string,
+  defenderResistanceRaw?: string,
+): { mult: number; resist: number; note: string } {
+  const atkTypes = attackerTypesRaw
+    .toLowerCase()
+    .split(/[/,\s]+/)
+    .filter(Boolean);
+  const defTypes = defenderTypesRaw
+    .toLowerCase()
+    .split(/[/,\s]+/)
+    .filter(Boolean);
+
+  let mult = 1;
+  let resist = 0;
+  const notes: string[] = [];
+
+  if (atkTypes.length > 0) {
+    if (defenderWeaknessRaw && defenderWeaknessRaw.trim()) {
+      const wLow = defenderWeaknessRaw.toLowerCase();
+      if (atkTypes.some((t) => wLow.includes(t))) {
+        mult = 2;
+        notes.push('[WEAKNESS ×2!]');
+      }
+    } else if (defTypes.some((dt) => atkTypes.includes(CLASSIC_WEAKNESS_MAP[dt] ?? ''))) {
+      mult = 2;
+      notes.push('[WEAKNESS ×2!]');
+    }
+
+    if (defenderResistanceRaw && defenderResistanceRaw.trim()) {
+      const rLow = defenderResistanceRaw.toLowerCase();
+      if (atkTypes.some((t) => rLow.includes(t))) {
+        const amtMatch = rLow.match(/(\d+)/);
+        resist = amtMatch ? Number(amtMatch[1]) : 20;
+        notes.push(`[RESIST -${resist}]`);
+      }
+    }
+  }
+
+  return { mult, resist, note: notes.join(' ') };
 }

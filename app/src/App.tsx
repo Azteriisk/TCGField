@@ -58,6 +58,7 @@ import {
   resolveBlackjackHit,
   resolveBlackjackNewRound,
   resolveBlackjackStand,
+  resolveCommanderDamage,
   resolveDefendToggle,
   resolveFlipCard,
   resolveModifyStats,
@@ -1831,6 +1832,9 @@ export function App() {
     } else if (seatDisplay.badgeText) {
       bannerText = seatDisplay.badgeText;
       bannerColor = '#E5A93B';
+    } else if (game.id === 'mtg' && (duel.commanderDamage?.[player] ?? 0) >= 15) {
+      bannerText = `CMDR DMG ${duel.commanderDamage?.[player] ?? 0}/21`;
+      bannerColor = '#FF5422';
     } else if (timerMode !== 'off' && timerRemainingSec > 0 && timerRemainingSec <= 15) {
       bannerText = `TIME ${formattedTimer}`;
       bannerColor = '#FF5422';
@@ -1891,7 +1895,7 @@ export function App() {
       bannerColor,
       accentHex: stageScopeTint ?? (seatDisplay.faceDown ? '#E5A93B' : (stageActiveCard?.accentColor ?? game.vfxTheme.primary ?? '#FF5422')),
     };
-  }, [activeMyFieldCard, activeOppFieldCard, clashPreviewObj, clashVisualSpec, deltaFlash, duel.blackjackRevealed, duel.chainStack?.length, duel.field, duel.life, duel.phase, duel.selectedSlot, duel.turn, duel.variant, duel.winner, enemyId, formattedTimer, game.cardSource.type, game.id, game.lifeLabel, game.lifeVariants, game.startingLife, game.statFields, game.vfxTheme.primary, gyIndex, gyList.length, holoCallout, inputMethod, localInspectId, myCard, oppCard, player, privatePeek, reactionChoiceIdx, reactionOptions, seatDisplay.badgeText, seatDisplay.faceDown, seatDisplay.fieldCard, seatDisplay.viewingOpponent, stageActiveCard?.accentColor, stageScopeTint, timerMode, timerRemainingSec, viewScope, voiceOn]);
+  }, [activeMyFieldCard, activeOppFieldCard, clashPreviewObj, clashVisualSpec, deltaFlash, duel.blackjackRevealed, duel.chainStack?.length, duel.commanderDamage, duel.field, duel.life, duel.phase, duel.selectedSlot, duel.turn, duel.variant, duel.winner, enemyId, formattedTimer, game.cardSource.type, game.id, game.lifeLabel, game.lifeVariants, game.startingLife, game.statFields, game.vfxTheme.primary, gyIndex, gyList.length, holoCallout, inputMethod, localInspectId, myCard, oppCard, player, privatePeek, reactionChoiceIdx, reactionOptions, seatDisplay.badgeText, seatDisplay.faceDown, seatDisplay.fieldCard, seatDisplay.viewingOpponent, stageActiveCard?.accentColor, stageScopeTint, timerMode, timerRemainingSec, viewScope, voiceOn]);
 
   const cycleHudParallaxMode = useCallback(() => {
     playKeyClick();
@@ -1991,11 +1995,13 @@ export function App() {
 
   const startDemoDuel = useCallback(() => {
     const isYgo = selectedGameId === 'yugioh';
-    const demoGameId = isYgo ? 'yugioh' : selectedGameId;
+    const isMtg = selectedGameId === 'mtg';
+    const isPkmn = selectedGameId === 'pokemon';
+    const demoGameId = isYgo ? 'yugioh' : isMtg ? 'mtg' : isPkmn ? 'pokemon' : selectedGameId;
     const demoVariant = isYgo ? 'speed-duel' : selectedVariant;
     const demoGame = getGameById(demoGameId);
 
-    const dmCard: ActiveCard = isYgo
+    const p1Card: ActiveCard = isYgo
       ? {
           id: '46986414',
           name: 'Dark Magician',
@@ -2007,14 +2013,82 @@ export function App() {
           accentColor: '#A855F7',
           source: 'api',
         }
-      : {
-          id: demoGame.customCards?.[0]?.id ?? 'demo-p1',
-          name: demoGame.customCards?.[0]?.name ?? 'Vanguard Unit',
-          stats: { atk: 2500, def: 2100 },
+      : isMtg
+        ? {
+            id: 'mtg-shivan-dragon',
+            name: 'Shivan Dragon',
+            type: 'Creature — Dragon',
+            imageUrl: 'https://cards.scryfall.io/normal/front/1/f/1fcff1e0-2745-448d-a27b-e31719e222e9.jpg',
+            effect: 'Flying. {R}: Shivan Dragon gets +1/+0 until end of turn.',
+            stats: { power: '5', toughness: '5', manaCost: '{4}{R}{R}', typeLine: 'Creature — Dragon' },
+            position: 'attack',
+            accentColor: '#FF5422',
+            source: 'api',
+          }
+        : isPkmn
+          ? {
+              id: 'pkmn-charizard',
+              name: 'Charizard',
+              type: 'Pokémon · Stage 2',
+              imageUrl: 'https://images.pokemontcg.io/base1/4_hires.png',
+              effect: 'Fire Spin (100): Discard 2 Energy cards attached to Charizard.',
+              stats: { hp: 120, types: 'Fire', weakness: 'Water ×2', stage: 'Stage 2', attack: 'Fire Spin (100)' },
+              position: 'attack',
+              accentColor: '#FF5422',
+              source: 'api',
+            }
+          : {
+              id: demoGame.customCards?.[0]?.id ?? 'demo-p1',
+              name: demoGame.customCards?.[0]?.name ?? 'Vanguard Unit',
+              stats: { atk: 2500, def: 2100 },
+              position: 'attack',
+              accentColor: demoGame.vfxTheme.primary,
+              source: 'custom',
+            };
+
+    const p2Card: ActiveCard = isYgo
+      ? {
+          id: '89631139',
+          name: 'Blue-Eyes White Dragon',
+          type: 'Normal Monster',
+          imageUrl: 'https://images.ygoprodeck.com/images/cards/89631139.jpg',
+          effect: 'This legendary dragon is a powerful engine of destruction.',
+          stats: { atk: 3000, def: 2500, level: 8, attribute: 'LIGHT' },
           position: 'attack',
-          accentColor: demoGame.vfxTheme.primary,
-          source: 'custom',
-        };
+          accentColor: '#38BDF8',
+          source: 'api',
+        }
+      : isMtg
+        ? {
+            id: 'mtg-serra-angel',
+            name: 'Serra Angel',
+            type: 'Creature — Angel',
+            effect: 'Flying, Vigilance.',
+            stats: { power: '4', toughness: '4', manaCost: '{3}{W}{W}', typeLine: 'Creature — Angel' },
+            position: 'attack',
+            accentColor: '#E5A93B',
+            source: 'offline-fallback',
+          }
+        : isPkmn
+          ? {
+              id: 'pkmn-blastoise',
+              name: 'Blastoise',
+              type: 'Pokémon · Stage 2',
+              imageUrl: 'https://images.pokemontcg.io/base1/2_hires.png',
+              effect: 'Hydro Pump (60): Weakness ×2 vs Fire!',
+              stats: { hp: 100, types: 'Water', weakness: 'Lightning ×2', stage: 'Stage 2', attack: 'Hydro Pump (60)' },
+              position: 'attack',
+              accentColor: '#38BDF8',
+              source: 'api',
+            }
+          : {
+              id: demoGame.customCards?.[1]?.id ?? 'demo-p2',
+              name: demoGame.customCards?.[1]?.name ?? 'Rival Unit',
+              stats: { atk: 3000, def: 2500 },
+              position: 'attack',
+              accentColor: '#38BDF8',
+              source: 'custom',
+            };
 
     const mfCard: ActiveCard = {
       id: '44095762',
@@ -2028,34 +2102,27 @@ export function App() {
       source: 'api',
     };
 
-    const bewdCard: ActiveCard = isYgo
-      ? {
-          id: '89631139',
-          name: 'Blue-Eyes White Dragon',
-          type: 'Normal Monster',
-          imageUrl: 'https://images.ygoprodeck.com/images/cards/89631139.jpg',
-          effect: 'This legendary dragon is a powerful engine of destruction.',
-          stats: { atk: 3000, def: 2500, level: 8, attribute: 'LIGHT' },
-          position: 'attack',
-          accentColor: '#38BDF8',
-          source: 'api',
-        }
-      : {
-          id: demoGame.customCards?.[1]?.id ?? 'demo-p2',
-          name: demoGame.customCards?.[1]?.name ?? 'Rival Unit',
-          stats: { atk: 3000, def: 2500 },
-          position: 'attack',
-          accentColor: '#38BDF8',
-          source: 'custom',
-        };
+    const pikaBench: ActiveCard = {
+      id: 'pkmn-pikachu',
+      name: 'Pikachu',
+      type: 'Pokémon · Basic',
+      imageUrl: 'https://images.pokemontcg.io/base1/58_hires.png',
+      effect: 'Thunder Jolt (30).',
+      stats: { hp: 40, types: 'Lightning', stage: 'Basic', attack: 'Thunder Jolt (30)' },
+      position: 'attack',
+      accentColor: '#FACC15',
+      source: 'api',
+    };
 
+    const p1Zone = isYgo ? 'monster' : isPkmn ? 'active' : 'battlefield';
     const mySlots = [
       {
-        instanceId: 'demo-dm-p1',
-        zone: (isYgo ? 'monster' : 'battlefield') as 'monster' | 'battlefield',
-        card: dmCard,
+        instanceId: 'demo-p1-main',
+        zone: p1Zone as 'monster' | 'active' | 'battlefield',
+        card: p1Card,
         position: 'attack' as const,
         summonedOnTurn: 1,
+        ...(isPkmn ? { attachedEnergy: 3 } : {}),
       },
       ...(isYgo
         ? [
@@ -2069,16 +2136,36 @@ export function App() {
             },
           ]
         : []),
+      ...(isPkmn
+        ? [
+            {
+              instanceId: 'demo-pika-bench',
+              zone: 'bench' as const,
+              card: pikaBench,
+              position: 'attack' as const,
+              summonedOnTurn: 1,
+            },
+          ]
+        : []),
     ];
     const oppSlots = [
       {
-        instanceId: 'demo-bewd-p2',
-        zone: (isYgo ? 'monster' : 'battlefield') as 'monster' | 'battlefield',
-        card: bewdCard,
+        instanceId: 'demo-p2-main',
+        zone: p1Zone as 'monster' | 'active' | 'battlefield',
+        card: p2Card,
         position: 'attack' as const,
         summonedOnTurn: 1,
+        ...(isPkmn ? { attachedEnergy: 3 } : {}),
       },
     ];
+
+    const calloutTitle = isYgo
+      ? 'DEMO: DM vs BEWD'
+      : isMtg
+        ? 'DEMO: SHIVAN vs SERRA'
+        : isPkmn
+          ? 'DEMO: ZARD vs BLASTOISE'
+          : 'DEMO DUEL';
 
     const demoState: DuelState = {
       ...createInitialState(demoGameId, demoVariant),
@@ -2086,10 +2173,11 @@ export function App() {
       turn: player,
       turnNumber: 2,
       step: 'MAIN',
-      activeCard: { p1: player === 'p1' ? dmCard : bewdCard, p2: player === 'p2' ? dmCard : bewdCard },
+      activeCard: { p1: player === 'p1' ? p1Card : p2Card, p2: player === 'p2' ? p1Card : p2Card },
       field: { p1: player === 'p1' ? mySlots : oppSlots, p2: player === 'p2' ? mySlots : oppSlots },
-      selectedSlot: { p1: player === 'p1' ? 'demo-dm-p1' : 'demo-bewd-p2', p2: player === 'p2' ? 'demo-dm-p1' : 'demo-bewd-p2' },
-      lastEvent: isYgo ? 'DEMO DUEL · DM vs BLUE-EYES' : 'DEMO DUEL READY',
+      selectedSlot: { p1: player === 'p1' ? 'demo-p1-main' : 'demo-p2-main', p2: player === 'p2' ? 'demo-p1-main' : 'demo-p2-main' },
+      ...(isMtg ? { manaPool: { p1: 6, p2: 5 }, commanderDamage: { p1: 0, p2: 0 } } : {}),
+      lastEvent: calloutTitle,
     };
 
     if (isYgo) {
@@ -2112,8 +2200,8 @@ export function App() {
     sendMsg({ type: 'STATE_SYNC', state: demoState });
     setHoloScreen('duel');
     playSummon();
-    fireVfx('summon', player, dmCard.accentColor);
-    flashHoloCallout(isYgo ? 'DEMO: DM vs BEWD' : 'DEMO DUEL', '#E5A93B', 1400);
+    fireVfx('summon', player, p1Card.accentColor);
+    flashHoloCallout(calloutTitle, '#E5A93B', 1400);
   }, [fireVfx, flashHoloCallout, player, selectedGameId, selectedVariant, sendMsg, timerMode]);
 
   const cycleInputMethod = useCallback(() => {
@@ -2433,7 +2521,15 @@ export function App() {
       const items = [
         { title: lobbyReady[player] ? 'CANCEL READY' : 'READY UP', sub: 'SYNC WITH OPPONENT TO START COIN FLIP' },
         { title: 'START NOW', sub: '1-PHONE / INSTANT COIN FLIP → DUEL' },
-        { title: 'DEMO DUEL', sub: 'DM + SET TRAP vs BLUE-EYES' },
+        {
+          title: 'DEMO DUEL',
+          sub:
+            selectedGameId === 'mtg'
+              ? 'SHIVAN DRAGON vs SERRA ANGEL'
+              : selectedGameId === 'pokemon'
+                ? 'CHARIZARD vs BLASTOISE'
+                : 'DM + SET TRAP vs BLUE-EYES',
+        },
         { title: 'PAIR / QR LINK', sub: `ROOM ${roomCode} · ${playScope === 'online' ? 'INTERNET STUN' : 'LAN BRIDGE'}` },
         { title: 'SWITCH SEAT', sub: `CURRENTLY ${player.toUpperCase()} (${playScope === 'local' ? 'THIS SIDE' : 'REMOTE'})` },
       ];
@@ -3750,6 +3846,23 @@ export function App() {
                 }}
               >
                 MANA {duel.manaPool?.[player] ?? 0}
+              </button>
+              <button
+                type="button"
+                className="dock-btn"
+                onClick={() => {
+                  pushUndo(duelRef.current);
+                  const r = resolveCommanderDamage(duelRef.current, enemyId, 1);
+                  applyRuleResolution(r, true);
+                  flashHoloCallout(
+                    `CMDR ${r.next.commanderDamage?.[enemyId] ?? 0}/21`,
+                    (r.next.commanderDamage?.[enemyId] ?? 0) >= 15 ? '#FF5422' : '#E5A93B',
+                    1100,
+                  );
+                }}
+                title="Deal +1 Commander Damage to opponent (21 is lethal!)"
+              >
+                CMDR +1 ({duel.commanderDamage?.[enemyId] ?? 0}/21)
               </button>
             </>
           )}

@@ -14,6 +14,7 @@ import {
   resolveBlackjackHit,
   resolveBlackjackNewRound,
   resolveBlackjackStand,
+  resolveCommanderDamage,
   resolveEvolveCard,
   resolveFlipCard,
   resolveModifyStats,
@@ -373,4 +374,41 @@ test('Yu-Gi-Oh utilities: Duel Clash preview math, stat mods, tokens, LIFO chain
   st.field.p2[0].faceDown = false;
   const rem = findPhaseReminders(st, 'p2', 'END');
   assert.match(rem ?? '', /END: Blue-Eyes/i);
+});
+
+test('MTG Commander Damage (21 lethal) & Pokémon Weakness 2x KO math', () => {
+  // MTG Commander Damage: lethal at 21 even when life is still 19 (> 0)
+  let m = makeState(mtg, 'commander');
+  assert.equal(m.life.p2, 40);
+  const c1 = resolveCommanderDamage(m, 'p2', 20);
+  assert.equal(c1.next.commanderDamage?.p2, 20);
+  assert.equal(c1.next.winner, null);
+  assert.deepEqual(c1.lifeChanges, [{ player: 'p2', delta: -20 }]);
+  const c2 = resolveCommanderDamage(c1.next, 'p2', 1);
+  assert.equal(c2.next.commanderDamage?.p2, 21);
+  assert.equal(c2.next.winner, 'p1');
+  assert.match(c2.summary, /LETHAL COMMANDER DAMAGE/i);
+
+  // Pokémon Weakness 2x: Water Blastoise (60 DMG) hits Fire Charizard (120 HP) for 120 KO!
+  let p = makeState(pkmn, 'standard');
+  const blastoise = {
+    id: 'blastoise',
+    name: 'Blastoise',
+    type: 'Pokémon · Stage 2',
+    stats: { hp: 100, types: 'Water', attack: 'Hydro Pump (60)' },
+    source: 'api',
+  };
+  const charizard = {
+    id: 'charizard',
+    name: 'Charizard',
+    type: 'Pokémon · Stage 2',
+    stats: { hp: 120, types: 'Fire', weakness: 'Water ×2', attack: 'Fire Spin (100)' },
+    source: 'api',
+  };
+  p = resolveSummonRule(p, pkmn, 'p1', blastoise).next;
+  p = resolveSummonRule(p, pkmn, 'p2', charizard).next;
+  const hit = resolveAttackRule(p, pkmn, 'p1', 0);
+  assert.match(hit.summary, /WEAKNESS ×2!/i);
+  assert.match(hit.summary, /KO!/i);
+  assert.deepEqual(hit.lifeChanges, [{ player: 'p1', delta: -1 }]);
 });

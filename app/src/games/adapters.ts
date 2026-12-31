@@ -390,6 +390,7 @@ export async function lookupCard(game: GameConfig, query: string): Promise<Activ
           abilities?: Array<{ name: string; text?: string }>;
           attacks?: Array<{ name: string; damage?: string; text?: string }>;
           weaknesses?: Array<{ type: string; value?: string }>;
+          resistances?: Array<{ type: string; value?: string }>;
           images?: { large?: string; small?: string };
         }>;
       };
@@ -421,6 +422,12 @@ export async function lookupCard(game: GameConfig, query: string): Promise<Activ
             types: c.types?.join('/') ?? '-',
             stage: c.subtypes?.[0] ?? c.supertype ?? '-',
             attack: atkText,
+            ...(c.weaknesses?.[0]?.type
+              ? { weakness: `${c.weaknesses[0].type}${c.weaknesses[0].value ? ` ${c.weaknesses[0].value}` : ''}` }
+              : {}),
+            ...(c.resistances?.[0]?.type
+              ? { resistance: `${c.resistances[0].type}${c.resistances[0].value ? ` ${c.resistances[0].value}` : ''}` }
+              : {}),
           },
           effect: descParts.join(' | ') || undefined,
           accentColor: game.vfxTheme.primary,

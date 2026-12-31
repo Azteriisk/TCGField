@@ -1,5 +1,6 @@
+import 'esp-web-tools';
 import QRCode from 'qrcode';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { createElement, useCallback, useEffect, useRef, useState } from 'react';
 import { DirectP2PTransport, type ConnectionStatus } from '../sync/transport';
 import type { PlayerId, SyncMode } from '../types';
 
@@ -712,6 +713,18 @@ export function PairingDialog({
           <details className="fx-details">
             <summary className="fx-summary">Configure ESP32-S3 Wi-Fi &amp; Room (USB)</summary>
             <div className="fx-body stack">
+              <div className="row-between wrap" style={{ gap: 8, paddingBottom: 8, borderBottom: '1px solid rgba(245,242,234,0.12)' }}>
+                <span className="muted-note">
+                  <strong>Step 1 (First Time):</strong> Flash firmware straight from Chrome/Edge — no PlatformIO needed.
+                </span>
+                {createElement(
+                  'esp-web-install-button',
+                  { manifest: '/firmware/manifest.json' },
+                  <button type="button" slot="activate" className="btn btn-sm">
+                    Install / Update ESP32-S3 Firmware (USB)
+                  </button>,
+                )}
+              </div>
               <p className="muted-note">
                 Three ways to set or update Wi-Fi: (1) right here over USB in Chrome/Edge, (2) phone-only via{' '}
                 <strong>TCGField-Setup</strong> AP (hold <code>BOOT</code> 3s) or <code>http://&lt;ESP32_IP&gt;/</code>,

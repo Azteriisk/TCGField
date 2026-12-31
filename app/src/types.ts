@@ -330,6 +330,7 @@ export interface DuelState {
   pendingReaction?: PendingReaction | null;
   spotlight?: CardSpotlight | null;
   chainStack?: ChainLinkEntry[];
+  commanderDamage?: Record<PlayerId, number>;
   lastRoll?: UtilityRollEvent | null;
   warPot?: number;
   blackjackStanding?: Record<PlayerId, boolean>;

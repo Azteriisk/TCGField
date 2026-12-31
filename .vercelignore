@@ -1,7 +1,7 @@
-cad/
-docs/
-firmware/
-makerworld/
+/cad/
+/docs/
+/firmware/
+/makerworld/
 app/node_modules/
 app/dist/
 *.mp4
