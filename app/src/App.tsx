@@ -111,6 +111,7 @@ import {
   resolveBlackjackStand,
   resolveCommanderDamage,
   resolveDefendToggle,
+  resolveEvolveCard,
   resolveFlipCard,
   resolveModifyStats,
   resolvePopChainLink,
@@ -128,6 +129,14 @@ import {
   type ReactionChoice,
   type RuleResolution,
 } from './rules/rulesEngine';
+import {
+  BOT_DIFFICULTY_META,
+  chooseBotReaction,
+  createBotSession,
+  decideNextBotStep,
+  resetBotTurnCounters,
+  type BotSessionState,
+} from './rules/botEngine';
 import { clearMatches, listMatches, recordMatch } from './stats/matchStats';
 import {
   DirectP2PTransport,
@@ -140,6 +149,7 @@ import type {
   ActionEffectOverride,
   ActiveCard,
   AppTab,
+  BotDifficulty,
   CardInputMethod,
   CatalogCard,
   DuelState,
@@ -290,6 +300,10 @@ export function App() {
   const [playScope, setPlayScope] = useState<PlayScope>(() =>
     initialParams.online || initialParams.mode === 'ws' ? 'online' : 'local',
   );
+  const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>('medium');
+  const [botActive, setBotActive] = useState(false);
+  const [botStepTick, setBotStepTick] = useState(0);
+  const botSessionRef = useRef<BotSessionState | null>(null);
   const [initialOfferToken] = useState<string>(() => initialParams.offer ?? '');
   const [timerMode, setTimerMode] = useState<'off' | 'round-40m' | 'turn-60s'>(() => {
     try {
@@ -3295,6 +3309,302 @@ export function App() {
     [activeDeck, dealVirtualDeck, flashHoloCallout, playScope, player, selectedGameId, selectedVariant, sendMsg, startingRollActive],
   );
 
+  const startBotDuel = useCallback(
+    (diffOverride?: BotDifficulty) => {
+      const diff = diffOverride ?? botDifficulty;
+      const g = getGameById(selectedGameId);
+      setBotDifficulty(diff);
+      setPlayScope('bot');
+      setBotActive(true);
+      transportRef.current?.disconnect();
+      transportRef.current = null;
+
+      // Pick a player deck matching the selected game & format (e.g. 100-card Commander)
+      let chosenDeck: VirtualDeck | null = null;
+      if (g.cardSource.type !== 'playing-cards') {
+        const wantSize =
+          g.id === 'mtg'
+            ? selectedVariant === 'commander'
+              ? 100
+              : 60
+            : g.id === 'yugioh'
+              ? selectedVariant === 'speed-duel'
+                ? 20
+                : 40
+              : null;
+        const deckTotal = (d: VirtualDeck) => d.entries.reduce((s, e) => s + e.count, 0);
+        if (
+          activeDeck &&
+          activeDeck.gameId === g.id &&
+          activeDeck.entries.length > 0 &&
+          (!wantSize || deckTotal(activeDeck) === wantSize)
+        ) {
+          chosenDeck = activeDeck;
+        } else {
+          const allForGame = [...decksForSelectedGame, ...starterDecksForSelectedGame];
+          chosenDeck =
+            (wantSize ? allForGame.find((d) => deckTotal(d) === wantSize) : null) ??
+            allForGame[0] ??
+            null;
+        }
+      }
+
+      botSessionRef.current = createBotSession(g.id, chosenDeck?.id ?? null, selectedVariant, diff);
+      setBotStepTick((n) => n + 1);
+
+      const fresh: DuelState = {
+        ...createInitialState(g.id, selectedVariant),
+        turn: player,
+        turnNumber: 1,
+        lastEvent: `VS ${BOT_DIFFICULTY_META[diff].label} BOT — YOUR TURN`,
+      };
+      lastWinnerPromptedRef.current = null;
+      setUndoStack([]);
+      setInspectSide('self');
+      setLocalInspectId(null);
+      setViewScope('field');
+      setGyIndex(0);
+      setClashTargetId(null);
+      setPrivatePeek(null);
+      setCardFlipped(false);
+      setInspectScroll(0);
+      setDuel(fresh);
+      if (chosenDeck) {
+        dealVirtualDeck(chosenDeck);
+        setVirtualHandOpen(true);
+      } else {
+        setVirtualHand([]);
+        setVirtualPile([]);
+        setVirtualCommander(null);
+        setVirtualHandOpen(false);
+      }
+      flashHoloCallout(
+        `VS ${BOT_DIFFICULTY_META[diff].label} BOT · YOUR TURN`,
+        BOT_DIFFICULTY_META[diff].color,
+        1500,
+      );
+      setHoloScreen('duel');
+    },
+    [
+      activeDeck,
+      botDifficulty,
+      dealVirtualDeck,
+      decksForSelectedGame,
+      flashHoloCallout,
+      player,
+      selectedGameId,
+      selectedVariant,
+      starterDecksForSelectedGame,
+    ],
+  );
+
+  // Live AI Bot Orchestrator — runs paced actions during Bot turns & responds to PendingReactions
+  useEffect(() => {
+    if (view !== 'arena' || holoScreen !== 'duel' || !botActive || duel.winner) return;
+
+    const meta = BOT_DIFFICULTY_META[botDifficulty];
+
+    // Case 1: Bot needs to respond to a pending reaction (Trap / Block / Counter / Promote Bench)
+    if (duel.pendingReaction && duel.pendingReaction.responder === enemyId) {
+      const timer = window.setTimeout(() => {
+        const cur = duelRef.current;
+        if (!cur.pendingReaction || cur.pendingReaction.responder !== enemyId || cur.winner) return;
+        const choice = chooseBotReaction(cur, game, enemyId, botDifficulty);
+        const res = resolveReactionResponse(cur, game, enemyId, choice);
+        applyRuleResolution(res, false);
+        if (choice.action === 'activate-trap' || choice.action === 'counter-spell') {
+          fireVfx('counter', enemyId);
+          flashHoloCallout('BOT COUNTERS!', '#E5A93B', 1100);
+        } else if (choice.action === 'block') {
+          fireVfx('defend', enemyId);
+          flashHoloCallout('BOT BLOCKS!', '#38BDF8', 1100);
+        } else if (choice.action === 'promote') {
+          playSummon();
+          flashHoloCallout('BOT PROMOTES', '#2FC27B', 1000);
+        } else if (res.lifeChanges.length > 0) {
+          fireVfx('attack', player);
+        }
+      }, Math.round(meta.paceMs * 0.72));
+      return () => window.clearTimeout(timer);
+    }
+
+    // Case 2: It's the Bot's turn and no reaction is blocking it
+    if (duel.turn !== enemyId || duel.pendingReaction) return;
+
+    const timer = window.setTimeout(() => {
+      const cur = duelRef.current;
+      if (cur.turn !== enemyId || cur.pendingReaction || cur.winner) return;
+
+      if (!botSessionRef.current) {
+        botSessionRef.current = createBotSession(
+          game.id,
+          activeDeck?.id ?? null,
+          cur.variant ?? selectedVariant,
+          botDifficulty,
+        );
+      }
+      const bot = resetBotTurnCounters(botSessionRef.current, cur.turnNumber ?? 1);
+      botSessionRef.current = bot;
+
+      const action = decideNextBotStep(cur, bot, game, enemyId);
+
+      if (action.type === 'draw') {
+        const [drawn, ...rest] = bot.pile;
+        if (drawn) {
+          botSessionRef.current = { ...bot, hand: [...bot.hand, drawn], pile: rest, drewThisTurn: true };
+          playDialTick();
+          flashHoloCallout(`BOT DRAWS (${rest.length} LEFT)`, meta.color, 800);
+        } else {
+          botSessionRef.current = { ...bot, drewThisTurn: true };
+        }
+        setBotStepTick((n) => n + 1);
+        return;
+      }
+
+      if (action.type === 'summon') {
+        const card = bot.hand[action.handIndex];
+        if (!card) {
+          botSessionRef.current = { ...bot, playsThisTurn: bot.playsThisTurn + 1 };
+          setBotStepTick((n) => n + 1);
+          return;
+        }
+        const nextHand = bot.hand.filter((_, i) => i !== action.handIndex);
+        const isLand = /\bland\b/i.test(card.type ?? '') || /\bland\b/i.test(String(card.stats?.typeLine ?? ''));
+        botSessionRef.current = {
+          ...bot,
+          hand: nextHand,
+          playsThisTurn: bot.playsThisTurn + 1,
+          landsPlayedThisTurn: bot.landsPlayedThisTurn + (isLand ? 1 : 0),
+        };
+        const res = resolveSummonRule(cur, game, enemyId, card, { faceDown: Boolean(action.faceDown) });
+        setDuel(res.next);
+        flashHoloCallout(action.label.slice(0, 26), action.faceDown ? '#E5A93B' : meta.color, 1050);
+        fireVfx('summon', enemyId, card.accentColor ?? meta.color, false, card);
+        return;
+      }
+
+      if (action.type === 'cast-commander' && bot.commander) {
+        const cmd = bot.commander;
+        botSessionRef.current = {
+          ...bot,
+          playsThisTurn: bot.playsThisTurn + 1,
+          commanderCastCount: bot.commanderCastCount + 1,
+        };
+        const res = resolveSummonRule(cur, game, enemyId, cmd, { faceDown: false });
+        setDuel(res.next);
+        flashHoloCallout(`BOT CMD: ${cmd.name.slice(0, 16).toUpperCase()}`, '#E5A93B', 1200);
+        fireVfx('summon', enemyId, '#E5A93B', false, cmd);
+        return;
+      }
+
+      if (action.type === 'attach-energy') {
+        const nextHand =
+          typeof action.handIndex === 'number'
+            ? bot.hand.filter((_, i) => i !== action.handIndex)
+            : bot.hand;
+        botSessionRef.current = {
+          ...bot,
+          hand: nextHand,
+          energyAttachedThisTurn: true,
+          playsThisTurn: bot.playsThisTurn + 1,
+        };
+        const res = resolveAttachEnergy(cur, enemyId, action.targetInstanceId);
+        setDuel(res.next);
+        playDialTick();
+        flashHoloCallout('BOT ATTACHES ENERGY', '#38BDF8', 900);
+        return;
+      }
+
+      if (action.type === 'evolve') {
+        const evo = bot.hand[action.handIndex];
+        if (evo) {
+          botSessionRef.current = {
+            ...bot,
+            hand: bot.hand.filter((_, i) => i !== action.handIndex),
+            playsThisTurn: bot.playsThisTurn + 1,
+          };
+          const res = resolveEvolveCard(cur, game, enemyId, action.targetInstanceId, evo);
+          setDuel(res.next);
+          flashHoloCallout(`BOT EVOLVES: ${evo.name.slice(0, 14).toUpperCase()}`, '#A855F7', 1100);
+          fireVfx('summon', enemyId, evo.accentColor ?? '#A855F7', false, evo);
+        }
+        return;
+      }
+
+      if (action.type === 'attack') {
+        botSessionRef.current = {
+          ...bot,
+          attackedIds: [...bot.attackedIds, action.attackerInstanceId],
+        };
+        const preSelected: DuelState = {
+          ...cur,
+          selectedSlot: {
+            p1: cur.selectedSlot?.p1 ?? null,
+            p2: cur.selectedSlot?.p2 ?? null,
+            [enemyId]: action.attackerInstanceId,
+          },
+        };
+        const res = resolveAttackRule(preSelected, game, enemyId, 0, {
+          targetId: action.targetInstanceId,
+        });
+        applyRuleResolution(res, false);
+        flashHoloCallout(action.label.slice(0, 26), '#FF5422', 1150);
+        fireVfx('attack', enemyId);
+        return;
+      }
+
+      if (action.type === 'playing-card') {
+        botSessionRef.current = { ...bot, playsThisTurn: bot.playsThisTurn + 1 };
+        if (action.action === 'stand') {
+          const r = resolveBlackjackStand(cur, enemyId);
+          setDuel(r.next);
+          flashHoloCallout('BOT STANDS', '#E5A93B', 1000);
+          return;
+        }
+        void (async () => {
+          const { cardCode, nextShoe } = drawFromDeckShoe(duelRef.current);
+          const withShoe = { ...duelRef.current, deckShoe: nextShoe };
+          const card = await lookupCard(game, cardCode);
+          if (action.action === 'hit') {
+            const r = resolveBlackjackHit(withShoe, enemyId, card);
+            setDuel(r.next);
+            fireVfx('summon', enemyId, '#10b981', false, card);
+            flashHoloCallout(`BOT HITS: ${card.name.toUpperCase()}`, '#38BDF8', 1000);
+          } else {
+            const r = resolveSummonRule(withShoe, game, enemyId, card);
+            setDuel(r.next);
+            fireVfx('summon', enemyId, card.accentColor ?? '#38BDF8', false, card);
+            flashHoloCallout(`BOT PLAYS ${card.name.toUpperCase()}`, '#38BDF8', 1000);
+          }
+        })();
+        return;
+      }
+
+      // End turn -> hand control back to the human player
+      const nextState = advanceTurnStep(cur, true);
+      setDuel(nextState);
+      playKeyClick();
+      flashHoloCallout('YOUR TURN', '#38BDF8', 1100);
+    }, meta.paceMs);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    activeDeck?.id,
+    applyRuleResolution,
+    botActive,
+    botDifficulty,
+    botStepTick,
+    duel,
+    enemyId,
+    fireVfx,
+    flashHoloCallout,
+    game,
+    holoScreen,
+    player,
+    selectedVariant,
+    view,
+  ]);
+
   const startDemoDuel = useCallback(() => {
     const isYgo = selectedGameId === 'yugioh';
     const isMtg = selectedGameId === 'mtg';
@@ -3517,7 +3827,7 @@ export function App() {
       playDialTick();
       const d = Math.sign(delta) || 1;
       if (holoScreen === 'start-menu') {
-        setMenuIndex((i) => (i + d + 5) % 5);
+        setMenuIndex((i) => (i + d + 6) % 6);
       } else if (holoScreen === 'online-role') {
         setMenuIndex((i) => (i + d + 3) % 3);
       } else if (holoScreen === 'select-game') {
@@ -3528,8 +3838,10 @@ export function App() {
       } else if (holoScreen === 'select-format') {
         const total = formatOptions.length + 1; // last item cycles input method!
         setMenuIndex((i) => (i + d + total) % total);
+      } else if (holoScreen === 'select-bot') {
+        setMenuIndex((i) => (i + d + 3) % 3);
       } else if (holoScreen === 'ready-lobby') {
-        setMenuIndex((i) => (i + d + 7) % 7);
+        setMenuIndex((i) => (i + d + 8) % 8);
       } else if (holoScreen === 'post-match') {
         setMenuIndex((i) => (i + d + 4) % 4);
       } else if (holoScreen === 'holo-library') {
@@ -3566,6 +3878,9 @@ export function App() {
     } else if (holoScreen === 'select-format') {
       setMenuIndex(0);
       setHoloScreen('select-game');
+    } else if (holoScreen === 'select-bot') {
+      setMenuIndex(0);
+      setHoloScreen('select-format');
     } else if (holoScreen === 'ready-lobby') {
       setMenuIndex(0);
       setHoloScreen('select-format');
@@ -3596,22 +3911,29 @@ export function App() {
   const handleHoloConfirm = useCallback(() => {
     playKeyClick();
     if (holoScreen === 'start-menu') {
-      const idx = menuIndex % 5;
+      const idx = menuIndex % 6;
       if (idx === 0) {
         setMenuIndex(0);
+        setBotActive(false);
         setPlayScope('local');
         setSyncMode('p2p');
         setLobbyReady({ p1: false, p2: false });
         setHoloScreen('select-game');
       } else if (idx === 1) {
         setMenuIndex(0);
+        setPlayScope('bot');
+        setLobbyReady({ p1: false, p2: false });
+        setHoloScreen('select-game');
+      } else if (idx === 2) {
+        setMenuIndex(0);
+        setBotActive(false);
         setPlayScope('online');
         setSyncMode('p2p');
         setLobbyReady({ p1: false, p2: false });
         setHoloScreen('online-role');
-      } else if (idx === 2) {
-        openInGameLibrary(game.cardSource.type === 'playing-cards' ? 'catalog' : 'decks');
       } else if (idx === 3) {
+        openInGameLibrary(game.cardSource.type === 'playing-cards' ? 'catalog' : 'decks');
+      } else if (idx === 4) {
         openInGameLibrary('catalog');
       } else {
         setMenuIndex(0);
@@ -3639,11 +3961,20 @@ export function App() {
       } else {
         const chosen = formatOptions[menuIndex];
         setSelectedVariant(chosen.key);
-        setMenuIndex(0);
-        setHoloScreen('ready-lobby');
+        if (playScope === 'bot') {
+          setMenuIndex(botDifficulty === 'easy' ? 0 : botDifficulty === 'medium' ? 1 : 2);
+          setHoloScreen('select-bot');
+        } else {
+          setMenuIndex(0);
+          setHoloScreen('ready-lobby');
+        }
       }
+    } else if (holoScreen === 'select-bot') {
+      const diffs: BotDifficulty[] = ['easy', 'medium', 'hard'];
+      const chosenDiff = diffs[menuIndex % 3];
+      startBotDuel(chosenDiff);
     } else if (holoScreen === 'ready-lobby') {
-      const idx = menuIndex % 7;
+      const idx = menuIndex % 8;
       if (idx === 0) {
         const nextReady = { ...lobbyReady, [player]: !lobbyReady[player] };
         setLobbyReady(nextReady);
@@ -3655,14 +3986,20 @@ export function App() {
           startSyncedDuelFromLobby();
         }
       } else if (idx === 1) {
+        setBotActive(false);
         startSyncedDuelFromLobby();
       } else if (idx === 2) {
-        startDemoDuel();
+        setMenuIndex(botDifficulty === 'easy' ? 0 : botDifficulty === 'medium' ? 1 : 2);
+        setPlayScope('bot');
+        setHoloScreen('select-bot');
       } else if (idx === 3) {
-        openInGameLibrary(game.cardSource.type === 'playing-cards' ? 'catalog' : 'decks');
+        setBotActive(false);
+        startDemoDuel();
       } else if (idx === 4) {
-        toggleReadableMirror();
+        openInGameLibrary(game.cardSource.type === 'playing-cards' ? 'catalog' : 'decks');
       } else if (idx === 5) {
+        toggleReadableMirror();
+      } else if (idx === 6) {
         openQuickInvite();
       } else {
         setPlayer((p) => (p === 'p1' ? 'p2' : 'p1'));
@@ -3670,7 +4007,11 @@ export function App() {
     } else if (holoScreen === 'post-match') {
       const idx = menuIndex % 4;
       if (idx === 0) {
-        startSyncedDuelFromLobby();
+        if (playScope === 'bot' || botActive) {
+          startBotDuel(botDifficulty);
+        } else {
+          startSyncedDuelFromLobby();
+        }
       } else if (idx === 1) {
         setMenuIndex(0);
         setHoloScreen('select-game');
@@ -3745,6 +4086,8 @@ export function App() {
     attachTransport,
     activeGalleryItem,
     activeHoloLibCard,
+    botActive,
+    botDifficulty,
     cardFlipped,
     cycleInputMethod,
     fireVfx,
@@ -3764,6 +4107,7 @@ export function App() {
     selectedGameId,
     selectedVariant,
     sendMsg,
+    startBotDuel,
     startDemoDuel,
     startSyncedDuelFromLobby,
     toggleParallax,
@@ -3784,12 +4128,13 @@ export function App() {
       const isStdCards = game.cardSource.type === 'playing-cards';
       const items: Array<{ title: string; sub: string; icon: HoloMenuVisual['icon']; color: string; badges?: HoloMenuVisual['badges'] }> = [
         { title: 'PLAY LOCAL', sub: 'OTHER SIDE OF THIS UNIT · 45° BRIDGE', icon: 'local', color: '#FF5422', badges: [{ label: `SEAT ${player.toUpperCase()}`, color: '#E5A93B' }] },
+        { title: 'VS BOT', sub: 'SOLO MATCH · EASY / MEDIUM / HARD AI', icon: 'vfx', color: '#2FC27B', badges: [{ label: `AI: ${BOT_DIFFICULTY_META[botDifficulty].label}`, color: BOT_DIFFICULTY_META[botDifficulty].color }] },
         { title: 'PLAY ONLINE', sub: 'PLAY WITH A FRIEND ANYWHERE', icon: 'online', color: '#38BDF8', badges: [{ label: connectionStatus === 'connected' ? 'LINKED' : 'HOST OR JOIN', color: '#38BDF8' }] },
         { title: isStdCards ? 'CARD THEME' : 'VIRTUAL DECKS', sub: isStdCards ? 'CUSTOMIZE 52-CARD PRESETS & COLORS' : 'BUILD DECKS & 1-CLICK STARTER PRE-CONS', icon: 'library', color: '#A855F7', badges: [{ label: isStdCards ? playingCardTheme.name.toUpperCase() : `${virtualDecks.length} DECKS`, color: '#A855F7' }] },
         { title: 'ALL CARDS', sub: 'BROWSE CARDS & NFC COLLECTION', icon: 'library', color: '#38BDF8', badges: [{ label: `${libraryCount} SAVED`, color: '#38BDF8' }] },
         { title: 'SETTINGS', sub: 'OPTICS · SEAT · INPUT · PAIR · STATS', icon: 'settings', color: '#2FC27B', badges: [{ label: mirrorMode === 'none' ? 'HANDHELD' : '45° GLASS', color: '#2FC27B' }] },
       ];
-      const curIdx = menuIndex % 5;
+      const curIdx = menuIndex % 6;
       const cur = items[curIdx];
       return {
         eyebrow: 'TCGFIELD CONSOLE // MAIN MENU',
@@ -3798,7 +4143,7 @@ export function App() {
         icon: cur.icon,
         accentHex: cur.color,
         index: curIdx,
-        total: 5,
+        total: 6,
         badges: cur.badges,
         footerHint: 'TAP SIDES / DIAL ↻  ·  TAP CENTER / ACTION ↵',
       };
@@ -3828,7 +4173,7 @@ export function App() {
       const gIdx = Math.max(0, allGames.findIndex((g) => g.id === selectedGameId));
       const g = allGames[gIdx];
       return {
-        eyebrow: `${playScope === 'online' ? 'ONLINE' : 'LOCAL BRIDGE'} // SELECT GAME`,
+        eyebrow: `${playScope === 'online' ? 'ONLINE' : playScope === 'bot' ? 'VS BOT' : 'LOCAL BRIDGE'} // SELECT GAME`,
         title: g.name,
         subtitle: `${g.startingLife} ${g.lifeLabel} · 1V1 MATCH`,
         icon: 'game',
@@ -3837,6 +4182,28 @@ export function App() {
         total: allGames.length,
         badges: [{ label: `${gIdx + 1} / ${allGames.length}`, color: g.vfxTheme.primary || '#E5A93B' }],
         footerHint: 'DIAL ↻ GAME  ·  ACTION ↵ NEXT  ·  PHASE ⌫ BACK',
+      };
+    }
+
+    if (holoScreen === 'select-bot') {
+      const diffs: BotDifficulty[] = ['easy', 'medium', 'hard'];
+      const curIdx = menuIndex % 3;
+      const d = diffs[curIdx];
+      const m = BOT_DIFFICULTY_META[d];
+      return {
+        eyebrow: `${game.name.toUpperCase()} // BOT DIFFICULTY`,
+        title: m.title,
+        subtitle: m.subtitle,
+        icon: 'vfx',
+        accentHex: m.color,
+        index: curIdx,
+        total: 3,
+        badges: [
+          { label: 'EASY', color: d === 'easy' ? '#2FC27B' : '#66625B' },
+          { label: 'MEDIUM', color: d === 'medium' ? '#E5A93B' : '#66625B' },
+          { label: 'HARD', color: d === 'hard' ? '#FF5422' : '#66625B' },
+        ],
+        footerHint: 'DIAL ↻ DIFFICULTY  ·  ACTION ↵ START MATCH  ·  PHASE ⌫ BACK',
       };
     }
 
@@ -3859,6 +4226,10 @@ export function App() {
       const items = [
         { title: lobbyReady[player] ? 'CANCEL READY' : 'READY UP', sub: 'SYNC WITH OPPONENT TO START COIN FLIP' },
         { title: 'START NOW', sub: '1-PHONE / INSTANT COIN FLIP → DUEL' },
+        {
+          title: `VS BOT (${BOT_DIFFICULTY_META[botDifficulty].label})`,
+          sub: 'SOLO MATCH VS AI · PICK EASY / MEDIUM / HARD',
+        },
         {
           title: 'DEMO DUEL',
           sub:
@@ -3889,25 +4260,27 @@ export function App() {
           sub: `PLAYING ${player.toUpperCase()} · TAP TO FLIP P1↔P2`,
         },
       ];
-      const curIdx = menuIndex % 7;
+      const curIdx = menuIndex % 8;
       const cur = items[curIdx];
       return {
         eyebrow: `${playScope === 'online' ? 'ONLINE LOBBY' : 'LOCAL BRIDGE'} // ${roomCode}`,
         title: cur.title,
         subtitle: cur.sub,
-        icon: curIdx === 2 ? 'vfx' : curIdx === 3 ? 'library' : curIdx === 4 ? 'settings' : 'ready',
+        icon: curIdx === 2 || curIdx === 3 ? 'vfx' : curIdx === 4 ? 'library' : curIdx === 5 ? 'settings' : 'ready',
         accentHex:
           curIdx === 2
-            ? '#E5A93B'
+            ? '#2FC27B'
             : curIdx === 3
-              ? '#A855F7'
+              ? '#E5A93B'
               : curIdx === 4
-                ? '#2FC27B'
-                : lobbyReady.p1 && lobbyReady.p2
+                ? '#A855F7'
+                : curIdx === 5
                   ? '#2FC27B'
-                  : '#38BDF8',
+                  : lobbyReady.p1 && lobbyReady.p2
+                    ? '#2FC27B'
+                    : '#38BDF8',
         index: curIdx,
-        total: 7,
+        total: 8,
         badges: [
           { label: lobbyReady.p1 ? 'P1 READY' : 'P1 WAIT', color: lobbyReady.p1 ? '#2FC27B' : '#A8A296' },
           { label: lobbyReady.p2 ? 'P2 READY' : 'P2 WAIT', color: lobbyReady.p2 ? '#2FC27B' : '#A8A296' },
@@ -4007,7 +4380,7 @@ export function App() {
     }
 
     return null;
-  }, [activeHoloLibCard, allGames, calOverlayOn, connectionStatus, duel.biggestHit, duel.life.p1, duel.life.p2, duel.turnNumber, duel.winner, formatOptions, game.lifeLabel, game.name, holoScreen, inputMethod, libActionIndex, libraryCount, lobbyReady, menuIndex, mirrorMode, parallaxMode, parallaxSensorLabel, playScope, player, roomCode, selectedGameId, sfxOn, timerMode]);
+  }, [activeDeck?.gameId, activeDeck?.name, activeHoloLibCard, allGames, botDifficulty, calOverlayOn, connectionStatus, duel.biggestHit, duel.life.p1, duel.life.p2, duel.turnNumber, duel.winner, formatOptions, game.cardSource.type, game.lifeLabel, game.name, holoScreen, inputMethod, libActionIndex, libraryCount, lobbyReady, menuIndex, mirrorMode, parallaxMode, parallaxSensorLabel, playScope, player, playingCardTheme.name, roomCode, selectedGameId, sfxOn, timerMode, virtualDecks.length]);
 
   const launchArena = (startScreen: HoloScreen = 'start-menu') => {
     playKeyClick();
@@ -5127,7 +5500,7 @@ export function App() {
             <div className={`holo-turn-line ${duel.turn === player ? 'your-turn' : ''}`}>
               <span className="holo-dot" aria-hidden="true" />
               <span>
-                {duel.turn === player ? 'YOUR TURN' : 'OPP TURN'} · T{duel.turnNumber ?? 1} ·{' '}
+                {duel.turn === player ? 'YOUR TURN' : botActive ? `BOT (${BOT_DIFFICULTY_META[botDifficulty].label})` : 'OPP TURN'} · T{duel.turnNumber ?? 1} ·{' '}
                 {duel.step ?? 'MAIN'}
               </span>
               {(duel.phase === 'SCANNING' || duel.phase === 'ATTACKING') && (
@@ -7501,6 +7874,39 @@ export function App() {
                   }}
                 >
                   FLIP SEAT ({player.toUpperCase()}→{enemyId.toUpperCase()})
+                </button>
+                <button
+                  type="button"
+                  className={botActive ? 'dock-btn active' : 'dock-btn'}
+                  onClick={() => {
+                    playKeyClick();
+                    if (!botActive) {
+                      botSessionRef.current = createBotSession(
+                        game.id,
+                        activeDeck?.id ?? null,
+                        duel.variant ?? selectedVariant,
+                        'easy',
+                      );
+                      setBotDifficulty('easy');
+                      setBotActive(true);
+                      setPlayScope('bot');
+                      flashHoloCallout('BOT ON · EASY', '#2FC27B', 1100);
+                    } else if (botDifficulty === 'easy') {
+                      setBotDifficulty('medium');
+                      if (botSessionRef.current) botSessionRef.current.difficulty = 'medium';
+                      flashHoloCallout('BOT · MEDIUM', '#E5A93B', 1100);
+                    } else if (botDifficulty === 'medium') {
+                      setBotDifficulty('hard');
+                      if (botSessionRef.current) botSessionRef.current.difficulty = 'hard';
+                      flashHoloCallout('BOT · HARD', '#FF5422', 1100);
+                    } else {
+                      setBotActive(false);
+                      setPlayScope('local');
+                      flashHoloCallout('BOT OFF', '#A8A296', 950);
+                    }
+                  }}
+                >
+                  BOT: {botActive ? BOT_DIFFICULTY_META[botDifficulty].label : 'OFF'}
                 </button>
                 <button
                   type="button"

@@ -57,13 +57,16 @@ export interface PendingNfcAssign {
 
 export type AppTab = 'setup' | 'library' | 'stats';
 
-export type PlayScope = 'local' | 'online';
+export type PlayScope = 'local' | 'online' | 'bot';
+
+export type BotDifficulty = 'easy' | 'medium' | 'hard';
 
 export type HoloScreen =
   | 'start-menu'
   | 'online-role'
   | 'select-game'
   | 'select-format'
+  | 'select-bot'
   | 'ready-lobby'
   | 'duel'
   | 'post-match'
