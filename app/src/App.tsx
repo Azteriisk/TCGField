@@ -286,7 +286,7 @@ export function App() {
       // ignore storage errors
     }
     const envUrl = (import.meta.env.VITE_RELAY_WS_URL as string | undefined)?.trim();
-    return envUrl || 'ws://192.168.1.50:8787/ws';
+    return envUrl || 'wss://tcgfield-relay.azteriisk.workers.dev/ws';
   });
   useEffect(() => {
     try {

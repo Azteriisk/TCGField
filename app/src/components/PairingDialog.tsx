@@ -689,13 +689,22 @@ export function PairingDialog({
             <span className="badge">
               {wsUrl.trim().toLowerCase().startsWith('wss://') ? 'CLOUD WSS://' : 'LAN WS://'}
             </span>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => onWsUrlChange('ws://localhost:8787/ws')}
-            >
-              Use Local LAN
-            </button>
+            <div className="row-gap" style={{ gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onWsUrlChange('wss://tcgfield-relay.azteriisk.workers.dev/ws')}
+              >
+                Use Cloud Relay
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onWsUrlChange('ws://localhost:8787/ws')}
+              >
+                Use Local LAN
+              </button>
+            </div>
           </div>
           <p className="muted-note">
             Use a free Cloudflare Workers <code>wss://</code> relay (see <code>relay-worker/</code>) so phones &amp; ESP32-S3 pair directly with zero PC needed — or use <code>node firmware/relay.mjs</code> on local Wi-Fi.
@@ -707,7 +716,7 @@ export function PairingDialog({
               className="text-input"
               value={wsUrl}
               onChange={(e) => onWsUrlChange(e.target.value)}
-              placeholder="ws://192.168.1.50:8787/ws"
+              placeholder="wss://tcgfield-relay.azteriisk.workers.dev/ws"
             />
           </label>
           <label className="stack">

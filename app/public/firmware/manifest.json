@@ -1,6 +1,6 @@
 {
   "name": "TCGField Tier 3 Duel Console (ESP32-S3)",
-  "version": "3.5.0",
+  "version": "3.5.1",
   "home_assistant_domain": "tcgfield",
   "new_install_prompt_erase": false,
   "builds": [

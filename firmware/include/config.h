@@ -24,10 +24,10 @@
 #define TCGFIELD_WIFI_PASSWORD  "YOUR_WIFI_PASSWORD"
 #endif
 #ifndef TCGFIELD_WS_HOST
-#define TCGFIELD_WS_HOST        "192.168.1.50"
+#define TCGFIELD_WS_HOST        "tcgfield-relay.azteriisk.workers.dev"
 #endif
 #ifndef TCGFIELD_WS_PORT
-#define TCGFIELD_WS_PORT        8787
+#define TCGFIELD_WS_PORT        443
 #endif
 #ifndef TCGFIELD_WS_PATH
 #define TCGFIELD_WS_PATH        "/ws"

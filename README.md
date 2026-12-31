@@ -44,10 +44,9 @@ npm run dev
    - **Phone-Only Captive Portal:** First boot (or `15 s` after missing Wi-Fi, or holding **`BOOT`** for `3 s`) opens **`TCGField-Setup`** (`http://192.168.4.1/`) with a 2.4 GHz network scanner. Anytime after connecting, revisit **`http://<ESP32_IP>/`** to update credentials.
    - **Browser USB Setup:** Save SSID, password, relay IP/port, and room code directly from the Pairing dialog via Web Serial (stored strictly in onboard ESP32 NVS flash).
    - **Interactive CLI:** `python firmware/setup_console.py` (auto-detects COM port & PC LAN IP; supports `--status`, `--portal`, `--reset-wifi`, `--flash`).
-3. **Zero-Dependency LAN WebSocket Relay:**
-   ```bash
-   node firmware/relay.mjs
-   ```
+3. **Live Free Cloud `wss://` Relay (Zero PC Required):**
+   - Default hosted endpoint: **`wss://tcgfield-relay.azteriisk.workers.dev/ws`** (Cloudflare Workers Free Tier + SQLite Durable Objects, source in `relay-worker/`).
+   - Optional local LAN fallback: `node firmware/relay.mjs`.
 
 ## Repository Layout
 

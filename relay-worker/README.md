@@ -6,7 +6,13 @@ Zero-cost (**\$0/month**) cloud WebSocket relay using Cloudflare Workers + **SQL
 - Lets phones on `https://tcgfield.azterisk.net` talk directly to your ESP32-S3 (no mixed-content block).
 - Lets friends join **PLAY ONLINE** with just a **4-letter room code**.
 
-## Deploy in 3 Commands
+## Live Deployment
+
+Hosted free on Cloudflare Workers + SQLite Durable Objects:
+- Health: **`https://tcgfield-relay.azteriisk.workers.dev/health`**
+- WebSocket: **`wss://tcgfield-relay.azteriisk.workers.dev/ws`**
+
+## Deploy Your Own Copy in 3 Commands
 
 ```bash
 cd relay-worker
