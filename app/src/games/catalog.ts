@@ -287,7 +287,6 @@ function getPlayingCardsCatalog(game: GameConfig, filters: CatalogFilters, page:
     total: filtered.length,
     hasMore: start + slice.length < filtered.length,
     fromCache: true,
-    note: 'Built-in 53-card deck (zero API calls)',
   };
 }
 
@@ -317,7 +316,6 @@ function getCustomCatalog(game: GameConfig, filters: CatalogFilters, page: numbe
     total: all.length,
     hasMore: start + slice.length < all.length,
     fromCache: true,
-    note: 'Local custom cards (zero API calls)',
   };
 }
 
@@ -418,7 +416,7 @@ export async function fetchCatalogPage(
           total: fb.length,
           hasMore: false,
           fromCache: false,
-          note: 'YGOPRODeck unreachable — showing cached starter cards.',
+          note: 'Offline — showing starter cards.',
         };
       }
       throw err;
@@ -533,7 +531,7 @@ export async function fetchCatalogPage(
             total: fb.length,
             hasMore: false,
             fromCache: false,
-            note: 'Scryfall unreachable — showing cached starter cards.',
+            note: 'Offline — showing starter cards.',
           };
         }
         throw err;
@@ -549,7 +547,6 @@ export async function fetchCatalogPage(
       total: bucket.totalCards,
       hasMore,
       fromCache,
-      note: fromCache ? 'Served from cached Scryfall batch (no extra API call)' : undefined,
     };
     pageCache.set(cacheKey, { expiresAt: Date.now() + CACHE_TTL_MS, result });
     return result;
@@ -612,7 +609,7 @@ export async function fetchCatalogPage(
         total: fb.length,
         hasMore: false,
         fromCache: false,
-        note: 'TCGdex timed out or unreachable — showing starter cards.',
+        note: 'Offline — showing starter cards.',
       };
     }
     throw err;

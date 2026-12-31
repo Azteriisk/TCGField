@@ -226,7 +226,6 @@ export function LibraryWorkspace({
   const [catalogPage, setCatalogPage] = useState(1);
   const [catalogTotal, setCatalogTotal] = useState<number | null>(null);
   const [catalogHasMore, setCatalogHasMore] = useState(false);
-  const [catalogFromCache, setCatalogFromCache] = useState(false);
   const [catalogNote, setCatalogNote] = useState('');
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState('');
@@ -363,8 +362,7 @@ export function LibraryWorkspace({
       if (catalogOwnedOnly) {
         // Zero network calls when viewing NFC-owned filter!
         setCatalogError('');
-        setCatalogNote('Showing NFC-verified owned cards from local IndexedDB (zero API calls).');
-        setCatalogFromCache(true);
+        setCatalogNote('Showing your NFC-verified owned cards.');
         setCatalogHasMore(false);
         return;
       }
@@ -384,7 +382,6 @@ export function LibraryWorkspace({
         setCatalogPage(pageNum);
         setCatalogTotal(res.total);
         setCatalogHasMore(res.hasMore);
-        setCatalogFromCache(res.fromCache);
         setCatalogNote(res.note ?? '');
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') return;
@@ -944,7 +941,7 @@ export function LibraryWorkspace({
         await loadCards();
         onLibraryChanged();
       } else {
-        setNotice(`Could not reach API for "${card.name}". Kept cached data.`);
+        setNotice(`Could not refresh "${card.name}" right now.`);
       }
     } finally {
       setRefreshingId(null);
@@ -1804,7 +1801,7 @@ export function LibraryWorkspace({
                               </label>
                             </div>
                             {isStoredAssetUrl(md.url) && (
-                              <span className="badge badge-ok">Stored Offline (IndexedDB)</span>
+                              <span className="badge badge-ok">Saved on Device</span>
                             )}
                             <div className="row-gap wrap">
                               <label className="check-inline">
@@ -1948,7 +1945,7 @@ export function LibraryWorkspace({
                               </label>
                             </div>
                             {isStoredAssetUrl(actOverride.customAudioUrl) && (
-                              <span className="badge badge-ok">Audio Stored Offline (IndexedDB)</span>
+                              <span className="badge badge-ok">Audio Saved on Device</span>
                             )}
                             <div className="row-gap">
                               <button
@@ -2436,12 +2433,11 @@ export function LibraryWorkspace({
               </div>
             )}
 
-            {/* API Throttling & Page Telemetry Strip */}
             <div className="row-between wrap" style={{ gap: 6 }}>
               <span className="rack-meta">
                 {catalogLoading
-                  ? `LOADING PAGE ${catalogPage}…`
-                  : `SHOWING ${displayedCatalogCards.length}${catalogTotal !== null && !catalogOwnedOnly ? ` OF ${catalogTotal.toLocaleString()}` : ''} · ${CATALOG_PAGE_SIZE}/PAGE (${catalogFromCache ? 'CACHED' : 'API'})`}
+                  ? 'LOADING CARDS…'
+                  : `SHOWING ${displayedCatalogCards.length}${catalogTotal !== null && !catalogOwnedOnly ? ` OF ${catalogTotal.toLocaleString()}` : ''}`}
               </span>
               {catalogNote && <span className="muted-note">{catalogNote}</span>}
             </div>

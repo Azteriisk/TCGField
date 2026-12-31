@@ -435,6 +435,7 @@ export function App() {
     createDefaultCatalogFilters(getGameById(initialParams.game ?? BUILT_IN_GAMES[0].id).cardSource.type),
   );
   const [galleryCatalogCards, setGalleryCatalogCards] = useState<CatalogCard[]>([]);
+  const [galleryCatalogTotal, setGalleryCatalogTotal] = useState<number | null>(null);
   const [galleryPage, setGalleryPage] = useState(1);
   const [galleryHasMore, setGalleryHasMore] = useState(false);
   const [galleryLoading, setGalleryLoading] = useState(false);
@@ -2539,6 +2540,7 @@ export function App() {
       prevGalleryGameIdRef.current = game.id;
       setGalleryFilters(createDefaultCatalogFilters(game.cardSource.type));
       setGalleryCatalogCards([]);
+      setGalleryCatalogTotal(null);
       setGalleryPage(1);
       setGalleryHasMore(false);
       setGalleryNote(null);
@@ -2564,6 +2566,7 @@ export function App() {
             const seen = new Set(prev.map((c) => c.id));
             return [...prev, ...res.cards.filter((c) => !seen.has(c.id))];
           });
+          setGalleryCatalogTotal(res.total);
           setGalleryHasMore(res.hasMore);
           setGalleryNote(res.note ?? null);
         })
@@ -2708,6 +2711,20 @@ export function App() {
 
   const safeGalleryIdx =
     galleryItems.length > 0 ? Math.max(0, Math.min(galleryItems.length - 1, libGalleryIndex)) : 0;
+  const galleryTrueTotal =
+    gallerySource !== 'catalog'
+      ? galleryItems.length
+      : galleryCatalogTotal !== null
+        ? galleryCatalogTotal
+        : !galleryHasMore
+          ? galleryItems.length
+          : null;
+  const galleryCountLabel =
+    galleryItems.length === 0
+      ? '0'
+      : galleryTrueTotal !== null
+        ? `${safeGalleryIdx + 1}/${galleryTrueTotal.toLocaleString()}`
+        : `#${safeGalleryIdx + 1}`;
   const activeGalleryItem = galleryItems.length > 0 ? galleryItems[safeGalleryIdx] : null;
   const activeHoloLibCard = useMemo<LibraryCard | null>(() => {
     if (!activeGalleryItem) {
@@ -3472,10 +3489,10 @@ export function App() {
       const isStdCards = game.cardSource.type === 'playing-cards';
       const items: Array<{ title: string; sub: string; icon: HoloMenuVisual['icon']; color: string; badges?: HoloMenuVisual['badges'] }> = [
         { title: 'PLAY LOCAL', sub: 'OTHER SIDE OF THIS UNIT · 45° BRIDGE', icon: 'local', color: '#FF5422', badges: [{ label: `SEAT ${player.toUpperCase()}`, color: '#E5A93B' }] },
-        { title: 'PLAY ONLINE', sub: 'REMOTE OPPONENT · CLOUD WSS / STUN', icon: 'online', color: '#38BDF8', badges: [{ label: connectionStatus === 'connected' ? 'LINKED' : 'HOST OR JOIN', color: '#38BDF8' }] },
+        { title: 'PLAY ONLINE', sub: 'PLAY WITH A FRIEND ANYWHERE', icon: 'online', color: '#38BDF8', badges: [{ label: connectionStatus === 'connected' ? 'LINKED' : 'HOST OR JOIN', color: '#38BDF8' }] },
         { title: isStdCards ? 'CARD THEME' : 'VIRTUAL DECKS', sub: isStdCards ? 'CUSTOMIZE 52-CARD PRESETS & COLORS' : 'BUILD DECKS & 1-CLICK STARTER PRE-CONS', icon: 'library', color: '#A855F7', badges: [{ label: isStdCards ? playingCardTheme.name.toUpperCase() : `${virtualDecks.length} DECKS`, color: '#A855F7' }] },
-        { title: 'ALL CARDS', sub: 'BROWSE OFFICIAL CATALOG & NFC COLLECTION', icon: 'library', color: '#38BDF8', badges: [{ label: `${libraryCount} SAVED`, color: '#38BDF8' }] },
-        { title: 'SETTINGS', sub: 'OPTICS · SEAT · INPUT · PAIR · STATS', icon: 'settings', color: '#2FC27B', badges: [{ label: mirrorMode === 'none' ? 'READABLE' : '45° GLASS', color: '#2FC27B' }] },
+        { title: 'ALL CARDS', sub: 'BROWSE CARDS & NFC COLLECTION', icon: 'library', color: '#38BDF8', badges: [{ label: `${libraryCount} SAVED`, color: '#38BDF8' }] },
+        { title: 'SETTINGS', sub: 'OPTICS · SEAT · INPUT · PAIR · STATS', icon: 'settings', color: '#2FC27B', badges: [{ label: mirrorMode === 'none' ? 'HANDHELD' : '45° GLASS', color: '#2FC27B' }] },
       ];
       const curIdx = menuIndex % 5;
       const cur = items[curIdx];
@@ -3496,7 +3513,7 @@ export function App() {
       const items = [
         { title: 'HOST MATCH', sub: 'CREATE ROOM CODE & SHARE QR · P1', icon: 'online' as const, color: '#38BDF8' },
         { title: 'JOIN MATCH', sub: 'ENTER FRIEND ROOM CODE · P2', icon: 'online' as const, color: '#2FC27B' },
-        { title: 'PAIR / QR LINK', sub: 'OPEN UPRIGHT STUN PAIRING PANEL', icon: 'ready' as const, color: '#E5A93B' },
+        { title: 'INVITE / QR LINK', sub: 'SHARE ROOM CODE OR SCAN QR', icon: 'ready' as const, color: '#E5A93B' },
       ];
       const cur = items[menuIndex % 3];
       return {
@@ -3518,7 +3535,7 @@ export function App() {
       return {
         eyebrow: `${playScope === 'online' ? 'ONLINE' : 'LOCAL BRIDGE'} // SELECT GAME`,
         title: g.name,
-        subtitle: `${g.startingLife} ${g.lifeLabel} · ${g.cardSource.type.toUpperCase()}`,
+        subtitle: `${g.startingLife} ${g.lifeLabel} · 1V1 MATCH`,
         icon: 'game',
         accentHex: g.vfxTheme.primary || '#FF5422',
         index: gIdx,
@@ -3661,7 +3678,7 @@ export function App() {
         { title: `OPTICS: ${mirrorMode === 'none' ? 'READABLE' : '45° GLASS'}`, sub: 'PRESS ACTION TO FLIP UPRIGHT / 45° BRIDGE' },
         { title: `SEAT: ${player.toUpperCase()}`, sub: 'SWITCH BETWEEN PLAYER 1 & PLAYER 2' },
         { title: `INPUT: ${inputMethod.toUpperCase()}`, sub: 'CYCLE NFC / VOICE / GLASS SCAN / TOUCH' },
-        { title: 'PAIR / ESP32 SETUP', sub: 'CLOUD WSS · QR LINK · USB FIRMWARE FLASHER' },
+        { title: 'PAIR / HARDWARE SETUP', sub: 'ROOM LINK · QR CODE · CONTROLLER SETUP' },
         {
           title:
             parallaxMode === 'off'
@@ -4306,7 +4323,7 @@ export function App() {
 
           <footer className="bench-foot">
             <span>TCGFIELD · OPEN-SOURCE 1V1 TABLETOP PROJECTION</span>
-            <span>MIT · ZERO ACCOUNT · LOCAL-FIRST INDEXEDDB</span>
+            <span>OPEN-SOURCE · NO ACCOUNT NEEDED · SAVED ON DEVICE</span>
           </footer>
         </div>
 
@@ -4719,7 +4736,7 @@ export function App() {
                   ...holoHudData,
                   bannerText:
                     galleryItems.length > 0
-                      ? `${game.name.toUpperCase()} · ${safeGalleryIdx + 1}/${galleryItems.length}${gallerySource === 'decks' ? ' · DECK' : gallerySource === 'collection' ? ' · MY CARDS' : ''}`
+                      ? `${game.name.toUpperCase()} · ${galleryCountLabel}${gallerySource === 'decks' ? ' · DECK' : gallerySource === 'collection' ? ' · MY CARDS' : ''}`
                       : `${game.name.toUpperCase()} · HOLD FOR MENU`,
                   bannerColor: '#A855F7',
                   accentHex: '#A855F7',
@@ -6160,7 +6177,7 @@ export function App() {
                 <div className="row-gap" style={{ gap: 8, minWidth: 0 }}>
                   <strong className="handheld-popover-title">LIBRARY & FILTERS</strong>
                   <span className="rack-index">
-                    {galleryItems.length > 0 ? `${safeGalleryIdx + 1}/${galleryItems.length}` : '0'}
+                    {galleryCountLabel}
                   </span>
                 </div>
                 <button

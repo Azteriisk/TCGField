@@ -121,23 +121,23 @@ function makeDeckCountPillTexture(
   kind: 'deck' | 'owned' = 'deck',
 ): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
-  canvas.width = 96;
-  canvas.height = 44;
+  canvas.width = 120;
+  canvas.height = 56;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.clearRect(0, 0, 96, 44);
-    ctx.fillStyle = kind === 'owned' ? 'rgba(10, 26, 20, 0.94)' : 'rgba(17, 17, 16, 0.94)';
+    ctx.clearRect(0, 0, 120, 56);
+    ctx.fillStyle = kind === 'owned' ? 'rgba(10, 26, 20, 0.95)' : 'rgba(17, 17, 16, 0.95)';
     ctx.strokeStyle = kind === 'owned' ? '#10b981' : '#a855f7';
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 4;
     ctx.beginPath();
-    ctx.roundRect(4, 4, 88, 36, 18);
+    ctx.roundRect(4, 4, 112, 48, 24);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = kind === 'owned' ? '#d1fae5' : '#f3e8ff';
-    ctx.font = '700 22px monospace';
+    ctx.font = '700 28px monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(`×${count}`, 48, 23);
+    ctx.fillText(`×${count}`, 60, 29);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -1890,7 +1890,7 @@ export function HologramStage({
     scene.add(galleryGroup);
 
     const gallerySlotGeo = new THREE.BoxGeometry(1.72, 2.4, 0.05);
-    const galleryDeckPillGeo = new THREE.PlaneGeometry(0.5, 0.23);
+    const galleryDeckPillGeo = new THREE.PlaneGeometry(0.6, 0.28);
     const deckPillTexCache = new Map<string, THREE.CanvasTexture>();
     const getDeckPillTex = (count: number, kind: 'deck' | 'owned' = 'deck') => {
       const k = `${kind}:${count}`;
@@ -2040,8 +2040,8 @@ export function HologramStage({
       group.add(mesh);
 
       const nfcMesh = new THREE.Mesh(nfcBadgeGeo, nfcBadgeMat);
-      nfcMesh.position.set(0.62, 0.96, 0.032);
-      nfcMesh.scale.setScalar(0.86);
+      nfcMesh.position.set(0.6, 0.94, 0.034);
+      nfcMesh.scale.setScalar(1.0);
       nfcMesh.renderOrder = 2;
       nfcMesh.visible = false;
       mesh.add(nfcMesh);
@@ -2053,7 +2053,7 @@ export function HologramStage({
         side: THREE.FrontSide,
       });
       const deckPillMesh = new THREE.Mesh(galleryDeckPillGeo, deckPillMat);
-      deckPillMesh.position.set(-0.56, -0.98, 0.034);
+      deckPillMesh.position.set(-0.52, -0.96, 0.036);
       deckPillMesh.renderOrder = 2;
       deckPillMesh.visible = false;
       mesh.add(deckPillMesh);
@@ -3406,17 +3406,26 @@ export function HologramStage({
             sl.backMat.needsUpdate = true;
           }
 
-          const bobAmp = isCenter ? 0.068 : 0.052;
-          const x = rel * 2.02 * dirSign;
-          const y = 0.04 + Math.sin(t * 1.9 + itemIdx * 0.95) * bobAmp - absRel * 0.04;
-          const z = -absRel * 0.56 * dirSign + (isCenter ? dirSign * currentInspectZ : 0);
-          const sc = isCenter ? 1.06 : Math.max(0.66, 0.89 - absRel * 0.085);
+          const focus = Math.max(0, 1 - absRel);
+          const smoothFocus = focus * focus * (3 - 2 * focus);
+          const bobAmp = isCenter ? 0.052 : 0.045;
+          const x = (rel * 2.02 + Math.sign(rel) * Math.min(1, absRel) * 0.56) * dirSign;
+          const y =
+            -0.04 * smoothFocus +
+            Math.sin(t * 1.9 + itemIdx * 0.95) * bobAmp -
+            absRel * 0.03;
+          const z =
+            smoothFocus * 0.52 * dirSign -
+            absRel * 0.58 * dirSign +
+            (isCenter ? dirSign * currentInspectZ : 0);
+          const flankScale = Math.max(0.6, 0.78 - Math.max(0, absRel - 1) * 0.12);
+          const sc = flankScale + smoothFocus * 0.54;
 
           sl.group.position.set(x, y, z);
           sl.group.scale.setScalar(sc);
           sl.group.rotation.set(
             cardTrackX,
-            baseRotY - rel * 0.22 * dirSign + cardTrackY + (isCenter ? currentFlipY : 0),
+            baseRotY - rel * 0.24 * dirSign + cardTrackY + (isCenter ? currentFlipY : 0),
             0,
           );
           sl.group.visible = true;
@@ -3512,9 +3521,10 @@ export function HologramStage({
       }
 
       hudBanner.visible = Boolean(stateRef.current.hudData?.bannerText?.trim()) && !showMenu;
+      hudBanner.scale.setScalar(activeGallery ? 1.14 : 1.0);
       hudBanner.position.set(
         smoothHeadX * dirSign * 0.08 * posGain,
-        1.62 + smoothHeadY * 0.05 * posGain,
+        (activeGallery ? 1.78 : 1.62) + smoothHeadY * 0.05 * posGain,
         dirSign * 0.44,
       );
       hudBanner.rotation.set(
