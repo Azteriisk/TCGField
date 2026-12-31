@@ -325,6 +325,8 @@ export function App() {
     else if (timerMode === 'turn-60s') setTimerRemainingSec(60);
   }, [timerMode]);
   const arenaPointerStartRef = useRef<{ x: number; y: number; t: number } | null>(null);
+  const duelHoldTimerRef = useRef<number | null>(null);
+  const duelHoldFiredRef = useRef(false);
   const arenaLastTapRef = useRef<{ x: number; y: number; t: number } | null>(null);
   const singleTapTimerRef = useRef<number | null>(null);
   const arenaScrollDragRef = useRef<{ lastY: number; moved: boolean } | null>(null);
@@ -5054,27 +5056,51 @@ export function App() {
         .filter(Boolean)
         .join(' ')}
       onContextMenu={(e) => {
-        if (holoScreen !== 'holo-library') return;
         const target = e.target as HTMLElement | null;
-        if (target?.closest('.gallery-hold-menu') || target?.closest('dialog')) return;
-        e.preventDefault();
-        playKeyClick();
-        dismissGalleryHint();
-        const zone = classifyGalleryHit(e.clientX, e.clientY);
-        if (zone === 'center-card') {
-          setGalleryVoidMenuOpen(false);
-          setGalleryCardMenuOpen(true);
-        } else if (zone === 'left-card') {
-          glideGalleryTo(safeGalleryIdx - 1);
-          setGalleryVoidMenuOpen(false);
-          setGalleryCardMenuOpen(true);
-        } else if (zone === 'right-card') {
-          glideGalleryTo(safeGalleryIdx + 1);
-          setGalleryVoidMenuOpen(false);
-          setGalleryCardMenuOpen(true);
-        } else {
-          setGalleryCardMenuOpen(false);
-          setGalleryVoidMenuOpen(true);
+        if (
+          target?.closest('.gallery-hold-menu') ||
+          target?.closest('.handheld-popover') ||
+          target?.closest('dialog')
+        ) {
+          return;
+        }
+        if (holoScreen === 'holo-library') {
+          e.preventDefault();
+          playKeyClick();
+          dismissGalleryHint();
+          const zone = classifyGalleryHit(e.clientX, e.clientY);
+          if (zone === 'center-card') {
+            setGalleryVoidMenuOpen(false);
+            setGalleryCardMenuOpen(true);
+          } else if (zone === 'left-card') {
+            glideGalleryTo(safeGalleryIdx - 1);
+            setGalleryVoidMenuOpen(false);
+            setGalleryCardMenuOpen(true);
+          } else if (zone === 'right-card') {
+            glideGalleryTo(safeGalleryIdx + 1);
+            setGalleryVoidMenuOpen(false);
+            setGalleryCardMenuOpen(true);
+          } else {
+            setGalleryCardMenuOpen(false);
+            setGalleryVoidMenuOpen(true);
+          }
+          return;
+        }
+        if (holoScreen === 'duel' && !virtualHandOpen) {
+          e.preventDefault();
+          playKeyClick();
+          dismissTouchHint();
+          const rx = e.clientX / Math.max(1, window.innerWidth);
+          const ry = e.clientY / Math.max(1, window.innerHeight);
+          const onCard = Boolean(stageActiveCard) && rx >= 0.28 && rx <= 0.72 && ry >= 0.12 && ry <= 0.88;
+          setLifePadOpen(false);
+          if (onCard) {
+            setToolsPopoverOpen(false);
+            setCardSheetOpen(true);
+          } else {
+            setCardSheetOpen(false);
+            setToolsPopoverOpen(true);
+          }
         }
       }}
       onPointerDown={(e) => {
@@ -5156,10 +5182,42 @@ export function App() {
         }
 
         arenaPointerStartRef.current = { x: e.clientX, y: e.clientY, t: Date.now() };
+        duelHoldFiredRef.current = false;
+        if (duelHoldTimerRef.current !== null) {
+          window.clearTimeout(duelHoldTimerRef.current);
+          duelHoldTimerRef.current = null;
+        }
         if (holoScreen === 'duel' && cardFlipped) {
           arenaScrollDragRef.current = { lastY: e.clientY, moved: false };
         } else {
           arenaScrollDragRef.current = null;
+        }
+        if (
+          holoScreen === 'duel' &&
+          !virtualHandOpen &&
+          !cardSheetOpen &&
+          !lifePadOpen &&
+          !toolsPopoverOpen
+        ) {
+          const cx = e.clientX;
+          const cy = e.clientY;
+          duelHoldTimerRef.current = window.setTimeout(() => {
+            duelHoldTimerRef.current = null;
+            duelHoldFiredRef.current = true;
+            playKeyClick();
+            dismissTouchHint();
+            const rx = cx / Math.max(1, window.innerWidth);
+            const ry = cy / Math.max(1, window.innerHeight);
+            const onCard = Boolean(stageActiveCard) && rx >= 0.28 && rx <= 0.72 && ry >= 0.12 && ry <= 0.88;
+            setLifePadOpen(false);
+            if (onCard) {
+              setToolsPopoverOpen(false);
+              setCardSheetOpen(true);
+            } else {
+              setCardSheetOpen(false);
+              setToolsPopoverOpen(true);
+            }
+          }, 360);
         }
       }}
       onPointerMove={(e) => {
@@ -5207,6 +5265,17 @@ export function App() {
           return;
         }
 
+        if (duelHoldTimerRef.current !== null && arenaPointerStartRef.current) {
+          if (
+            Math.hypot(
+              e.clientX - arenaPointerStartRef.current.x,
+              e.clientY - arenaPointerStartRef.current.y,
+            ) > 10
+          ) {
+            window.clearTimeout(duelHoldTimerRef.current);
+            duelHoldTimerRef.current = null;
+          }
+        }
         const drag = arenaScrollDragRef.current;
         if (!drag || !cardFlipped) return;
         const dy = e.clientY - drag.lastY;
@@ -5221,6 +5290,11 @@ export function App() {
           window.clearTimeout(galleryHoldTimerRef.current);
           galleryHoldTimerRef.current = null;
         }
+        if (duelHoldTimerRef.current !== null) {
+          window.clearTimeout(duelHoldTimerRef.current);
+          duelHoldTimerRef.current = null;
+        }
+        duelHoldFiredRef.current = false;
         galleryGestureRef.current = null;
         galleryMotionRef.current.dragging = false;
         arenaPointerStartRef.current = null;
@@ -5230,6 +5304,10 @@ export function App() {
         if (galleryHoldTimerRef.current !== null) {
           window.clearTimeout(galleryHoldTimerRef.current);
           galleryHoldTimerRef.current = null;
+        }
+        if (duelHoldTimerRef.current !== null) {
+          window.clearTimeout(duelHoldTimerRef.current);
+          duelHoldTimerRef.current = null;
         }
         if (holoScreen === 'holo-library') {
           const start = arenaPointerStartRef.current;
@@ -5281,6 +5359,10 @@ export function App() {
         arenaScrollDragRef.current = null;
         const start = arenaPointerStartRef.current;
         arenaPointerStartRef.current = null;
+        if (duelHoldFiredRef.current) {
+          duelHoldFiredRef.current = false;
+          return;
+        }
         if (drag?.moved) {
           return;
         }
@@ -5288,19 +5370,24 @@ export function App() {
         const dx = e.clientX - start.x;
         const dy = e.clientY - start.y;
         const now = Date.now();
-        // Vertical swipe UP in Duel -> Open floating fanned hand
+        // Vertical swipe UP in Duel -> Open floating fanned hand (or draw War card)
         if (
           holoScreen === 'duel' &&
           !virtualHandOpen &&
-          game.cardSource.type !== 'playing-cards' &&
+          !cardFlipped &&
           dy < -56 &&
           Math.abs(dy) > Math.abs(dx) * 1.35
         ) {
-          handleOpenVirtualHand();
+          dismissTouchHint();
+          if (game.cardSource.type === 'playing-cards') {
+            void handleDrawRandomCard(player);
+          } else {
+            handleOpenVirtualHand();
+          }
           arenaLastTapRef.current = null;
           return;
         }
-        // Horizontal swipe -> EC11 Dial / Carousel
+        // Horizontal swipe -> Dial / Field Carousel
         if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.5) {
           dismissTouchHint();
           if (holoScreen !== 'duel') handleHoloDial(dx < 0 ? 1 : -1);
@@ -5317,53 +5404,30 @@ export function App() {
           arenaLastTapRef.current = null;
           return;
         }
-        // Light-dismiss open handheld popovers on empty tap
+        // Light-dismiss open popovers on empty tap
         if (holoScreen === 'duel' && Math.hypot(dx, dy) < 18 && (cardSheetOpen || lifePadOpen || toolsPopoverOpen)) {
           closeHandheldPopovers();
           arenaLastTapRef.current = null;
           return;
         }
-        // Double-tap -> Flip 180° in Duel / Library
-        const prev = arenaLastTapRef.current;
-        if (
-          Math.hypot(dx, dy) < 22 &&
-          prev &&
-          now - prev.t < 260 &&
-          Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 28
-        ) {
-          if (singleTapTimerRef.current !== null) {
-            window.clearTimeout(singleTapTimerRef.current);
-            singleTapTimerRef.current = null;
-          }
-          arenaLastTapRef.current = null;
+        // Pure Void Duel tap: tap card to flip, tap empty void to open hand, tap edges to step field
+        if (holoScreen === 'duel' && !virtualHandOpen && !controlsVisible && Math.hypot(dx, dy) < 18) {
+          const ratio = e.clientX / Math.max(1, window.innerWidth);
           dismissTouchHint();
-          if (holoScreen === 'duel') {
+          if (ratio < 0.22 && (myField.length > 1 || oppField.length > 1)) {
+            handleCarouselStep(-1);
+          } else if (ratio > 0.78 && (myField.length > 1 || oppField.length > 1)) {
+            handleCarouselStep(1);
+          } else if (stageActiveCard) {
             playCardFlip();
             setCardFlipped((f) => !f);
             setInspectScroll(0);
+          } else if (game.cardSource.type === 'playing-cards') {
+            void handleDrawRandomCard(player);
+          } else {
+            handleOpenVirtualHand();
           }
-        } else if (Math.hypot(dx, dy) < 18) {
           arenaLastTapRef.current = { x: e.clientX, y: e.clientY, t: now };
-          if (holoScreen === 'duel' && mirrorMode === 'none' && !virtualHandOpen && !controlsVisible) {
-            const clientX = e.clientX;
-            const winW = Math.max(1, window.innerWidth);
-            if (singleTapTimerRef.current !== null) window.clearTimeout(singleTapTimerRef.current);
-            singleTapTimerRef.current = window.setTimeout(() => {
-              singleTapTimerRef.current = null;
-              const ratio = clientX / winW;
-              if (ratio < 0.22 && (myField.length > 1 || oppField.length > 1)) {
-                handleCarouselStep(-1);
-              } else if (ratio > 0.78 && (myField.length > 1 || oppField.length > 1)) {
-                handleCarouselStep(1);
-              } else if (stageActiveCard) {
-                playKeyClick();
-                dismissTouchHint();
-                setLifePadOpen(false);
-                setToolsPopoverOpen(false);
-                setCardSheetOpen((v) => !v);
-              }
-            }, 230);
-          }
         } else {
           arenaLastTapRef.current = { x: e.clientX, y: e.clientY, t: now };
         }
@@ -6647,40 +6711,39 @@ export function App() {
         {mirrorMode === 'none' ? '45° GLASS' : 'HANDHELD'}
       </button>
 
-      {/* Subtle emergency bottom-dock toggle (bottom dock stays tucked away unless explicitly tapped) */}
+      {/* Subtle bottom-right menu trigger — opens clean native sheet for the current screen */}
       <button
         type="button"
-        className={controlsVisible ? 'dock-peek-btn open' : 'dock-peek-btn'}
-        aria-label={controlsVisible ? 'Hide emergency touch dock' : 'Open emergency touch dock'}
-        aria-expanded={controlsVisible}
+        className={
+          toolsPopoverOpen || galleryVoidMenuOpen || controlsVisible
+            ? 'dock-peek-btn open'
+            : 'dock-peek-btn'
+        }
+        aria-label="Open menu"
+        aria-expanded={toolsPopoverOpen || galleryVoidMenuOpen || controlsVisible}
         onClick={(e) => {
           e.stopPropagation();
           playKeyClick();
           clearHideTimer();
-          setControlsVisible((v) => !v);
+          if (holoScreen === 'duel') {
+            dismissTouchHint();
+            setCardSheetOpen(false);
+            setLifePadOpen(false);
+            setControlsVisible(false);
+            setToolsPopoverOpen((v) => !v);
+          } else if (holoScreen === 'holo-library') {
+            dismissGalleryHint();
+            setGalleryCardMenuOpen(false);
+            setControlsVisible(false);
+            setGalleryVoidMenuOpen((v) => !v);
+          } else {
+            setMenuIndex(0);
+            setHoloScreen((cur) => (cur === 'holo-settings' ? 'start-menu' : 'holo-settings'));
+          }
         }}
       >
-        {controlsVisible ? '×' : '•••'}
+        {toolsPopoverOpen || galleryVoidMenuOpen ? '×' : '•••'}
       </button>
-
-      {/* Compact diegetic floating hand pill during mirrored 45° GLASS Duel */}
-      {holoScreen === 'duel' &&
-        mirrorMode !== 'none' &&
-        !virtualHandOpen &&
-        !controlsVisible &&
-        game.cardSource.type !== 'playing-cards' &&
-        (virtualHand.length > 0 || virtualPile.length > 0) && (
-          <button
-            type="button"
-            className={`floating-hand-pill ${mirrorClass}`}
-            onClick={() => {
-              playDialTick();
-              setVirtualHandOpen(true);
-            }}
-          >
-            HAND ({virtualHand.length}) · DECK ({virtualPile.length})
-          </button>
-        )}
 
       {/* Pure Void 3D Card Library — zero persistent top/bottom bars; hold card or void for options */}
       {holoScreen === 'holo-library' && !controlsVisible && (
@@ -7193,12 +7256,12 @@ export function App() {
         </>
       )}
 
-      {/* Integrated Handheld Touch Mode (only when upright mirrorMode === 'none'; vanishes in 45° GLASS rig mode) */}
-      {holoScreen === 'duel' && mirrorMode === 'none' && !virtualHandOpen && !controlsVisible && (
+      {/* Pure Void Duel Overlays — zero persistent bars; hold card/void or swipe ↑ for hand */}
+      {holoScreen === 'duel' && !virtualHandOpen && !controlsVisible && (
         <>
-          {/* Live Reaction / Prompt Banner */}
-          {(duel.pendingReaction?.responder === player || duel.activePrompt) && (
-            <div className="handheld-reaction-bar" role="status">
+          {/* Automatic Reaction / Target-Lock Confirmation Banner (only appears when needed) */}
+          {(duel.pendingReaction?.responder === player || duel.activePrompt || clashTargetId) && (
+            <div className={`handheld-reaction-bar ${mirrorClass}`} role="status">
               {duel.pendingReaction?.responder === player ? (
                 <>
                   <span className="handheld-reaction-copy">
@@ -7263,6 +7326,31 @@ export function App() {
                     )}
                   </div>
                 </>
+              ) : clashTargetId ? (
+                <>
+                  <span className="handheld-reaction-copy">
+                    <strong>ATTACK TARGET LOCKED:</strong> Confirm clash or cancel.
+                  </span>
+                  <div className="handheld-btn-grid">
+                    <button
+                      type="button"
+                      className="dock-btn primary"
+                      onClick={() => handleSmartAttackOrClash(0)}
+                    >
+                      CONFIRM ATK
+                    </button>
+                    <button
+                      type="button"
+                      className="dock-btn ghost"
+                      onClick={() => {
+                        playKeyClick();
+                        setClashTargetId(null);
+                      }}
+                    >
+                      CANCEL
+                    </button>
+                  </div>
+                </>
               ) : (
                 duel.activePrompt && (
                   <>
@@ -7299,15 +7387,21 @@ export function App() {
             </div>
           )}
 
-          {/* One-time dismissible gesture hint */}
-          {!touchHintDismissed &&
+          {/* One-time dismissible touch guide for players without a hardware console */}
+          {mirrorMode === 'none' &&
+            !touchHintDismissed &&
             !cardSheetOpen &&
             !lifePadOpen &&
             !toolsPopoverOpen &&
             !duel.pendingReaction &&
-            !duel.activePrompt && (
+            !duel.activePrompt &&
+            !clashTargetId && (
               <div className="handheld-gesture-hint" role="note">
-                <span>TAP CARD: ACTIONS · SWIPE ↑: HAND · DOUBLE-TAP: FLIP</span>
+                <span>
+                  {game.cardSource.type === 'playing-cards'
+                    ? 'SWIPE ↑ DRAW · TAP CARD FLIP · HOLD FOR MATCH MENU'
+                    : 'SWIPE ↑ HAND · TAP CARD FLIP · HOLD CARD OR VOID FOR MENU'}
+                </span>
                 <button
                   type="button"
                   aria-label="Dismiss touch gesture hint"
@@ -7318,9 +7412,9 @@ export function App() {
               </div>
             )}
 
-          {/* Direct Card Action Sheet */}
+          {/* Hold-on-Card Action Sheet */}
           {cardSheetOpen && stageActiveCard && (
-            <section className="handheld-popover card-sheet" aria-label="Active card actions">
+            <section className={`handheld-popover card-sheet ${mirrorClass}`} aria-label="Active card actions">
               <div className="handheld-popover-head">
                 <div className="row-gap" style={{ gap: 8, minWidth: 0 }}>
                   <strong className="handheld-popover-title">{stageActiveCard.name}</strong>
@@ -7632,9 +7726,9 @@ export function App() {
             </section>
           )}
 
-          {/* Handheld Life Pad */}
+          {/* Life Pad Sheet */}
           {lifePadOpen && (
-            <section className="handheld-popover life-pad" aria-label="Life and score controls">
+            <section className={`handheld-popover life-pad ${mirrorClass}`} aria-label="Life and score controls">
               <div className="handheld-popover-head">
                 <div role="group" aria-label="Select player life counter" className="handheld-btn-grid">
                   <button
@@ -7776,357 +7870,289 @@ export function App() {
             </section>
           )}
 
-          {/* Handheld Tools Popover */}
+          {/* Hold-on-Background Match Menu (replaces persistent bottom toolbar) */}
           {toolsPopoverOpen && (
-            <section className="handheld-popover tools-sheet" aria-label="Duel utilities">
+            <section className={`handheld-popover tools-sheet ${mirrorClass}`} aria-label="Match menu">
               <div className="handheld-popover-head">
-                <strong className="handheld-popover-title">DUEL TOOLS</strong>
+                <div className="row-gap" style={{ gap: 8, minWidth: 0 }}>
+                  <strong className="handheld-popover-title">MATCH MENU</strong>
+                  <span className="rack-index">
+                    {duel.turn === player ? 'YOUR TURN' : botActive ? `BOT (${BOT_DIFFICULTY_META[botDifficulty].label})` : 'OPP TURN'} · {duel.step}
+                  </span>
+                </div>
                 <button
                   type="button"
                   className="icon-btn"
-                  aria-label="Close duel tools"
+                  aria-label="Close match menu"
                   onClick={() => setToolsPopoverOpen(false)}
                 >
                   ×
                 </button>
               </div>
-              <div className="handheld-btn-grid">
-                <button
-                  type="button"
-                  className="dock-btn"
-                  onClick={() => {
-                    handleUtilityRoll('coin', true);
-                    setToolsPopoverOpen(false);
-                  }}
-                >
-                  COIN
-                </button>
-                <button
-                  type="button"
-                  className="dock-btn"
-                  onClick={() => {
-                    handleUtilityRoll('d6', true);
-                    setToolsPopoverOpen(false);
-                  }}
-                >
-                  D6
-                </button>
-                <button
-                  type="button"
-                  className="dock-btn"
-                  aria-disabled={undoStack.length === 0}
-                  onClick={() => {
-                    if (undoStack.length === 0) return;
-                    handleUndo();
-                  }}
-                >
-                  UNDO{undoStack.length > 0 ? ` (${undoStack.length})` : ''}
-                </button>
-                <button
-                  type="button"
-                  className="dock-btn"
-                  onClick={() => {
-                    handleCycleScope();
-                    setToolsPopoverOpen(false);
-                  }}
-                >
-                  SCOPE: {viewScope.toUpperCase()}
-                </button>
-                {(game.id === 'yugioh' || game.id === 'mtg') && (
+
+              <div className="gallery-menu-section">
+                <span className="gallery-menu-label">TURN & HAND</span>
+                <div className="handheld-btn-grid">
+                  {game.cardSource.type === 'playing-cards' ? (
+                    duel.variant === 'blackjack' ? (
+                      <>
+                        <button
+                          type="button"
+                          className="dock-btn primary"
+                          aria-disabled={Boolean(duel.blackjackStanding?.[player] || duel.winner)}
+                          onClick={() => {
+                            if (duel.blackjackStanding?.[player] || duel.winner) return;
+                            setToolsPopoverOpen(false);
+                            void handleDrawRandomCard(player);
+                          }}
+                        >
+                          HIT{myBlackjackScore ? ` (${myBlackjackScore.total})` : ''}
+                        </button>
+                        <button
+                          type="button"
+                          className="dock-btn"
+                          aria-disabled={Boolean(duel.blackjackStanding?.[player] || duel.winner)}
+                          onClick={() => {
+                            if (duel.blackjackStanding?.[player] || duel.winner) return;
+                            playKeyClick();
+                            const r = resolveBlackjackStand(duelRef.current, player);
+                            setDuel(r.next);
+                            sendMsg({ type: 'STATE_SYNC', state: r.next });
+                            setToolsPopoverOpen(false);
+                          }}
+                        >
+                          STAND
+                        </button>
+                        <button
+                          type="button"
+                          className="dock-btn"
+                          onClick={() => {
+                            playKeyClick();
+                            const next = resolveBlackjackNewRound(duelRef.current);
+                            setDuel(next);
+                            sendMsg({ type: 'STATE_SYNC', state: next });
+                            setToolsPopoverOpen(false);
+                          }}
+                        >
+                          NEW ROUND
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="dock-btn primary"
+                        onClick={() => {
+                          setToolsPopoverOpen(false);
+                          void handleDrawRandomCard(player);
+                        }}
+                      >
+                        FLIP CARD ({duel.deckShoe?.length ?? 52})
+                      </button>
+                    )
+                  ) : (
+                    <button
+                      type="button"
+                      className="dock-btn active"
+                      onClick={handleOpenVirtualHand}
+                    >
+                      OPEN HAND ({virtualHand.length})
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className="dock-btn primary"
+                    onClick={() => {
+                      handleStepOrTurn(true);
+                      setToolsPopoverOpen(false);
+                    }}
+                  >
+                    END TURN
+                  </button>
                   <button
                     type="button"
                     className="dock-btn"
                     onClick={() => {
-                      handleSummonTokenQuick();
+                      handleStepOrTurn(false);
+                    }}
+                  >
+                    PHASE: {duel.step} ▸
+                  </button>
+                  <button
+                    type="button"
+                    className="dock-btn"
+                    onClick={() => {
+                      playKeyClick();
+                      setToolsPopoverOpen(false);
+                      setLifePadOpen(true);
+                    }}
+                  >
+                    {game.lifeLabel} PAD ({duel.life[player]}/{duel.life[enemyId]})
+                  </button>
+                  {oppCard && (
+                    <button
+                      type="button"
+                      className="dock-btn"
+                      aria-pressed={inspectSide === 'enemy'}
+                      onClick={() => {
+                        playKeyClick();
+                        setLocalInspectId(null);
+                        setInspectSide((s) => (s === 'self' ? 'enemy' : 'self'));
+                        setToolsPopoverOpen(false);
+                      }}
+                    >
+                      {inspectSide === 'enemy' ? 'VIEW MY FIELD' : 'VIEW OPP FIELD'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="gallery-menu-section" style={{ marginBottom: 0 }}>
+                <span className="gallery-menu-label">MATCH & DECKS</span>
+                <div className="handheld-btn-grid">
+                  {game.cardSource.type !== 'playing-cards' && (
+                    <button
+                      type="button"
+                      className="dock-btn"
+                      onClick={() => {
+                        handleCycleScope();
+                        setToolsPopoverOpen(false);
+                      }}
+                    >
+                      GRAVEYARD ({duel.graveyard?.[player]?.length ?? 0})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="dock-btn"
+                    onClick={() => {
+                      handleUtilityRoll('coin', true);
                       setToolsPopoverOpen(false);
                     }}
                   >
-                    TOKEN
+                    COIN
                   </button>
-                )}
-                <button
-                  type="button"
-                  className="dock-btn"
-                  onClick={() => {
-                    setToolsPopoverOpen(false);
-                    openInGameLibrary(game.cardSource.type === 'playing-cards' ? 'catalog' : 'decks');
-                  }}
-                >
-                  {game.cardSource.type === 'playing-cards' ? 'THEME' : 'DECKS'}
-                </button>
-                <button
-                  type="button"
-                  className="dock-btn"
-                  onClick={() => {
-                    setToolsPopoverOpen(false);
-                    openInGameLibrary('catalog');
-                  }}
-                >
-                  ALL CARDS
-                </button>
-                <button
-                  type="button"
-                  className="dock-btn"
-                  onClick={() => {
-                    playKeyClick();
-                    setPlayer((p) => (p === 'p1' ? 'p2' : 'p1'));
-                    setToolsPopoverOpen(false);
-                  }}
-                >
-                  FLIP SEAT ({player.toUpperCase()}→{enemyId.toUpperCase()})
-                </button>
-                <button
-                  type="button"
-                  className={botActive ? 'dock-btn active' : 'dock-btn'}
-                  onClick={() => {
-                    playKeyClick();
-                    if (!botActive) {
-                      botSessionRef.current = createBotSession(
-                        game.id,
-                        activeDeck?.id ?? null,
-                        duel.variant ?? selectedVariant,
-                        'easy',
-                      );
-                      setBotDifficulty('easy');
-                      setBotActive(true);
-                      setPlayScope('bot');
-                      flashHoloCallout('BOT ON · EASY', '#2FC27B', 1100);
-                    } else if (botDifficulty === 'easy') {
-                      setBotDifficulty('medium');
-                      if (botSessionRef.current) botSessionRef.current.difficulty = 'medium';
-                      flashHoloCallout('BOT · MEDIUM', '#E5A93B', 1100);
-                    } else if (botDifficulty === 'medium') {
-                      setBotDifficulty('hard');
-                      if (botSessionRef.current) botSessionRef.current.difficulty = 'hard';
-                      flashHoloCallout('BOT · HARD', '#FF5422', 1100);
-                    } else {
-                      setBotActive(false);
-                      setPlayScope('local');
-                      flashHoloCallout('BOT OFF', '#A8A296', 950);
-                    }
-                  }}
-                >
-                  BOT: {botActive ? BOT_DIFFICULTY_META[botDifficulty].label : 'OFF'}
-                </button>
-                <button
-                  type="button"
-                  className="dock-btn active"
-                  onClick={openQuickInvite}
-                >
-                  INVITE QR
-                </button>
-                <button
-                  type="button"
-                  className={parallaxOn ? 'dock-btn active' : 'dock-btn'}
-                  onClick={() => {
-                    void toggleParallax();
-                  }}
-                >
-                  {parallaxMode === 'off'
-                    ? 'PARALLAX: OFF'
-                    : parallaxMode === 'tilt'
-                      ? 'PARALLAX: TILT'
-                      : 'PARALLAX: CAM'}
-                </button>
-                <button
-                  type="button"
-                  className="dock-btn ghost"
-                  onClick={() => {
-                    playKeyClick();
-                    setToolsPopoverOpen(false);
-                    setExitOpen(true);
-                  }}
-                >
-                  EXIT MATCH
-                </button>
-              </div>
-            </section>
-          )}
-
-          {/* Minimal Translucent Thumb Rail */}
-          <div
-            className="handheld-rail"
-            role="toolbar"
-            aria-label="Duel touch controls"
-          >
-            <div className="rail-group" role="group" aria-label="Cards and hand">
-              {game.cardSource.type === 'playing-cards' ? (
-                duel.variant === 'blackjack' ? (
-                  <>
-                    <button
-                      type="button"
-                      className="rail-btn primary"
-                      aria-disabled={Boolean(duel.blackjackStanding?.[player] || duel.winner)}
-                      onClick={() => {
-                        if (duel.blackjackStanding?.[player] || duel.winner) return;
-                        void handleDrawRandomCard(player);
-                      }}
-                    >
-                      HIT{myBlackjackScore ? ` (${myBlackjackScore.total})` : ''}
-                    </button>
-                    <button
-                      type="button"
-                      className="rail-btn"
-                      aria-disabled={Boolean(duel.blackjackStanding?.[player] || duel.winner)}
-                      onClick={() => {
-                        if (duel.blackjackStanding?.[player] || duel.winner) return;
-                        playKeyClick();
-                        const r = resolveBlackjackStand(duelRef.current, player);
-                        setDuel(r.next);
-                        sendMsg({ type: 'STATE_SYNC', state: r.next });
-                      }}
-                    >
-                      STAND
-                    </button>
-                    <button
-                      type="button"
-                      className="rail-btn"
-                      onClick={() => {
-                        playKeyClick();
-                        const next = resolveBlackjackNewRound(duelRef.current);
-                        setDuel(next);
-                        sendMsg({ type: 'STATE_SYNC', state: next });
-                      }}
-                    >
-                      NEW
-                    </button>
-                  </>
-                ) : (
                   <button
                     type="button"
-                    className="rail-btn primary"
-                    onClick={() => void handleDrawRandomCard(player)}
+                    className="dock-btn"
+                    onClick={() => {
+                      handleUtilityRoll('d6', true);
+                      setToolsPopoverOpen(false);
+                    }}
                   >
-                    FLIP ({duel.deckShoe?.length ?? 52})
+                    D6
                   </button>
-                )
-              ) : (
-                <>
                   <button
                     type="button"
-                    className="rail-btn hand-accent"
-                    onClick={handleOpenVirtualHand}
+                    className="dock-btn"
+                    aria-disabled={undoStack.length === 0}
+                    onClick={() => {
+                      if (undoStack.length === 0) return;
+                      handleUndo();
+                    }}
                   >
-                    HAND ({virtualHand.length})
+                    UNDO{undoStack.length > 0 ? ` (${undoStack.length})` : ''}
+                  </button>
+                  {(game.id === 'yugioh' || game.id === 'mtg') && (
+                    <button
+                      type="button"
+                      className="dock-btn"
+                      onClick={() => {
+                        handleSummonTokenQuick();
+                        setToolsPopoverOpen(false);
+                      }}
+                    >
+                      TOKEN
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="dock-btn"
+                    onClick={() => {
+                      setToolsPopoverOpen(false);
+                      openInGameLibrary(game.cardSource.type === 'playing-cards' ? 'catalog' : 'decks');
+                    }}
+                  >
+                    {game.cardSource.type === 'playing-cards' ? 'THEME' : 'DECKS'}
                   </button>
                   <button
                     type="button"
-                    className="rail-btn"
-                    aria-pressed={inspectSide === 'enemy'}
+                    className="dock-btn"
+                    onClick={() => {
+                      setToolsPopoverOpen(false);
+                      openInGameLibrary('catalog');
+                    }}
+                  >
+                    ALL CARDS
+                  </button>
+                  <button
+                    type="button"
+                    className={botActive ? 'dock-btn active' : 'dock-btn'}
                     onClick={() => {
                       playKeyClick();
-                      dismissTouchHint();
-                      if (oppCard) {
-                        setLocalInspectId(null);
-                        setInspectSide((s) => (s === 'self' ? 'enemy' : 'self'));
+                      if (!botActive) {
+                        botSessionRef.current = createBotSession(
+                          game.id,
+                          activeDeck?.id ?? null,
+                          duel.variant ?? selectedVariant,
+                          'easy',
+                        );
+                        setBotDifficulty('easy');
+                        setBotActive(true);
+                        setPlayScope('bot');
+                        flashHoloCallout('BOT ON · EASY', '#2FC27B', 1100);
+                      } else if (botDifficulty === 'easy') {
+                        setBotDifficulty('medium');
+                        if (botSessionRef.current) botSessionRef.current.difficulty = 'medium';
+                        flashHoloCallout('BOT · MEDIUM', '#E5A93B', 1100);
+                      } else if (botDifficulty === 'medium') {
+                        setBotDifficulty('hard');
+                        if (botSessionRef.current) botSessionRef.current.difficulty = 'hard';
+                        flashHoloCallout('BOT · HARD', '#FF5422', 1100);
                       } else {
-                        handleCycleScope();
+                        setBotActive(false);
+                        setPlayScope('local');
+                        flashHoloCallout('BOT OFF', '#A8A296', 950);
                       }
                     }}
                   >
-                    {inspectSide === 'enemy' ? 'OPP' : 'MY'}
+                    BOT: {botActive ? BOT_DIFFICULTY_META[botDifficulty].label : 'OFF'}
                   </button>
-                </>
-              )}
-            </div>
-
-            <span className="rail-sep" role="separator" aria-orientation="vertical" />
-
-            <div className="rail-group" role="group" aria-label="Life and turn">
-              <button
-                type="button"
-                className="rail-btn"
-                aria-expanded={lifePadOpen}
-                onClick={() => {
-                  playKeyClick();
-                  dismissTouchHint();
-                  setCardSheetOpen(false);
-                  setToolsPopoverOpen(false);
-                  setLifePadOpen((v) => !v);
-                }}
-              >
-                {game.lifeLabel} {duel.life[player]}/{duel.life[enemyId]}
-              </button>
-              <button
-                type="button"
-                className={duel.turn === player ? 'rail-btn turn-you' : 'rail-btn'}
-                onClick={() => {
-                  dismissTouchHint();
-                  handleStepOrTurn(false);
-                }}
-              >
-                {duel.step} ▸
-              </button>
-              <button
-                type="button"
-                className="rail-btn"
-                onClick={() => {
-                  dismissTouchHint();
-                  handleStepOrTurn(true);
-                }}
-              >
-                END
-              </button>
-            </div>
-
-            <span className="rail-sep" role="separator" aria-orientation="vertical" />
-
-            <div className="rail-group" role="group" aria-label="Quick actions">
-              {clashTargetId ? (
-                <>
                   <button
                     type="button"
-                    className="rail-btn primary"
-                    onClick={() => handleSmartAttackOrClash(0)}
+                    className="dock-btn"
+                    onClick={openQuickInvite}
                   >
-                    CONFIRM ATK
+                    INVITE QR
                   </button>
                   <button
                     type="button"
-                    className="rail-btn"
-                    aria-label="Cancel attack target"
+                    className={parallaxOn ? 'dock-btn active' : 'dock-btn'}
                     onClick={() => {
-                      playKeyClick();
-                      setClashTargetId(null);
+                      void toggleParallax();
                     }}
                   >
-                    ✕
+                    {parallaxMode === 'off'
+                      ? 'PARALLAX: OFF'
+                      : parallaxMode === 'tilt'
+                        ? 'PARALLAX: TILT'
+                        : 'PARALLAX: CAM'}
                   </button>
-                </>
-              ) : (
-                stageActiveCard && (
                   <button
                     type="button"
-                    className="rail-btn"
-                    aria-expanded={cardSheetOpen}
+                    className="dock-btn ghost"
                     onClick={() => {
                       playKeyClick();
-                      dismissTouchHint();
-                      setLifePadOpen(false);
                       setToolsPopoverOpen(false);
-                      setCardSheetOpen((v) => !v);
+                      setExitOpen(true);
                     }}
                   >
-                    CARD ▴
+                    EXIT MATCH
                   </button>
-                )
-              )}
-              <button
-                type="button"
-                className="rail-btn"
-                aria-expanded={toolsPopoverOpen}
-                onClick={() => {
-                  playKeyClick();
-                  dismissTouchHint();
-                  setCardSheetOpen(false);
-                  setLifePadOpen(false);
-                  setToolsPopoverOpen((v) => !v);
-                }}
-              >
-                TOOLS ▴
-              </button>
-            </div>
-          </div>
+                </div>
+              </div>
+            </section>
+          )}
         </>
       )}
 

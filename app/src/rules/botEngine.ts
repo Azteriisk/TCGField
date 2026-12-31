@@ -63,7 +63,7 @@ export const BOT_DIFFICULTY_META: Record<
   hard: {
     label: 'HARD',
     title: 'HARD · CHAMPION BOT',
-    subtitle: 'AGGRESSIVE TEMPO · OPTIMAL COMBAT & LETHAL',
+    subtitle: 'AGGRESSIVE TEMPO · SMART COMBAT & LETHAL',
     color: '#FF5422',
     paceMs: 880,
   },
