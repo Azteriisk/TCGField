@@ -24,6 +24,8 @@ interface PairingDialogProps {
   onWsUrlChange: (url: string) => void;
   gameId: string;
   player: PlayerId;
+  internetMode?: boolean;
+  initialOfferToken?: string;
   connectionStatus: ConnectionStatus;
   statusDetail: string;
   onConnectLocal: () => void;
@@ -42,6 +44,8 @@ export function PairingDialog({
   onWsUrlChange,
   gameId,
   player,
+  internetMode = false,
+  initialOfferToken = '',
   connectionStatus,
   statusDetail,
   onConnectLocal,
@@ -62,6 +66,51 @@ export function PairingDialog({
   const [p2pMessage, setP2pMessage] = useState('');
   const [copied, setCopied] = useState(false);
   const [copiedJoin, setCopiedJoin] = useState(false);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+
+  // Auto-switch to Join with prefilled offer token when opening a shared invite link
+  useEffect(() => {
+    if (open && initialOfferToken.trim()) {
+      setP2pRole('join');
+      setRemoteToken(initialOfferToken.trim());
+      setP2pMessage('Invite offer loaded! Tap "2. Generate Answer Code" to join.');
+    }
+  }, [initialOfferToken, open]);
+
+  const inviteUrl = (() => {
+    if (typeof window === 'undefined' || !localToken || p2pRole !== 'host') return '';
+    const u = new URL(window.location.href.split('?')[0]);
+    u.searchParams.set('join', roomCode.toUpperCase());
+    u.searchParams.set('seat', 'p2');
+    u.searchParams.set('game', gameId);
+    u.searchParams.set('mode', 'p2p');
+    u.searchParams.set('online', internetMode ? '1' : '0');
+    u.searchParams.set('offer', localToken);
+    return u.toString();
+  })();
+
+  const shareInviteLink = async () => {
+    if (!inviteUrl) return;
+    if (typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: `Join TCGField Room ${roomCode}`,
+          text: `Accept my 1v1 duel invite in room ${roomCode}!`,
+          url: inviteUrl,
+        });
+        return;
+      } catch {
+        // User cancelled or share failed; fall back to clipboard
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(inviteUrl);
+      setCopiedInvite(true);
+      window.setTimeout(() => setCopiedInvite(false), 1800);
+    } catch {
+      // Clipboard may be blocked on plain HTTP
+    }
+  };
 
   const otherSeat: PlayerId = player === 'p1' ? 'p2' : 'p1';
   const joinUrl = (() => {
@@ -253,8 +302,8 @@ export function PairingDialog({
 
   const handleCreateOffer = async () => {
     try {
-      setP2pMessage('Gathering local network candidates...');
-      const transport = new DirectP2PTransport();
+      setP2pMessage(internetMode ? 'Gathering online STUN candidates...' : 'Gathering local network candidates...');
+      const transport = new DirectP2PTransport(internetMode);
       p2pRef.current = transport;
       onAttachP2P(transport);
       const token = await transport.createHostOffer();
@@ -278,8 +327,8 @@ export function PairingDialog({
   const handleJoinOffer = async () => {
     if (!remoteToken.trim()) return;
     try {
-      setP2pMessage('Building direct Answer code...');
-      const transport = new DirectP2PTransport();
+      setP2pMessage(internetMode ? 'Building online Answer code...' : 'Building direct Answer code...');
+      const transport = new DirectP2PTransport(internetMode);
       p2pRef.current = transport;
       onAttachP2P(transport);
       const answerToken = await transport.acceptOfferAndCreateAnswer(remoteToken);
@@ -310,7 +359,10 @@ export function PairingDialog({
       {...({ closedby: 'any' } as Record<string, string>)}
     >
       <div className="dialog-header">
-        <h1 id="pairing-title">Connect Phones</h1>
+        <div className="row-gap wrap">
+          <h1 id="pairing-title">Connect Phones</h1>
+          <span className="badge">{internetMode ? 'INTERNET STUN P2P' : 'LAN BRIDGE P2P'}</span>
+        </div>
         <form method="dialog">
           <button type="submit" className="btn btn-ghost" autoFocus>
             Close
@@ -388,11 +440,16 @@ export function PairingDialog({
               </button>
               {localToken && (
                 <div className="stack">
-                  <div className="row-between">
-                    <span className="label">Offer Code</span>
-                    <button type="button" className="btn btn-sm" onClick={() => void copyToken()}>
-                      {copied ? 'Copied!' : 'Copy Offer'}
-                    </button>
+                  <div className="row-between wrap" style={{ gap: 6 }}>
+                    <span className="label">Offer Code (compressed)</span>
+                    <div className="row-gap" style={{ gap: 6 }}>
+                      <button type="button" className="btn btn-sm btn-primary" onClick={() => void shareInviteLink()}>
+                        {copiedInvite ? 'Link Copied!' : 'Share Invite Link'}
+                      </button>
+                      <button type="button" className="btn btn-sm" onClick={() => void copyToken()}>
+                        {copied ? 'Copied!' : 'Copy Offer'}
+                      </button>
+                    </div>
                   </div>
                   <textarea readOnly className="code-box" value={localToken} rows={3} />
                   {qrDataUrl && <img src={qrDataUrl} alt="WebRTC offer QR code" className="qr-preview" />}

@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { SFX_PRESETS, defaultSfxForKind, playActionSfx } from '../audio/sfx';
+import { SFX_PRESETS, defaultSfxForKind, playActionSfx, playSummon } from '../audio/sfx';
 import { isStoredAssetUrl, saveLocalAsset } from '../library/assetStore';
-import { refreshCardFromApi } from '../games/adapters';
+import { parseDecklist } from '../library/deckImport';
+import { refreshCardFromApi, lookupCard } from '../games/adapters';
 import { getAllGames, getGameById, saveCustomCard } from '../games/registry';
 import { VFX_PRESETS, defaultVfxPresetForKind } from '../hologram/vfxShaders';
 import {
   bindOrRemapNfcUid,
   deleteLibraryCard,
   exportLibraryJson,
+  findLibraryCardByNfcUid,
   importLibraryJson,
   listLibraryCards,
+  normalizeNfcUid,
   removeNfcUid,
   toActiveCard,
   updateCardCategories,
@@ -41,6 +44,7 @@ export interface LibraryWorkspaceProps {
   canSyncPeer: boolean;
   listeningForNfcCardId: string | null;
   lastNfcNotice: string;
+  lastTappedUid?: { uid: string; ts: number } | null;
   onRequestListenNfc: (cardId: string | null) => void;
   onSyncPeer: (cards: LibraryCard[]) => void;
   onSummonCard: (gameId: string, card: ActiveCard) => void;
@@ -68,6 +72,7 @@ export function LibraryWorkspace({
   canSyncPeer,
   listeningForNfcCardId,
   lastNfcNotice,
+  lastTappedUid = null,
   onRequestListenNfc,
   onSyncPeer,
   onSummonCard,
@@ -100,9 +105,109 @@ export function LibraryWorkspace({
   const [newUid, setNewUid] = useState('');
   const [newColor, setNewColor] = useState('#FF5422');
 
+  // Integrated Batch NFC Tag Station state (page mode)
+  const [stationUid, setStationUid] = useState('');
+  const [stationQuery, setStationQuery] = useState('');
+  const [stationGameId, setStationGameId] = useState<string>(activeGameId || allGames[0].id);
+  const [stationExisting, setStationExisting] = useState<string | null>(null);
+  const [stationBusy, setStationBusy] = useState(false);
+  const [stationListening, setStationListening] = useState(false);
+  const [batchKeepArmed, setBatchKeepArmed] = useState(true);
+
+  // Decklist Import (.ydk / text) & Rapid NFC Sweep state
+  const [deckGameId, setDeckGameId] = useState<string>(activeGameId || allGames[0].id);
+  const [deckTag, setDeckTag] = useState('');
+  const [deckText, setDeckText] = useState('');
+  const [deckBusy, setDeckBusy] = useState(false);
+  const [deckProgress, setDeckProgress] = useState('');
+  const [sweepActive, setSweepActive] = useState(false);
+  const [sweepSkippedIds, setSweepSkippedIds] = useState<string[]>([]);
+  const [sweepHandledTs, setSweepHandledTs] = useState<number>(0);
+
   useEffect(() => {
-    if (activeGameId) setNewGameId(activeGameId);
+    if (activeGameId) {
+      setNewGameId(activeGameId);
+      setStationGameId(activeGameId);
+      setDeckGameId(activeGameId);
+    }
   }, [activeGameId]);
+
+  const checkStationExisting = useCallback(async (raw: string) => {
+    const norm = normalizeNfcUid(raw);
+    if (norm.length < 4) {
+      setStationExisting(null);
+      return;
+    }
+    const hit = await findLibraryCardByNfcUid(norm);
+    setStationExisting(hit ? `${hit.name} (${hit.gameId})` : null);
+  }, []);
+
+  useEffect(() => {
+    if (lastTappedUid?.uid) {
+      const norm = normalizeNfcUid(lastTappedUid.uid);
+      setStationUid(norm);
+      void checkStationExisting(norm);
+      setNotice(`Tag Station read UID ${norm} — search or pick a card to assign.`);
+    }
+  }, [checkStationExisting, lastTappedUid]);
+
+  const handleToggleStationReader = async () => {
+    if (stationListening) {
+      setStationListening(false);
+      setNotice('Batch NFC reader stopped.');
+      return;
+    }
+    setStationListening(true);
+    setNotice('Batch NFC reader armed — tap sleeves on your phone (Web NFC) or ESP32 PN532.');
+    const NdefCtor = (window as unknown as { NDEFReader?: NdefReaderCtor }).NDEFReader;
+    if (NdefCtor) {
+      try {
+        const reader = new NdefCtor();
+        reader.onreading = (ev) => {
+          if (ev.serialNumber) {
+            const norm = normalizeNfcUid(ev.serialNumber);
+            setStationUid(norm);
+            void checkStationExisting(norm);
+            setNotice(`Read ${norm} — pick a card below to assign.`);
+          }
+        };
+        await reader.scan();
+      } catch {
+        setNotice('Listening for ESP32 PN532 taps (Web NFC unavailable in this browser).');
+      }
+    }
+  };
+
+  const handleStationAssign = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const norm = normalizeNfcUid(stationUid);
+    if (!norm || !stationQuery.trim()) {
+      setNotice('Enter both a Tag UID and a card name to assign.');
+      return;
+    }
+    setStationBusy(true);
+    try {
+      const targetGame = getGameById(stationGameId);
+      const card = await lookupCard(targetGame, stationQuery.trim());
+      const saved = await upsertScannedCard(targetGame, card, { nfcUid: norm, incrementScan: false });
+      const res = await bindOrRemapNfcUid(saved.id, norm);
+      setNotice(
+        res?.reassignedFrom
+          ? `Remapped ${norm} from "${res.reassignedFrom}" to "${card.name}".`
+          : `Assigned ${norm} to "${card.name}" (${targetGame.name}).`,
+      );
+      setStationQuery('');
+      if (!batchKeepArmed) setStationListening(false);
+      setStationUid('');
+      setStationExisting(null);
+      await loadCards();
+      onLibraryChanged();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to look up or bind card.');
+    } finally {
+      setStationBusy(false);
+    }
+  };
 
   const loadCards = useCallback(async () => {
     const all = await listLibraryCards();
@@ -145,6 +250,122 @@ export function LibraryWorkspace({
       return true;
     });
   }, [cards, categoryFilter, gameFilter, nfcOnly, search]);
+
+  const untaggedQueue = useMemo(() => {
+    return filtered.filter((c) => c.nfcUids.length === 0 && !sweepSkippedIds.includes(c.id));
+  }, [filtered, sweepSkippedIds]);
+
+  const sweepTarget = sweepActive ? (untaggedQueue[0] ?? null) : null;
+
+  const handleImportDeckFile = async (ev: React.ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    setDeckText(text);
+    if (!deckTag.trim()) {
+      setDeckTag(file.name.replace(/\.(ydk|txt)$/i, '').replace(/[_-]+/g, ' ').trim());
+    }
+    ev.target.value = '';
+  };
+
+  const handleImportDecklist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const entries = parseDecklist(deckText);
+    if (entries.length === 0) {
+      setNotice('No valid card lines found. Paste a .ydk passcode list or "4 Lightning Bolt" style decklist.');
+      return;
+    }
+    const targetGame = getGameById(deckGameId);
+    const tag = deckTag.trim();
+    setDeckBusy(true);
+    let ok = 0;
+    try {
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        setDeckProgress(`Importing ${i + 1} / ${entries.length}…`);
+        try {
+          const card = await lookupCard(targetGame, entry.query);
+          const saved = await upsertScannedCard(targetGame, card, { incrementScan: false });
+          if (tag && !saved.categories.includes(tag)) {
+            await updateCardCategories(saved.id, [...saved.categories, tag]);
+          }
+          ok += 1;
+        } catch {
+          // Keep going past individual lookup errors
+        }
+      }
+      if (tag) setCategoryFilter(tag);
+      setGameFilter(deckGameId);
+      setDeckText('');
+      setNotice(
+        `Imported ${ok} of ${entries.length} unique card(s) into ${targetGame.name}${tag ? ` (tagged "${tag}")` : ''}. Ready for Rapid NFC Sweep!`,
+      );
+      await loadCards();
+      onLibraryChanged();
+    } finally {
+      setDeckBusy(false);
+      setDeckProgress('');
+    }
+  };
+
+  const bindUidForSweep = useCallback(
+    async (rawUid: string) => {
+      if (!sweepTarget) return;
+      const norm = normalizeNfcUid(rawUid);
+      if (!norm) return;
+      const res = await bindOrRemapNfcUid(sweepTarget.id, norm);
+      if (!res) return;
+      playSummon();
+      const remaining = Math.max(0, untaggedQueue.length - 1);
+      setNotice(
+        `SWEEP: Bound ${norm} to "${sweepTarget.name}" (${remaining} untagged left).`,
+      );
+      await loadCards();
+      onLibraryChanged();
+      if (remaining === 0) {
+        setSweepActive(false);
+        setNotice('Rapid NFC Sweep complete — every card in this view is tagged!');
+      }
+    },
+    [loadCards, onLibraryChanged, sweepTarget, untaggedQueue.length],
+  );
+
+  // Auto-bind incoming ESP32 PN532 taps while Rapid NFC Sweep is active
+  useEffect(() => {
+    if (!sweepActive || !sweepTarget || !lastTappedUid?.uid) return;
+    if (lastTappedUid.ts === sweepHandledTs) return;
+    setSweepHandledTs(lastTappedUid.ts);
+    void bindUidForSweep(lastTappedUid.uid);
+  }, [bindUidForSweep, lastTappedUid, sweepActive, sweepHandledTs, sweepTarget]);
+
+  const handleToggleSweep = async () => {
+    if (sweepActive) {
+      setSweepActive(false);
+      setNotice('Rapid NFC Sweep paused.');
+      return;
+    }
+    setSweepSkippedIds([]);
+    if (filtered.filter((c) => c.nfcUids.length === 0).length === 0) {
+      setNotice('All cards in the current filter already have NFC tags!');
+      return;
+    }
+    setSweepActive(true);
+    setNotice('Rapid NFC Sweep armed — tap sleeved tags one by one to bind and auto-advance.');
+    const NdefCtor = (window as unknown as { NDEFReader?: NdefReaderCtor }).NDEFReader;
+    if (NdefCtor) {
+      try {
+        const reader = new NdefCtor();
+        reader.onreading = (ev) => {
+          if (ev.serialNumber) {
+            void bindUidForSweep(ev.serialNumber);
+          }
+        };
+        await reader.scan();
+      } catch {
+        // Fallback smoothly to ESP32 PN532 NFC_TAP stream
+      }
+    }
+  };
 
   const handleBindUid = async (card: LibraryCard, explicitUid?: string) => {
     const raw = (explicitUid ?? uidDrafts[card.id] ?? '').trim();
@@ -440,6 +661,195 @@ export function LibraryWorkspace({
       </div>
 
       {notice && <p className="muted-note">{notice}</p>}
+
+      {mode === 'page' && (
+        <details className="fx-details nfc-station-drawer" open>
+          <summary className="fx-summary">NFC Tag Station (Read, Search &amp; Batch-Assign Deck)</summary>
+          <form className="fx-body stack" onSubmit={(e) => void handleStationAssign(e)}>
+            <div className="row-between wrap">
+              <span className="muted-note">
+                Tap a blank or existing NTAG215 sleeve on your PN532 reader or phone, then search any card to bind offline.
+              </span>
+              <label className="check-inline">
+                <input
+                  type="checkbox"
+                  checked={batchKeepArmed}
+                  onChange={(e) => setBatchKeepArmed(e.target.checked)}
+                />
+                <span>Keep Batch Mode Armed</span>
+              </label>
+            </div>
+            <div className="row-gap wrap">
+              <div className="stack grow" style={{ gap: 4 }}>
+                <label htmlFor="station-uid-input" className="label">
+                  Tag UID
+                </label>
+                <div className="row-gap">
+                  <input
+                    id="station-uid-input"
+                    type="text"
+                    className="text-input grow uid-input"
+                    value={stationUid}
+                    onChange={(e) => {
+                      setStationUid(e.target.value);
+                      void checkStationExisting(e.target.value);
+                    }}
+                    pattern="[0-9A-Fa-f:\-\s]{4,}"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    placeholder="04:AA:BB:CC:DD..."
+                  />
+                  <button
+                    type="button"
+                    className={stationListening ? 'btn btn-active' : 'btn'}
+                    onClick={() => void handleToggleStationReader()}
+                  >
+                    {stationListening ? 'Listening…' : 'Read Tag'}
+                  </button>
+                </div>
+                {stationExisting && (
+                  <span className="muted-note">
+                    Currently linked to <strong>{stationExisting}</strong> (assigning will remap).
+                  </span>
+                )}
+              </div>
+              <div className="stack grow" style={{ gap: 4 }}>
+                <label htmlFor="station-card-input" className="label">
+                  Game &amp; Card Lookup
+                </label>
+                <div className="row-gap wrap">
+                  <select
+                    className="select-input"
+                    aria-label="Game for NFC tag assignment"
+                    value={stationGameId}
+                    onChange={(e) => setStationGameId(e.target.value)}
+                  >
+                    {allGames.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    id="station-card-input"
+                    type="text"
+                    className="text-input grow"
+                    value={stationQuery}
+                    onChange={(e) => setStationQuery(e.target.value)}
+                    placeholder="e.g. Dark Magician, Mirror Force..."
+                  />
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={stationBusy || !stationUid.trim() || !stationQuery.trim()}
+                  >
+                    {stationBusy ? 'Binding…' : 'Assign Tag'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </form>
+        </details>
+      )}
+
+      {mode === 'page' && (
+        <details className="fx-details nfc-station-drawer">
+          <summary className="fx-summary">Decklist Import (.ydk / Text) &amp; Rapid NFC Sweep</summary>
+          <div className="fx-body stack">
+            <form className="stack" onSubmit={(e) => void handleImportDecklist(e)}>
+              <div className="row-gap wrap">
+                <select
+                  className="select-input"
+                  aria-label="Game for decklist import"
+                  value={deckGameId}
+                  onChange={(e) => setDeckGameId(e.target.value)}
+                >
+                  {allGames.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  className="text-input grow"
+                  value={deckTag}
+                  onChange={(e) => setDeckTag(e.target.value)}
+                  placeholder="Optional deck tag (e.g. Yugi Deck)"
+                />
+                <label className="btn btn-sm file-btn">
+                  Load .ydk / .txt
+                  <input type="file" accept=".ydk,.txt,text/plain" hidden onChange={(e) => void handleImportDeckFile(e)} />
+                </label>
+              </div>
+              <textarea
+                className="code-box"
+                rows={4}
+                value={deckText}
+                onChange={(e) => setDeckText(e.target.value)}
+                placeholder={'Paste .ydk passcodes (46986414) or text lines:\n3 Dark Magician\n4 Lightning Bolt\n2 Charizard ex (OBF 125)'}
+              />
+              <div className="row-between wrap" style={{ gap: 8 }}>
+                <span className="muted-note">
+                  Deduplicates and imports up to 60 unique cards per batch offline into IndexedDB.
+                </span>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={deckBusy || !deckText.trim()}
+                >
+                  {deckBusy ? deckProgress || 'Importing…' : 'Import Deck'}
+                </button>
+              </div>
+            </form>
+
+            <div className="row-between wrap" style={{ gap: 8, paddingTop: 8, borderTop: '1px solid rgba(245,242,234,0.12)' }}>
+              {sweepActive && sweepTarget ? (
+                <>
+                  <span className="status-line">
+                    <span className="dot dot-connected" />
+                    <strong>
+                      SWEEP 1 / {untaggedQueue.length}: {sweepTarget.name}
+                    </strong>{' '}
+                    — tap next NFC sleeve now
+                  </span>
+                  <div className="row-gap" style={{ gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setSweepSkippedIds((prev) => [...prev, sweepTarget.id])}
+                    >
+                      Skip
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-active"
+                      onClick={() => setSweepActive(false)}
+                    >
+                      Stop Sweep
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <span className="muted-note">
+                    {filtered.filter((c) => c.nfcUids.length === 0).length} untagged card(s) in current view.
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={filtered.filter((c) => c.nfcUids.length === 0).length === 0}
+                    onClick={() => void handleToggleSweep()}
+                  >
+                    Start Rapid NFC Sweep
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </details>
+      )}
 
       {mode === 'page' && (
         <details className="fx-details quick-add-drawer">

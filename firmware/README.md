@@ -11,10 +11,10 @@ Joins the same TCGField WebSocket room as Phone 1 and Phone 2 as Client #3 (`esp
 | **PN532 V3 NFC (P1)** | `SDA=8`, `SCL=9` (`Wire`) | Set onboard DIP switch to **I2C** |
 | **PN532 V3 NFC (P2, optional)** | `SDA=10`, `SCL=11` (`Wire1`) | Toggle via `ENABLE_SECOND_PN532` (dual hardware I2C, zero mux) |
 | **WS2812B LED Strips (16 total)** | `DIN=12` (8× P1 + 8× P2 daisy-chained) | **`330Ω` series resistor** on `DIN`; capped at `115/255` & **`450 mA`** |
-| **EC11 Encoder (P1)** | `CLK=4`, `DT=5`, `SW=6` | Short press = `defend`, long = `end_turn` |
-| **EC11 Encoder (P2)** | `CLK=15`, `DT=16`, `SW=17` | Short press = `defend`, long = `end_turn` |
-| **MX Switches (P1)** | `ACTION=7`, `PHASE=13` | `INPUT_PULLUP` (Action: `attack`/`activate`; Phase: `next_step`/`scan`) |
-| **MX Switches (P2)** | `ACTION=18`, `PHASE=21` | `INPUT_PULLUP` (Action: `attack`/`activate`; Phase: `next_step`/`scan`) |
+| **EC11 Encoder (P1)** | `CLK=4`, `DT=5`, `SW=6` | Turn = carousel / scroll / edit, Short press = `flip` (180° dossier), Long = `cycle_scope` (`FIELD`/`MY GY`/`OPP GY`/`ATK`) |
+| **EC11 Encoder (P2)** | `CLK=15`, `DT=16`, `SW=17` | Turn = carousel / scroll / edit, Short press = `flip` (180° dossier), Long = `cycle_scope` (`FIELD`/`MY GY`/`OPP GY`/`ATK`) |
+| **MX Switches (P1)** | `ACTION=7`, `PHASE=13` | `INPUT_PULLUP` (Action: short = `attack`/confirm/revive, long = `defend`; Phase: short = `next_step`/pass, long = `end_turn`) |
+| **MX Switches (P2)** | `ACTION=18`, `PHASE=21` | `INPUT_PULLUP` (Action: short = `attack`/confirm/revive, long = `defend`; Phase: short = `next_step`/pass, long = `end_turn`) |
 
 ## Build & Flash (PlatformIO)
 

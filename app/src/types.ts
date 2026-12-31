@@ -47,7 +47,38 @@ export type SyncMode = 'p2p' | 'local' | 'ws';
 
 export type MirrorMode = 'none' | 'flip-y' | 'flip-x';
 
+export type CardInputMethod = 'nfc' | 'voice' | 'glass-scan' | 'touch';
+
+export interface PendingNfcAssign {
+  uid: string;
+  owner: PlayerId;
+  existingCardName?: string | null;
+}
+
 export type AppTab = 'setup' | 'library' | 'stats';
+
+export type PlayScope = 'local' | 'online';
+
+export type HoloScreen =
+  | 'start-menu'
+  | 'online-role'
+  | 'select-game'
+  | 'select-format'
+  | 'ready-lobby'
+  | 'duel'
+  | 'post-match'
+  | 'holo-library'
+  | 'holo-library-action'
+  | 'holo-settings';
+
+export interface LobbySyncPayload {
+  playScope: PlayScope;
+  gameId: string;
+  variant: string;
+  ready: Record<PlayerId, boolean>;
+  phase?: 'lobby' | 'rolling' | 'duel';
+  firstTurn?: PlayerId;
+}
 
 export interface ZoneDef {
   id: string;
@@ -126,6 +157,64 @@ export type CardVisualTier =
 export type TurnStep = 'DRAW' | 'MAIN' | 'BATTLE' | 'END';
 
 export type CardPosition = 'attack' | 'defense';
+
+export type FieldZoneId = 'monster' | 'spell-trap' | 'battlefield' | 'active' | 'bench' | 'hand';
+
+export type StatusCondition = 'burned' | 'poisoned' | 'paralyzed' | 'asleep' | 'confused';
+
+export interface FieldCard {
+  instanceId: string;
+  zone: FieldZoneId;
+  card: ActiveCard;
+  faceDown?: boolean;
+  position: CardPosition;
+  tapped?: boolean;
+  summonedOnTurn: number;
+  hasAttackedThisTurn?: boolean;
+  damageTaken?: number;
+  attachedEnergy?: number;
+  counters?: number;
+  atkMod?: number;
+  defMod?: number;
+  statusCondition?: StatusCondition | null;
+}
+
+export interface ChainLinkEntry {
+  id: number;
+  linkNumber: number;
+  owner: PlayerId;
+  card: ActiveCard;
+  note?: string;
+}
+
+export interface UtilityRollEvent {
+  id: number;
+  kind: 'coin' | 'd6' | 'd20';
+  actor: PlayerId;
+  result: string;
+  numericValue: number;
+  ts: number;
+}
+
+export interface PendingReaction {
+  id: number;
+  kind: 'trap-response' | 'declare-blocker' | 'counter-spell' | 'promote-bench';
+  actor: PlayerId;
+  responder: PlayerId;
+  sourceInstanceId?: string;
+  targetInstanceId?: string;
+  attackIndex?: number;
+  sourceCard: ActiveCard;
+  detail: string;
+}
+
+export interface CardSpotlight {
+  card: ActiveCard;
+  owner: PlayerId;
+  faceDown?: boolean;
+  label?: string;
+  expiresAt: number;
+}
 
 export interface ParsedAttackOption {
   name: string;
@@ -232,6 +321,20 @@ export interface DuelState {
   biggestHit: { player: PlayerId; amount: number; cardName: string } | null;
   cardsPlayed: Array<{ player: PlayerId; name: string; gameId: string }>;
   activeCard: Record<PlayerId, ActiveCard | null>;
+  field?: Record<PlayerId, FieldCard[]>;
+  selectedSlot?: Record<PlayerId, string | null>;
+  targetSlot?: Record<PlayerId, string | null>;
+  normalSummonedThisTurn?: Record<PlayerId, boolean>;
+  energyAttachedThisTurn?: Record<PlayerId, boolean>;
+  manaPool?: Record<PlayerId, number>;
+  pendingReaction?: PendingReaction | null;
+  spotlight?: CardSpotlight | null;
+  chainStack?: ChainLinkEntry[];
+  lastRoll?: UtilityRollEvent | null;
+  warPot?: number;
+  blackjackStanding?: Record<PlayerId, boolean>;
+  blackjackRevealed?: boolean;
+  casualMode?: boolean;
   graveyard: Record<PlayerId, ActiveCard[]>;
   actionLog: MatchLogEntry[];
   activePrompt: RulePrompt | null;
@@ -260,4 +363,6 @@ export type SyncMessage =
   | { type: 'CONSOLE_INPUT'; player: PlayerId; control: string; delta?: number; action?: string }
   | { type: 'LIBRARY_SYNC'; cards: LibraryCard[] }
   | { type: 'SCAN_RESULT'; player: PlayerId; artScore: number; matchedCardId?: string; visualHash?: string; ts: number }
+  | { type: 'UTILITY_ROLL'; roll: UtilityRollEvent }
+  | { type: 'LOBBY_SYNC'; lobby: LobbySyncPayload }
   | { type: 'PING'; ts: number };

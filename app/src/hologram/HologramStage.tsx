@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { playLpRollTick } from '../audio/sfx';
 import { resolveAssetUrl } from '../library/assetStore';
 import type {
   ActiveCard,
@@ -11,6 +12,7 @@ import type {
   MirrorMode,
   Model3DConfig,
   PlayerId,
+  UtilityRollEvent,
   VfxEvent,
   VfxKind,
   VfxPresetId,
@@ -23,15 +25,75 @@ import {
   defaultVfxPresetForKind,
 } from './vfxShaders';
 
+export type HudParallaxMode = 'track' | 'fixed' | 'flat';
+
+export interface ClashVisualSpec {
+  oppCard: ActiveCard;
+  oppFaceDown?: boolean;
+  oppPosition?: CardPosition;
+  outcomeLabel: string;
+  outcomeTone: 'win' | 'loss' | 'even';
+}
+
+export interface HoloMenuVisual {
+  eyebrow: string;
+  title: string;
+  subtitle?: string;
+  icon: 'local' | 'online' | 'library' | 'settings' | 'game' | 'ready' | 'victory' | 'nfc' | 'scan' | 'vfx';
+  accentHex: string;
+  index: number;
+  total: number;
+  badges?: Array<{ label: string; color?: string }>;
+  footerHint: string;
+}
+
+export interface HoloHudData {
+  youLife: number;
+  youDelta?: number | null;
+  youTag?: string;
+  youTagColor?: string;
+  youTurn: boolean;
+  oppLife: number;
+  oppDelta?: number | null;
+  oppTag?: string;
+  oppTagColor?: string;
+  oppTurn: boolean;
+  lifeLabel?: string;
+  maxLife?: number;
+  bannerText?: string;
+  bannerColor?: string;
+  accentHex: string;
+}
+
+export interface FieldPipSpec {
+  active: boolean;
+  faceDown?: boolean;
+  backrow?: boolean;
+  tapped?: boolean;
+}
+
 interface HologramStageProps {
   game: GameConfig;
   player: PlayerId;
   phase: DuelPhase;
   activeCard: ActiveCard | null;
   cardPosition?: CardPosition;
+  faceDown?: boolean;
+  tapped?: boolean;
+  fieldPips?: FieldPipSpec[];
   vfxEvent: VfxEvent | null;
   mirrorMode: MirrorMode;
   headOffset?: { x: number; y: number } | null;
+  hudData?: HoloHudData;
+  hudParallaxMode?: HudParallaxMode;
+  cardFlipped?: boolean;
+  inspectScroll?: number;
+  clashPreview?: ClashVisualSpec | null;
+  utilityRoll?: UtilityRollEvent | null;
+  scopeTintHex?: string;
+  statMods?: { atkMod?: number; defMod?: number } | null;
+  menuVisual?: HoloMenuVisual | null;
+  showScoreHud?: boolean;
   onVisualTierChange?: (tier: CardVisualTier, corsFallbackImageUrl?: string) => void;
 }
 
@@ -578,6 +640,25 @@ function makeEmitterRingTexture(tintHex: string): THREE.CanvasTexture {
   return tex;
 }
 
+function makeParticleSpriteTexture(): THREE.CanvasTexture {
+  const s = 64;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  const mid = s / 2;
+  const grad = ctx.createRadialGradient(mid, mid, 0, mid, mid, mid);
+  grad.addColorStop(0.0, 'rgba(255, 250, 240, 1.0)');
+  grad.addColorStop(0.28, 'rgba(245, 242, 234, 0.75)');
+  grad.addColorStop(0.65, 'rgba(245, 242, 234, 0.18)');
+  grad.addColorStop(1.0, 'rgba(245, 242, 234, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, s, s);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function disposeObject3D(obj: THREE.Object3D): void {
   obj.traverse((child) => {
     if (child instanceof THREE.Mesh) {
@@ -600,25 +681,780 @@ function randomizeBoltGeometry(geo: THREE.BufferGeometry): void {
   geo.setAttribute('position', new THREE.BufferAttribute(pts, 3));
 }
 
+function wrapLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
+  const paragraphs = text.split(/\n+/);
+  const out: string[] = [];
+  for (const para of paragraphs) {
+    const words = para.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) {
+      out.push('');
+      continue;
+    }
+    let line = words[0];
+    for (let i = 1; i < words.length; i++) {
+      const test = `${line} ${words[i]}`;
+      if (ctx.measureText(test).width > maxWidth) {
+        out.push(line);
+        line = words[i];
+      } else {
+        line = test;
+      }
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+function makeCardBackSealedTexture(game: GameConfig, tintHex: string): THREE.CanvasTexture {
+  const w = 630;
+  const h = 880;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  const palette =
+    game.id === 'yugioh'
+      ? { bg: '#2C180D', ring: '#B07B3A', core: '#160B05' }
+      : game.id === 'mtg'
+        ? { bg: '#1B1410', ring: '#E5A93B', core: '#12100E' }
+        : game.id === 'pokemon'
+          ? { bg: '#0F1B33', ring: '#38BDF8', core: '#F5F2EA' }
+          : { bg: '#141413', ring: tintHex, core: '#1E1D1B' };
+
+  ctx.fillStyle = palette.bg;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.strokeStyle = palette.ring;
+  ctx.lineWidth = 10;
+  ctx.strokeRect(22, 22, w - 44, h - 44);
+  ctx.strokeStyle = `${palette.ring}66`;
+  ctx.lineWidth = 3;
+  ctx.strokeRect(42, 42, w - 84, h - 84);
+
+  const cx = w / 2;
+  const cy = h / 2;
+  // Center geometric seal (zero leaking of hidden card identity!)
+  const grad = ctx.createRadialGradient(cx, cy, 24, cx, cy, 220);
+  grad.addColorStop(0, palette.core);
+  grad.addColorStop(0.55, `${palette.ring}55`);
+  grad.addColorStop(1, palette.bg);
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, 185, 270, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = palette.ring;
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, 175, 258, 0, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = palette.core;
+  ctx.strokeStyle = '#F5F2EA';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, 78, 118, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeCardBackInspectTexture(
+  card: ActiveCard | null,
+  game: GameConfig,
+  tintHex: string,
+  scrollNorm: number,
+  sealedHidden = false,
+  statMods?: { atkMod?: number; defMod?: number } | null,
+): THREE.CanvasTexture {
+  const w = 630;
+  const h = 880;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#0E0E0D';
+  ctx.fillRect(0, 0, w, h);
+
+  if (sealedHidden) {
+    ctx.strokeStyle = 'rgba(245, 242, 234, 0.25)';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(24, 24, w - 48, h - 48);
+    ctx.fillStyle = '#E5A93B';
+    ctx.font = '700 44px "IBM Plex Mono", ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('SET CARD', w / 2, h / 2 - 28);
+    ctx.fillStyle = '#A8A296';
+    ctx.font = '600 28px "Space Grotesk", sans-serif';
+    ctx.fillText('HIDDEN UNTIL REVEAL', w / 2, h / 2 + 30);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  // Outer frame + bright corner brackets
+  ctx.strokeStyle = 'rgba(245, 242, 234, 0.22)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(20, 20, w - 40, h - 40);
+
+  const bLen = 40;
+  ctx.strokeStyle = tintHex;
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.moveTo(16, 16 + bLen); ctx.lineTo(16, 16); ctx.lineTo(16 + bLen, 16);
+  ctx.moveTo(w - 16 - bLen, 16); ctx.lineTo(w - 16, 16); ctx.lineTo(w - 16, 16 + bLen);
+  ctx.moveTo(16, h - 16 - bLen); ctx.lineTo(16, h - 16); ctx.lineTo(16 + bLen, h - 16);
+  ctx.moveTo(w - 16 - bLen, h - 16); ctx.lineTo(w - 16, h - 16); ctx.lineTo(w - 16, h - 16 - bLen);
+  ctx.stroke();
+
+  // Top card title (44px bold, up to 2 lines)
+  ctx.fillStyle = '#F5F2EA';
+  ctx.font = '700 44px "Space Grotesk", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  const title = card?.name ?? game.name.toUpperCase();
+  wrapText(ctx, title, 46, 48, w - 92, 50, 2);
+
+  // Large stat badge grid (up to 4 fields)
+  const statFields = game.statFields.slice(0, 4);
+  const gridY = 162;
+  const cellGap = 16;
+  const cols = statFields.length <= 2 ? Math.max(1, statFields.length) : 2;
+  const rows = Math.max(1, Math.ceil(statFields.length / cols));
+  const cellW = (w - 92 - (cols - 1) * cellGap) / cols;
+  const cellH = rows === 1 ? 82 : 76;
+
+  statFields.forEach((sf, i) => {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const x = 46 + col * (cellW + cellGap);
+    const y = gridY + row * (cellH + 12);
+    ctx.fillStyle = '#191917';
+    ctx.fillRect(x, y, cellW, cellH);
+    ctx.strokeStyle = 'rgba(229, 169, 59, 0.48)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x, y, cellW, cellH);
+
+    ctx.fillStyle = '#E5A93B';
+    ctx.font = '600 19px "IBM Plex Mono", ui-monospace, monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(sf.label.toUpperCase().slice(0, 12), x + 14, y + 10);
+
+    const rawVal = card ? card.stats[sf.key] : '—';
+    const keyLower = sf.key.toLowerCase();
+    const modDelta =
+      keyLower === 'atk' || keyLower === 'power'
+        ? (statMods?.atkMod ?? 0)
+        : keyLower === 'def' || keyLower === 'toughness'
+          ? (statMods?.defMod ?? 0)
+          : 0;
+    const numBase = typeof rawVal === 'number' ? rawVal : Number(String(rawVal ?? '').match(/-?\d+/)?.[0]);
+    const hasMod = modDelta !== 0 && Number.isFinite(numBase);
+    const displayVal = hasMod
+      ? `${Math.max(0, numBase + modDelta)} (${modDelta > 0 ? '+' : ''}${modDelta})`
+      : String(rawVal ?? '—');
+    ctx.fillStyle = hasMod ? (modDelta > 0 ? '#2FC27B' : '#FF5422') : '#F5F2EA';
+    ctx.font = `700 ${hasMod ? 26 : 34}px "IBM Plex Mono", ui-monospace, monospace`;
+    ctx.fillText(displayVal.slice(0, 14), x + 14, y + (hasMod ? 38 : 34));
+  });
+
+  // Scrollable rules / description viewport
+  const vpX = 46;
+  const vpY = 355;
+  const vpW = w - 114;
+  const vpH = 430;
+
+  ctx.fillStyle = '#141413';
+  ctx.fillRect(vpX, vpY, vpW + 22, vpH);
+  ctx.strokeStyle = 'rgba(245, 242, 234, 0.25)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(vpX, vpY, vpW + 22, vpH);
+
+  let bodyText = card?.effect?.trim() ?? '';
+  if (!bodyText && card) {
+    if (game.cardSource.type === 'playing-cards') {
+      const rank = String(card.stats.rank ?? '—');
+      const suit = String(card.stats.suit ?? '');
+      const val = String(card.stats.value ?? '—');
+      const color = String(card.stats.color ?? '');
+      bodyText =
+        `RANK ${rank}  ${suit}\n` +
+        `VALUE ${val}${color ? ` (${color})` : ''}\n\n` +
+        `High-card & battle rules compare numeric rank value directly. Aces score highest in War (14).\n\n` +
+        `In Blackjack, number cards score face value, court cards score 10, and Aces score 1 or 11.\n\n` +
+        `Turn the EC11 rotary wheel to scroll this card dossier smoothly in 3D space. Press the wheel again to flip back to the front projection.`;
+    } else {
+      bodyText =
+        `${card.type ? `${card.type.toUpperCase()}\n\n` : ''}` +
+        `No custom effect text linked for this card yet.\n\n` +
+        `Open the Card Library on your phone to attach full rules text, attack triggers, or custom 3D animations.\n\n` +
+        `Turn the EC11 wheel to scroll and press to flip back.`;
+    }
+  } else if (!bodyText) {
+    bodyText =
+      'No active card summoned.\n\nScan a card on the glass or draw from the deck to inspect its full stats and rules text on the back face.\n\nTurn the EC11 wheel to scroll.';
+  } else {
+    bodyText = `${bodyText}\n\nTurn the EC11 rotary wheel to scroll. Press the wheel again to flip back.`;
+  }
+
+  ctx.font = '500 32px "Space Grotesk", sans-serif';
+  const lines = wrapLines(ctx, bodyText, vpW - 36);
+  const lineH = 42;
+  const contentH = lines.length * lineH + 28;
+  const maxScroll = Math.max(0, contentH - vpH);
+  const clampedScroll = Math.max(0, Math.min(1, scrollNorm));
+  const offsetY = clampedScroll * maxScroll;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(vpX + 4, vpY + 4, vpW + 10, vpH - 8);
+  ctx.clip();
+
+  ctx.fillStyle = '#F0ECE2';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  lines.forEach((ln, idx) => {
+    const yy = vpY + 18 + idx * lineH - offsetY;
+    if (yy > vpY - lineH && yy < vpY + vpH + lineH) {
+      ctx.fillText(ln, vpX + 18, yy);
+    }
+  });
+  ctx.restore();
+
+  // Right-hand scrollbar track + glowing thumb
+  const sbX = vpX + vpW + 6;
+  const sbY = vpY + 12;
+  const sbH = vpH - 24;
+  ctx.fillStyle = 'rgba(245, 242, 234, 0.14)';
+  ctx.fillRect(sbX, sbY, 8, sbH);
+  const thumbRatio = maxScroll > 0 ? Math.max(0.22, Math.min(1, vpH / contentH)) : 1;
+  const thumbH = sbH * thumbRatio;
+  const thumbY = sbY + clampedScroll * (sbH - thumbH);
+  ctx.fillStyle = tintHex;
+  ctx.fillRect(sbX - 1, thumbY, 10, thumbH);
+
+  // Footer control legend
+  ctx.fillStyle = '#A8A296';
+  ctx.font = '600 22px "IBM Plex Mono", ui-monospace, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('DIAL ↻ SCROLL · PRESS TO FLIP', w / 2, 826);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeHudScoreTexture(
+  life: number,
+  maxLife: number,
+  lifeLabel: string,
+  delta: number | null | undefined,
+  tag: string | undefined,
+  isActiveTurn: boolean,
+  activeColor: string,
+  align: 'right' | 'left',
+  primary: boolean,
+  tagColorOverride?: string,
+): THREE.CanvasTexture {
+  const w = 640;
+  const h = 440;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  const padX = 34;
+  const x = align === 'right' ? w - padX : padX;
+
+  // Clear unit eyebrow ("LP" / "LIFE" / "PRIZES") + optional delta pop
+  const unitLabel = (lifeLabel || 'LP').toUpperCase();
+  ctx.font = '700 34px "IBM Plex Mono", ui-monospace, monospace';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = align;
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
+  ctx.shadowBlur = 10;
+  ctx.fillStyle = isActiveTurn ? '#E5A93B' : '#B8B2A6';
+  ctx.fillText(unitLabel, x, 62);
+
+  if (typeof delta === 'number' && delta !== 0) {
+    const dStr = `${delta >= 0 ? '+' : ''}${delta}`;
+    ctx.shadowBlur = 18;
+    ctx.shadowColor = delta >= 0 ? '#34D399' : '#FF5422';
+    ctx.fillStyle = delta >= 0 ? '#34D399' : '#FF5422';
+    ctx.font = '700 46px "IBM Plex Mono", ui-monospace, monospace';
+    ctx.textAlign = align === 'right' ? 'left' : 'right';
+    ctx.fillText(dStr, align === 'right' ? padX + 4 : w - padX - 4, 62);
+  }
+
+  // Giant bold numeral (LP / Health readout)
+  const lifeStr = String(life);
+  ctx.font = '700 176px "IBM Plex Mono", ui-monospace, monospace';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = align;
+  ctx.shadowColor = isActiveTurn ? activeColor : 'rgba(245, 242, 234, 0.30)';
+  ctx.shadowBlur = isActiveTurn ? 26 : 14;
+  ctx.fillStyle = primary ? '#F5F2EA' : '#E2DDD2';
+  ctx.fillText(lifeStr, x, 168);
+
+  // Proportional fighting-game Health / LP Bar (fills outward from inner side)
+  const barW = 410;
+  const barH = 22;
+  const barX = align === 'right' ? w - padX - barW : padX;
+  const barY = 266;
+  const pct = Math.max(0, Math.min(1, life / Math.max(1, maxLife)));
+
+  // Dark framed track
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = 'rgba(242, 239, 233, 0.14)';
+  ctx.fillRect(barX, barY, barW, barH);
+  ctx.strokeStyle = isActiveTurn ? 'rgba(245, 242, 234, 0.55)' : 'rgba(245, 242, 234, 0.28)';
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(barX, barY, barW, barH);
+
+  // Color-coded health fill
+  const fillCol =
+    pct <= 0.25 ? '#EF4444' : pct <= 0.55 ? '#F59E0B' : isActiveTurn ? '#22D3EE' : '#34D399';
+  const fillW = Math.round(barW * pct);
+  if (fillW > 0) {
+    const fillX = align === 'right' ? barX + (barW - fillW) : barX;
+    ctx.shadowColor = fillCol;
+    ctx.shadowBlur = 16;
+    ctx.fillStyle = fillCol;
+    ctx.fillRect(fillX, barY + 2, fillW, barH - 4);
+  }
+
+  // Subtle 25 / 50 / 75% tick notches
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+  for (const frac of [0.25, 0.5, 0.75]) {
+    ctx.fillRect(Math.round(barX + barW * frac) - 1, barY + 1, 2, barH - 2);
+  }
+
+  // Thin active-turn glow rail right above the card stat tag
+  if (isActiveTurn) {
+    ctx.shadowColor = activeColor;
+    ctx.shadowBlur = 14;
+    ctx.fillStyle = activeColor;
+    const railW = 148;
+    const railX = align === 'right' ? w - padX - railW : padX;
+    ctx.fillRect(railX, barY + barH + 10, railW, 5);
+  }
+
+  // Single bold tabletop-readable headline card stat (only when card is active!)
+  if (tag && tag.trim().length > 0) {
+    ctx.shadowBlur = 14;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
+    ctx.fillStyle = tagColorOverride || (primary ? '#E5A93B' : '#F5F2EA');
+    ctx.font = '700 42px "Space Grotesk", sans-serif';
+    ctx.textAlign = align;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(tag.trim().slice(0, 14), x, 352);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeDmgPopupTexture(delta: number): THREE.CanvasTexture {
+  const w = 512;
+  const h = 160;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  const isHeal = delta > 0;
+  const color = isHeal ? '#2FC27B' : '#FF5422';
+  const label = `${isHeal ? '+' : ''}${delta}`;
+
+  ctx.font = '700 118px "IBM Plex Mono", ui-monospace, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 28;
+  ctx.fillStyle = color;
+  ctx.fillText(label, w / 2, h / 2);
+
+  // Bright core stroke for razor-sharp readability in 45° glass
+  ctx.shadowBlur = 8;
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#F5F2EA';
+  ctx.strokeText(label, w / 2, h / 2);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeHudBannerTexture(text: string, accentHex: string): THREE.CanvasTexture {
+  const w = 1024;
+  const h = 160;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  const clean = text.trim().toUpperCase().slice(0, 26);
+  if (clean) {
+    const label = `▸  ${clean}  ◂`;
+    ctx.font = '700 52px "IBM Plex Mono", ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = accentHex;
+    ctx.shadowBlur = 24;
+    ctx.fillStyle = accentHex;
+    ctx.fillText(label, w / 2, h / 2);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function drawHoloMenuCrest(
+  ctx: CanvasRenderingContext2D,
+  icon: HoloMenuVisual['icon'],
+  cx: number,
+  cy: number,
+  accent: string,
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.strokeStyle = accent;
+  ctx.fillStyle = accent;
+  ctx.shadowColor = accent;
+  ctx.shadowBlur = 22;
+  ctx.lineWidth = 5;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  if (icon === 'local') {
+    // Dual 45° Pepper's Ghost /\ bridge silhouette + opposing P1/P2 arrows
+    ctx.beginPath();
+    ctx.moveTo(-64, 34);
+    ctx.lineTo(0, -34);
+    ctx.lineTo(64, 34);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, -34);
+    ctx.lineTo(0, 34);
+    ctx.stroke();
+    ctx.strokeStyle = '#F5F2EA';
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(-88, 10); ctx.lineTo(-42, 10);
+    ctx.moveTo(88, 10); ctx.lineTo(42, 10);
+    ctx.stroke();
+  } else if (icon === 'online') {
+    // Orbital globe + signal arcs
+    ctx.beginPath();
+    ctx.arc(0, 0, 38, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 18, 38, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-38, 0); ctx.lineTo(38, 0);
+    ctx.stroke();
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = '#F5F2EA';
+    ctx.beginPath();
+    ctx.arc(0, 0, 56, -0.55, 0.55);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, 56, Math.PI - 0.55, Math.PI + 0.55);
+    ctx.stroke();
+  } else if (icon === 'library') {
+    // Three fanned holographic cards
+    for (const [ang, ox, oy] of [[-0.3, -24, 4], [0, 0, -4], [0.3, 24, 4]] as const) {
+      ctx.save();
+      ctx.translate(ox, oy);
+      ctx.rotate(ang);
+      ctx.fillStyle = '#0D0E0E';
+      ctx.fillRect(-20, -30, 40, 60);
+      ctx.strokeRect(-20, -30, 40, 60);
+      ctx.restore();
+    }
+  } else if (icon === 'settings') {
+    // Optical crosshair + precision dial ring
+    ctx.beginPath();
+    ctx.arc(0, 0, 34, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    ctx.stroke();
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * 20, Math.sin(a) * 20);
+      ctx.lineTo(Math.cos(a) * 48, Math.sin(a) * 48);
+      ctx.stroke();
+    }
+  } else if (icon === 'ready') {
+    // Dual interlocking sync rings
+    ctx.beginPath();
+    ctx.arc(-20, 0, 28, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = '#2FC27B';
+    ctx.shadowColor = '#2FC27B';
+    ctx.beginPath();
+    ctx.arc(20, 0, 28, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (icon === 'victory') {
+    // Radiant crown crest
+    ctx.beginPath();
+    ctx.moveTo(-48, 26);
+    ctx.lineTo(-56, -24);
+    ctx.lineTo(-22, 2);
+    ctx.lineTo(0, -34);
+    ctx.lineTo(22, 2);
+    ctx.lineTo(56, -24);
+    ctx.lineTo(48, 26);
+    ctx.closePath();
+    ctx.stroke();
+  } else if (icon === 'nfc') {
+    // Concentric NFC wave rings
+    for (const r of [14, 28, 42]) {
+      ctx.beginPath();
+      ctx.arc(0, 0, r, -0.9, 0.9);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(-10, 0, 6, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (icon === 'scan') {
+    // 4 corner scan brackets
+    const w = 36, h = 44, l = 14;
+    ctx.beginPath();
+    ctx.moveTo(-w, -h + l); ctx.lineTo(-w, -h); ctx.lineTo(-w + l, -h);
+    ctx.moveTo(w - l, -h); ctx.lineTo(w, -h); ctx.lineTo(w, -h + l);
+    ctx.moveTo(-w, h - l); ctx.lineTo(-w, h); ctx.lineTo(-w + l, h);
+    ctx.moveTo(w - l, h); ctx.lineTo(w, h); ctx.lineTo(w, h - l);
+    ctx.stroke();
+    ctx.strokeStyle = '#2FC27B';
+    ctx.beginPath();
+    ctx.moveTo(-w + 4, 0); ctx.lineTo(w - 4, 0);
+    ctx.stroke();
+  } else {
+    // Hexagonal cartridge / VFX emblem
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 - Math.PI / 6;
+      const x = Math.cos(a) * 40;
+      const y = Math.sin(a) * 40;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function makeHoloMenuTexture(spec: HoloMenuVisual): THREE.CanvasTexture {
+  const w = 1024;
+  const h = 640;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  const accent = spec.accentHex || '#38BDF8';
+
+  // Subtle dark holographic backdrop plate so typography stays razor-sharp over beams/particles
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.56)';
+  ctx.fillRect(88, 36, w - 176, h - 72);
+
+  // Corner precision brackets
+  const bLen = 40;
+  ctx.strokeStyle = accent;
+  ctx.shadowColor = accent;
+  ctx.shadowBlur = 18;
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(88, 36 + bLen); ctx.lineTo(88, 36); ctx.lineTo(88 + bLen, 36);
+  ctx.moveTo(w - 88 - bLen, 36); ctx.lineTo(w - 88, 36); ctx.lineTo(w - 88, 36 + bLen);
+  ctx.moveTo(88, h - 36 - bLen); ctx.lineTo(88, h - 36); ctx.lineTo(88 + bLen, h - 36);
+  ctx.moveTo(w - 88 - bLen, h - 36); ctx.lineTo(w - 88, h - 36); ctx.lineTo(w - 88, h - 36 - bLen);
+  ctx.stroke();
+
+  // Top eyebrow
+  ctx.font = '700 28px "IBM Plex Mono", ui-monospace, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = accent;
+  ctx.shadowBlur = 14;
+  ctx.fillText(spec.eyebrow.toUpperCase(), w / 2, 92);
+
+  // Vector hologram crest
+  drawHoloMenuCrest(ctx, spec.icon, w / 2, 198, accent);
+
+  // Giant bold title
+  ctx.shadowColor = accent;
+  ctx.shadowBlur = 22;
+  ctx.fillStyle = '#F5F2EA';
+  ctx.font = '700 66px "Space Grotesk", sans-serif';
+  ctx.fillText(spec.title.toUpperCase().slice(0, 22), w / 2, 316);
+
+  // Subtitle
+  if (spec.subtitle) {
+    ctx.shadowBlur = 6;
+    ctx.shadowColor = 'rgba(0,0,0,0.9)';
+    ctx.fillStyle = '#C9C3B8';
+    ctx.font = '600 28px "IBM Plex Mono", ui-monospace, monospace';
+    ctx.fillText(spec.subtitle.toUpperCase().slice(0, 38), w / 2, 378);
+  }
+
+  // Optional status badges (1..3 bold pills)
+  if (spec.badges && spec.badges.length > 0) {
+    ctx.font = '700 24px "IBM Plex Mono", ui-monospace, monospace';
+    const gap = 18;
+    const widths = spec.badges.map((b) => Math.max(130, ctx.measureText(b.label.toUpperCase()).width + 36));
+    const totalW = widths.reduce((a, b) => a + b, 0) + gap * (widths.length - 1);
+    let x = (w - totalW) / 2;
+    spec.badges.forEach((b, i) => {
+      const col = b.color || accent;
+      ctx.fillStyle = 'rgba(0,0,0,0.75)';
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 3;
+      ctx.shadowColor = col;
+      ctx.shadowBlur = 12;
+      ctx.fillRect(x, 422, widths[i], 46);
+      ctx.strokeRect(x, 422, widths[i], 46);
+      ctx.fillStyle = col;
+      ctx.shadowBlur = 0;
+      ctx.fillText(b.label.toUpperCase(), x + widths[i] / 2, 445);
+      x += widths[i] + gap;
+    });
+  }
+
+  // Carousel left/right chevrons when total > 1
+  if (spec.total > 1) {
+    ctx.font = '700 62px "IBM Plex Mono", ui-monospace, monospace';
+    ctx.fillStyle = accent;
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = 18;
+    ctx.fillText('‹', 46, 316);
+    ctx.fillText('›', w - 46, 316);
+
+    // Carousel progress dots
+    const dotGap = 24;
+    const startX = w / 2 - ((spec.total - 1) * dotGap) / 2;
+    for (let i = 0; i < spec.total; i++) {
+      const active = i === spec.index;
+      ctx.beginPath();
+      ctx.arc(startX + i * dotGap, 504, active ? 7 : 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = active ? accent : 'rgba(245, 242, 234, 0.30)';
+      ctx.shadowBlur = active ? 14 : 0;
+      ctx.fill();
+    }
+  }
+
+  // Bottom physical control legend
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#A8A296';
+  ctx.font = '700 24px "IBM Plex Mono", ui-monospace, monospace';
+  ctx.fillText(spec.footerHint.toUpperCase(), w / 2, 560);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export function HologramStage({
   game,
   player,
   phase,
   activeCard,
   cardPosition = 'attack',
+  faceDown = false,
+  tapped = false,
+  fieldPips,
   vfxEvent,
   mirrorMode,
   headOffset = null,
+  hudData,
+  hudParallaxMode = 'track',
+  cardFlipped = false,
+  inspectScroll = 0,
+  clashPreview = null,
+  utilityRoll = null,
+  scopeTintHex,
+  statMods = null,
+  menuVisual = null,
+  showScoreHud = true,
   onVisualTierChange,
 }: HologramStageProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const stateRef = useRef({ game, player, phase, activeCard, cardPosition, headOffset, onVisualTierChange });
-  stateRef.current = { game, player, phase, activeCard, cardPosition, headOffset, onVisualTierChange };
+  const stateRef = useRef({
+    game,
+    player,
+    phase,
+    activeCard,
+    cardPosition,
+    faceDown,
+    tapped,
+    fieldPips,
+    headOffset,
+    hudData,
+    hudParallaxMode,
+    cardFlipped,
+    inspectScroll,
+    clashPreview,
+    utilityRoll,
+    scopeTintHex,
+    statMods,
+    menuVisual,
+    showScoreHud,
+    onVisualTierChange,
+  });
+  stateRef.current = {
+    game,
+    player,
+    phase,
+    activeCard,
+    cardPosition,
+    faceDown,
+    tapped,
+    fieldPips,
+    headOffset,
+    hudData,
+    hudParallaxMode,
+    cardFlipped,
+    inspectScroll,
+    clashPreview,
+    utilityRoll,
+    scopeTintHex,
+    statMods,
+    menuVisual,
+    showScoreHud,
+    onVisualTierChange,
+  };
 
   const triggerVfxRef = useRef<((ev: VfxEvent) => void) | null>(null);
-  const updateCardVisualRef = useRef<((card: ActiveCard | null, game: GameConfig) => void) | null>(
-    null,
-  );
+  const updateCardVisualRef = useRef<
+    ((card: ActiveCard | null, game: GameConfig, hiddenFaceDown?: boolean, tintOverride?: string) => void) | null
+  >(null);
+  const updateCardBackRef = useRef<
+    ((card: ActiveCard | null, game: GameConfig, scrollNorm: number, hiddenFaceDown?: boolean, mods?: { atkMod?: number; defMod?: number } | null) => void) | null
+  >(null);
+  const updateHudVisualRef = useRef<((data?: HoloHudData) => void) | null>(null);
+  const updateClashOppRef = useRef<((spec: ClashVisualSpec | null, game: GameConfig) => void) | null>(null);
+  const triggerRollRef = useRef<((roll: UtilityRollEvent) => void) | null>(null);
+  const updateMenuVisualRef = useRef<((spec: HoloMenuVisual | null) => void) | null>(null);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -652,25 +1488,37 @@ export function HologramStage({
 
     const applyCameraSide = (p: PlayerId, offset: { x: number; y: number } | null) => {
       const dirSign = p === 'p1' ? 1 : -1;
-      const baseZ = 5.4;
+      // Dynamically ensure both ±2.56 foreground 3D LP bars stay inside the horizontal
+      // frustum on narrower 16:9 / 16:10 screens while keeping ultrawide phones at ~5.35.
+      // Pull back slightly more during Side-by-Side Duel Clash so neither card touches LP bars.
+      const clashExtra = stateRef.current.clashPreview ? 0.95 : 0;
+      const minScoreHalfW = stateRef.current.clashPreview ? 4.35 : 3.85;
+      const halfTan = Math.tan(THREE.MathUtils.degToRad(42) / 2);
+      const baseZ = Math.max(
+        5.35 + clashExtra,
+        minScoreHalfW / (halfTan * Math.max(0.6, camera.aspect)) + 0.78,
+      );
       if (!offset) {
-        camera.position.set(0, 0.45, dirSign * baseZ);
-        camera.lookAt(0, 0.1, 0);
+        camera.position.set(0, 0.62, dirSign * baseZ);
+        camera.lookAt(0, -0.02, 0);
         camera.updateProjectionMatrix();
         return;
       }
-      const eyeX = offset.x * 1.35 * dirSign;
-      const eyeY = 0.45 + offset.y * 0.85;
+      // True parallel-plane Kooima off-axis frustum: zero pitch/yaw tilt so the
+      // Z=0 window plane stays locked to the 45° glass while foreground/background
+      // planes shift authentically with the viewer's head position (calmed vertical gain).
+      const eyeX = offset.x * 1.65 * dirSign;
+      const eyeY = 0.34 + offset.y * 0.48;
       const eyeZ = dirSign * baseZ;
       const dist = baseZ;
       const near = 0.1;
       const far = 100;
-      const halfH = Math.tan(THREE.MathUtils.degToRad(42) / 2) * dist;
+      const halfH = halfTan * dist;
       const halfW = halfH * camera.aspect;
       const relX = -eyeX * dirSign;
-      const relY = 0.1 - eyeY;
+      const relY = -eyeY;
       camera.position.set(eyeX, eyeY, eyeZ);
-      camera.lookAt(eyeX, eyeY - 0.35, 0);
+      camera.lookAt(eyeX, eyeY, 0);
       camera.projectionMatrix.makePerspective(
         ((relX - halfW) * near) / dist,
         ((relX + halfW) * near) / dist,
@@ -698,7 +1546,7 @@ export function HologramStage({
     });
     const emitterRing = new THREE.Mesh(emitterGeo, emitterMat);
     emitterRing.rotation.x = -Math.PI / 2;
-    emitterRing.position.y = -1.28;
+    emitterRing.position.y = -1.32;
     scene.add(emitterRing);
 
     const innerGeo = new THREE.RingGeometry(0.95, 1.03, 6);
@@ -712,8 +1560,35 @@ export function HologramStage({
     });
     const innerRing = new THREE.Mesh(innerGeo, innerMat);
     innerRing.rotation.x = -Math.PI / 2;
-    innerRing.position.y = -1.25;
+    innerRing.position.y = -1.29;
     scene.add(innerRing);
+
+    // Subtle recessed back-depth reticle ring + mid-plane ring for unmistakable 3D Kooima parallax
+    const depthBackGeo = new THREE.RingGeometry(1.72, 1.77, 64);
+    const depthBackMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(defaultTint),
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.24,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const depthBackRing = new THREE.Mesh(depthBackGeo, depthBackMat);
+    depthBackRing.position.set(0, 0.12, -1.05);
+    scene.add(depthBackRing);
+
+    const depthInnerGeo = new THREE.RingGeometry(1.18, 1.21, 6);
+    const depthInnerMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#F5F2EA'),
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.16,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const depthInnerRing = new THREE.Mesh(depthInnerGeo, depthInnerMat);
+    depthInnerRing.position.set(0, 0.12, -1.65);
+    scene.add(depthInnerRing);
 
     const coneGeo = new THREE.CylinderGeometry(1.18, 0.36, 2.35, 32, 1, true);
     const coneMat = new THREE.MeshBasicMaterial({
@@ -768,13 +1643,20 @@ export function HologramStage({
     waveMesh.position.y = -1.16;
     scene.add(waveMesh);
 
-    // True 3D Card Slab (63:88 trading card proportion with metallic glowing edge rim)
+    // True 3D Card Slab (63:88 trading card proportion with glowing rim & inspectable back face)
     const cardGroup = new THREE.Group();
+    cardGroup.rotation.order = 'YXZ';
     const slabGeo = new THREE.BoxGeometry(1.9, 2.66, 0.055);
     let currentCardTex: THREE.Texture = makeReconstructedCardTexture(
       null,
       stateRef.current.game,
       defaultTint,
+    );
+    let currentBackTex: THREE.Texture = makeCardBackInspectTexture(
+      stateRef.current.activeCard,
+      stateRef.current.game,
+      stateRef.current.activeCard?.accentColor ?? defaultTint,
+      stateRef.current.inspectScroll ?? 0,
     );
     const slabEdgeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(defaultTint) });
     const slabFaceMat = new THREE.ShaderMaterial({
@@ -789,23 +1671,223 @@ export function HologramStage({
       transparent: false,
       blending: THREE.NormalBlending,
     });
-    // Box faces: +X, -X, +Y, -Y, +Z (front), -Z (front too so both P1/P2 cameras see card art)
+    const slabBackMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: currentBackTex },
+        uTint: { value: new THREE.Color(defaultTint) },
+        uTime: { value: 0 },
+        uPulse: { value: 0 },
+      },
+      vertexShader: HOLO_CARD_VERT,
+      fragmentShader: SLAB_FACE_FRAG,
+      transparent: false,
+      blending: THREE.NormalBlending,
+    });
+    // Box faces: +X, -X, +Y, -Y, +Z (front art), -Z (back inspect dossier)
     const cardSlab = new THREE.Mesh(slabGeo, [
       slabEdgeMat,
       slabEdgeMat,
       slabEdgeMat,
       slabEdgeMat,
       slabFaceMat,
-      slabFaceMat,
+      slabBackMat,
     ]);
     cardGroup.add(cardSlab);
 
     const modelGroup = new THREE.Group();
     cardGroup.add(modelGroup);
-    cardGroup.position.y = 0.25;
+    cardGroup.position.y = 0.2;
     scene.add(cardGroup);
 
-    // Particles
+    // Second 3D Card Slab for Side-by-Side "Duel Clash" Combat Preview
+    const clashOppGroup = new THREE.Group();
+    clashOppGroup.rotation.order = 'YXZ';
+    clashOppGroup.visible = false;
+    let clashOppTex: THREE.Texture = makeCardBackSealedTexture(stateRef.current.game, '#E5A93B');
+    const clashOppEdgeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#FF5422') });
+    const clashOppFaceMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: clashOppTex },
+        uTint: { value: new THREE.Color('#FF5422') },
+        uTime: { value: 0 },
+        uPulse: { value: 0.2 },
+      },
+      vertexShader: HOLO_CARD_VERT,
+      fragmentShader: SLAB_FACE_FRAG,
+      transparent: false,
+      blending: THREE.NormalBlending,
+    });
+    const clashOppSlab = new THREE.Mesh(slabGeo, [
+      clashOppEdgeMat,
+      clashOppEdgeMat,
+      clashOppEdgeMat,
+      clashOppEdgeMat,
+      clashOppFaceMat,
+      clashOppFaceMat,
+    ]);
+    clashOppGroup.add(clashOppSlab);
+    scene.add(clashOppGroup);
+
+    // Synced 3D Holographic Coin & Die (Coin Flip / d6 / d20)
+    const rollGroup = new THREE.Group();
+    rollGroup.visible = false;
+    const coinGeo = new THREE.CylinderGeometry(0.56, 0.56, 0.08, 36);
+    coinGeo.rotateX(Math.PI / 2);
+    const coinMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#E5A93B'),
+      metalness: 0.82,
+      roughness: 0.25,
+      emissive: new THREE.Color('#E5A93B'),
+      emissiveIntensity: 0.35,
+    });
+    const coinMesh = new THREE.Mesh(coinGeo, coinMat);
+    const dieGeo = new THREE.IcosahedronGeometry(0.52, 0);
+    const dieMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#1B222C'),
+      metalness: 0.55,
+      roughness: 0.28,
+      emissive: new THREE.Color('#38BDF8'),
+      emissiveIntensity: 0.45,
+    });
+    const dieMesh = new THREE.Mesh(dieGeo, dieMat);
+    const dieWire = new THREE.LineSegments(
+      new THREE.EdgesGeometry(dieGeo),
+      new THREE.LineBasicMaterial({ color: new THREE.Color('#F5F2EA'), transparent: true, opacity: 0.9 }),
+    );
+    dieMesh.add(dieWire);
+    rollGroup.add(coinMesh);
+    rollGroup.add(dieMesh);
+    scene.add(rollGroup);
+
+    // Minimalist Floating 3D Score Numerals & Status Banner (zero small text clutter!)
+    const initHud: HoloHudData = stateRef.current.hudData ?? {
+      youLife: 0,
+      youTurn: false,
+      oppLife: 0,
+      oppTurn: false,
+      accentHex: defaultTint,
+    };
+    let hudScoreYouTex = makeHudScoreTexture(
+      initHud.youLife,
+      initHud.maxLife ?? Math.max(1, initHud.youLife),
+      initHud.lifeLabel ?? 'LP',
+      initHud.youDelta,
+      initHud.youTag,
+      initHud.youTurn,
+      initHud.accentHex,
+      'right',
+      true,
+    );
+    let hudScoreOppTex = makeHudScoreTexture(
+      initHud.oppLife,
+      initHud.maxLife ?? Math.max(1, initHud.oppLife),
+      initHud.lifeLabel ?? 'LP',
+      initHud.oppDelta,
+      initHud.oppTag,
+      initHud.oppTurn,
+      '#E5A93B',
+      'left',
+      false,
+    );
+    let hudBannerTex = makeHudBannerTexture(
+      initHud.bannerText ?? '',
+      initHud.bannerColor ?? initHud.accentHex,
+    );
+
+    const hudScoreGeo = new THREE.PlaneGeometry(1.98, 1.36);
+    const hudBannerGeo = new THREE.PlaneGeometry(3.25, 0.52);
+
+    const hudScoreYouMat = new THREE.MeshBasicMaterial({
+      map: hudScoreYouTex,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    const hudScoreOppMat = new THREE.MeshBasicMaterial({
+      map: hudScoreOppTex,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    const hudBannerMat = new THREE.MeshBasicMaterial({
+      map: hudBannerTex,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+
+    const hudScoreYou = new THREE.Mesh(hudScoreGeo, hudScoreYouMat);
+    hudScoreYou.rotation.order = 'YXZ';
+    scene.add(hudScoreYou);
+
+    const hudScoreOpp = new THREE.Mesh(hudScoreGeo, hudScoreOppMat);
+    hudScoreOpp.rotation.order = 'YXZ';
+    scene.add(hudScoreOpp);
+
+    const hudBanner = new THREE.Mesh(hudBannerGeo, hudBannerMat);
+    hudBanner.rotation.order = 'YXZ';
+    hudBanner.visible = Boolean(initHud.bannerText);
+    scene.add(hudBanner);
+
+    // Floating 3D Damage / Heal Popup sprite rising cleanly above the affected LP wing
+    let dmgPopupTex: THREE.Texture = makeDmgPopupTexture(-500);
+    const dmgPopupGeo = new THREE.PlaneGeometry(2.1, 0.66);
+    const dmgPopupMat = new THREE.MeshBasicMaterial({
+      map: dmgPopupTex,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    const dmgPopupMesh = new THREE.Mesh(dmgPopupGeo, dmgPopupMat);
+    dmgPopupMesh.rotation.order = 'YXZ';
+    dmgPopupMesh.visible = false;
+    scene.add(dmgPopupMesh);
+
+    // 3D Hologram Console Menu Panel (Start Menu / Game Select / Ready Check / Post-Match / Settings)
+    let menuPanelTex: THREE.Texture = makeHoloMenuTexture({
+      eyebrow: 'TCGFIELD',
+      title: 'INITIALIZING',
+      icon: 'local',
+      accentHex: defaultTint,
+      index: 0,
+      total: 1,
+      footerHint: '',
+    });
+    const menuPanelGeo = new THREE.PlaneGeometry(4.65, 2.91);
+    const menuPanelMat = new THREE.MeshBasicMaterial({
+      map: menuPanelTex,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    const menuPanelMesh = new THREE.Mesh(menuPanelGeo, menuPanelMat);
+    menuPanelMesh.rotation.order = 'YXZ';
+    menuPanelMesh.visible = Boolean(stateRef.current.menuVisual);
+    scene.add(menuPanelMesh);
+
+    // Subtle 3D field slot pips along a low arc behind the emitter ring (zero small text clutter!)
+    const pipGroup = new THREE.Group();
+    const pipGeo = new THREE.OctahedronGeometry(0.085, 0);
+    const pipMats: THREE.MeshBasicMaterial[] = [];
+    const pipMeshes: THREE.Mesh[] = [];
+    for (let i = 0; i < 10; i++) {
+      const pm = new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#F5F2EA'),
+        transparent: true,
+        opacity: 0.75,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(pipGeo, pm);
+      mesh.visible = false;
+      pipMats.push(pm);
+      pipMeshes.push(mesh);
+      pipGroup.add(mesh);
+    }
+    scene.add(pipGroup);
+
+    // Organic soft radial-glow particles orbiting tightly inside the emitter column
     const particleCount = 120;
     const pPositions = new Float32Array(particleCount * 3);
     const pSpeeds = new Float32Array(particleCount);
@@ -813,23 +1895,26 @@ export function HologramStage({
     const pBaseRadii = new Float32Array(particleCount);
     for (let i = 0; i < particleCount; i++) {
       const ang = Math.random() * Math.PI * 2;
-      const rad = 0.85 + Math.random() * 1.15;
+      const rad = 0.65 + Math.random() * 0.90;
       pAngles[i] = ang;
       pBaseRadii[i] = rad;
       pPositions[i * 3] = Math.cos(ang) * rad;
-      pPositions[i * 3 + 1] = -1.25 + Math.random() * 2.8;
-      pPositions[i * 3 + 2] = Math.sin(ang) * rad;
+      pPositions[i * 3 + 1] = -1.28 + Math.random() * 2.73;
+      pPositions[i * 3 + 2] = Math.sin(ang) * rad * 1.15;
       pSpeeds[i] = 0.004 + Math.random() * 0.009;
     }
     const pGeo = new THREE.BufferGeometry();
     pGeo.setAttribute('position', new THREE.BufferAttribute(pPositions, 3));
+    const particleSpriteTex = makeParticleSpriteTexture();
     const pMat = new THREE.PointsMaterial({
       color: new THREE.Color('#F5F2EA'),
-      size: 0.05,
+      map: particleSpriteTex,
+      size: 0.11,
       transparent: true,
-      opacity: 0.65,
+      opacity: 0.72,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
+      sizeAttenuation: true,
     });
     const particles = new THREE.Points(pGeo, pMat);
     scene.add(particles);
@@ -958,32 +2043,54 @@ export function HologramStage({
       slabFaceMat.needsUpdate = true;
     };
 
-    const applyCardFallbackCascade = (card: ActiveCard | null, g: GameConfig, tintHex: string, token: number) => {
+    const applyCardFallbackCascade = (
+      card: ActiveCard | null,
+      g: GameConfig,
+      tintHex: string,
+      token: number,
+      hiddenFaceDown = false,
+    ) => {
+      // Empty standby field: pure glowing emitter + depth rings + particles + giant 3D LP numerals (zero rectangle!)
+      if (!card) {
+        cardSlab.visible = false;
+        stateRef.current.onVisualTierChange?.('procedural-card-3d', undefined);
+        return;
+      }
+
+      // Face-down Set / Hidden opponent card: show authentic sealed card back only!
+      if (hiddenFaceDown) {
+        setSlabTexture(makeCardBackSealedTexture(g, tintHex));
+        cardSlab.visible = true;
+        stateRef.current.onVisualTierChange?.('procedural-card-3d', undefined);
+        return;
+      }
+
       // Tier 3 (special): Vector playing card
-      if (card && g.cardSource.type === 'playing-cards' && !card.imageUrl) {
+      if (g.cardSource.type === 'playing-cards' && !card.imageUrl) {
         setSlabTexture(makePlayingCardTexture(card));
         cardSlab.visible = true;
         stateRef.current.onVisualTierChange?.('api-card-3d', undefined);
         return;
       }
 
-      // Tier 3: Real API card graphic on 3D slab (CORS-safe HTML 3D layer for hosts without ACAO)
+      // Tier 3: Real API card graphic on 3D slab (proxy CORS-blocked hosts via /api/card-img for WebGL)
       if (card?.imageUrl) {
-        let skipWebglCors = false;
+        let webglImageUrl = card.imageUrl;
         try {
-          const host = new URL(card.imageUrl).hostname.toLowerCase();
-          skipWebglCors = host === 'images.ygoprodeck.com';
+          const parsed = new URL(card.imageUrl);
+          const host = parsed.hostname.toLowerCase();
+          if (
+            host === 'images.ygoprodeck.com' &&
+            (window.location.protocol === 'http:' || window.location.protocol === 'https:')
+          ) {
+            webglImageUrl = `/api/card-img?url=${encodeURIComponent(card.imageUrl)}`;
+          }
         } catch {
-          skipWebglCors = false;
-        }
-        if (skipWebglCors) {
-          cardSlab.visible = false;
-          stateRef.current.onVisualTierChange?.('api-card-3d', card.imageUrl);
-          return;
+          webglImageUrl = card.imageUrl;
         }
 
         textureLoader.load(
-          card.imageUrl,
+          webglImageUrl,
           (loaded) => {
             if (token !== visualToken) {
               loaded.dispose();
@@ -1036,19 +2143,287 @@ export function HologramStage({
       stateRef.current.onVisualTierChange?.('procedural-card-3d', undefined);
     };
 
-    updateCardVisualRef.current = (card: ActiveCard | null, g: GameConfig) => {
+    updateCardBackRef.current = (
+      card: ActiveCard | null,
+      g: GameConfig,
+      scrollNorm: number,
+      hiddenFaceDown = false,
+      mods?: { atkMod?: number; defMod?: number } | null,
+    ) => {
+      const tintHex = card?.accentColor ?? '#FF5422';
+      slabBackMat.uniforms.uTint.value.set(tintHex);
+      const nextBack = makeCardBackInspectTexture(card, g, tintHex, scrollNorm, hiddenFaceDown, mods);
+      currentBackTex.dispose();
+      currentBackTex = nextBack;
+      slabBackMat.uniforms.uMap.value = nextBack;
+      slabBackMat.needsUpdate = true;
+    };
+
+    let clashToken = 0;
+    const setClashOppTexture = (tex: THREE.Texture) => {
+      clashOppTex.dispose();
+      clashOppTex = tex;
+      clashOppFaceMat.uniforms.uMap.value = tex;
+      clashOppFaceMat.needsUpdate = true;
+    };
+
+    updateClashOppRef.current = (spec: ClashVisualSpec | null, g: GameConfig) => {
+      clashToken++;
+      const token = clashToken;
+      if (!spec) {
+        clashOppGroup.visible = false;
+        return;
+      }
+      const oppTint =
+        spec.outcomeTone === 'win'
+          ? '#2FC27B'
+          : spec.outcomeTone === 'loss'
+            ? '#FF5422'
+            : '#E5A93B';
+      clashOppEdgeMat.color.set(oppTint);
+      clashOppFaceMat.uniforms.uTint.value.set(oppTint);
+      clashOppGroup.visible = true;
+
+      if (spec.oppFaceDown) {
+        setClashOppTexture(makeCardBackSealedTexture(g, '#E5A93B'));
+        return;
+      }
+      if (g.cardSource.type === 'playing-cards' && !spec.oppCard.imageUrl) {
+        setClashOppTexture(makePlayingCardTexture(spec.oppCard));
+        return;
+      }
+      if (spec.oppCard.imageUrl) {
+        let url = spec.oppCard.imageUrl;
+        try {
+          const host = new URL(url).hostname.toLowerCase();
+          if (
+            host === 'images.ygoprodeck.com' &&
+            (window.location.protocol === 'http:' || window.location.protocol === 'https:')
+          ) {
+            url = `/api/card-img?url=${encodeURIComponent(url)}`;
+          }
+        } catch {
+          // leave original URL
+        }
+        textureLoader.load(
+          url,
+          (loaded) => {
+            if (token !== clashToken) {
+              loaded.dispose();
+              return;
+            }
+            loaded.colorSpace = THREE.SRGBColorSpace;
+            setClashOppTexture(loaded);
+          },
+          undefined,
+          () => {
+            if (token !== clashToken) return;
+            setClashOppTexture(makeReconstructedCardTexture(spec.oppCard, g, oppTint));
+          },
+        );
+        return;
+      }
+      setClashOppTexture(makeReconstructedCardTexture(spec.oppCard, g, oppTint));
+    };
+
+    let activeRollAnim: { kind: UtilityRollEvent['kind']; elapsed: number; duration: number; hold: number } | null = null;
+    triggerRollRef.current = (roll: UtilityRollEvent) => {
+      activeRollAnim = { kind: roll.kind, elapsed: 0, duration: 1.35, hold: 3.2 };
+      coinMesh.visible = roll.kind === 'coin';
+      dieMesh.visible = roll.kind !== 'coin';
+      dieMat.emissive.set(roll.kind === 'd20' ? '#A855F7' : '#38BDF8');
+      rollGroup.visible = true;
+    };
+
+    let lastMenuKey = '';
+    let menuSwoosh: { elapsed: number; duration: number; dir: number } | null = null;
+
+    updateMenuVisualRef.current = (spec: HoloMenuVisual | null) => {
+      if (!spec) {
+        menuPanelMesh.visible = false;
+        lastMenuKey = '';
+        menuSwoosh = null;
+        return;
+      }
+      const nextKey = `${spec.eyebrow}|${spec.index}|${spec.title}`;
+      if (lastMenuKey && lastMenuKey !== nextKey) {
+        const prevIdxMatch = lastMenuKey.split('|')[1];
+        const prevIdx = Number(prevIdxMatch);
+        let dir = 1;
+        if (Number.isFinite(prevIdx) && spec.total > 1 && prevIdx !== spec.index) {
+          const diff = spec.index - prevIdx;
+          if (Math.abs(diff) === spec.total - 1) dir = diff > 0 ? -1 : 1;
+          else dir = diff > 0 ? 1 : -1;
+        }
+        menuSwoosh = { elapsed: 0, duration: 0.24, dir };
+      }
+      lastMenuKey = nextKey;
+
+      const nextTex = makeHoloMenuTexture(spec);
+      menuPanelTex.dispose();
+      menuPanelTex = nextTex;
+      menuPanelMat.map = nextTex;
+      menuPanelMat.needsUpdate = true;
+      menuPanelMesh.visible = true;
+      coneMat.color.set(spec.accentHex);
+      depthBackMat.color.set(spec.accentHex);
+      rimLight.color.set(spec.accentHex);
+      emitterTex.dispose();
+      emitterTex = makeEmitterRingTexture(spec.accentHex);
+      emitterMat.map = emitterTex;
+      emitterMat.needsUpdate = true;
+    };
+    if (stateRef.current.menuVisual) {
+      updateMenuVisualRef.current(stateRef.current.menuVisual);
+    }
+
+    let lastYouDeltaVal: number | null = null;
+    let lastOppDeltaVal: number | null = null;
+    let dmgPopupAnim: { side: 'you' | 'opp'; elapsed: number; duration: number } | null = null;
+
+    // Anime-style rolling 3D LP counter state
+    let latestHud: HoloHudData = initHud;
+    let hasInitHud = false;
+    let dispYouLife = initHud.youLife;
+    let dispOppLife = initHud.oppLife;
+    let targetYouLife = initHud.youLife;
+    let targetOppLife = initHud.oppLife;
+    let lastHudRedrawMs = 0;
+    let lastRollTickMs = 0;
+    let rollStartMs = 0;
+    let rollFromYou = initHud.youLife;
+    let rollFromOpp = initHud.oppLife;
+
+    const redrawScoreTextures = (youVal: number, oppVal: number) => {
+      const h = latestHud;
+      const maxLifeVal = h.maxLife ?? Math.max(1, h.youLife, h.oppLife);
+      const labelVal = h.lifeLabel ?? 'LP';
+      const nextYou = makeHudScoreTexture(
+        youVal,
+        maxLifeVal,
+        labelVal,
+        h.youDelta,
+        h.youTag,
+        h.youTurn,
+        h.accentHex,
+        'right',
+        true,
+        h.youTagColor,
+      );
+      hudScoreYouTex.dispose();
+      hudScoreYouTex = nextYou;
+      hudScoreYouMat.map = nextYou;
+      hudScoreYouMat.needsUpdate = true;
+
+      const nextOpp = makeHudScoreTexture(
+        oppVal,
+        maxLifeVal,
+        labelVal,
+        h.oppDelta,
+        h.oppTag,
+        h.oppTurn,
+        '#E5A93B',
+        'left',
+        false,
+        h.oppTagColor,
+      );
+      hudScoreOppTex.dispose();
+      hudScoreOppTex = nextOpp;
+      hudScoreOppMat.map = nextOpp;
+      hudScoreOppMat.needsUpdate = true;
+    };
+
+    updateHudVisualRef.current = (data?: HoloHudData) => {
+      const h: HoloHudData = data ?? {
+        youLife: 0,
+        youTurn: false,
+        oppLife: 0,
+        oppTurn: false,
+        accentHex: defaultTint,
+      };
+      latestHud = h;
+
+      const curYouD = typeof h.youDelta === 'number' && h.youDelta !== 0 ? h.youDelta : null;
+      const curOppD = typeof h.oppDelta === 'number' && h.oppDelta !== 0 ? h.oppDelta : null;
+      if (curYouD !== null && curYouD !== lastYouDeltaVal) {
+        const tex = makeDmgPopupTexture(curYouD);
+        dmgPopupTex.dispose();
+        dmgPopupTex = tex;
+        dmgPopupMat.map = tex;
+        dmgPopupMat.needsUpdate = true;
+        dmgPopupAnim = { side: 'you', elapsed: 0, duration: 1.15 };
+        dmgPopupMesh.visible = true;
+      } else if (curOppD !== null && curOppD !== lastOppDeltaVal) {
+        const tex = makeDmgPopupTexture(curOppD);
+        dmgPopupTex.dispose();
+        dmgPopupTex = tex;
+        dmgPopupMat.map = tex;
+        dmgPopupMat.needsUpdate = true;
+        dmgPopupAnim = { side: 'opp', elapsed: 0, duration: 1.15 };
+        dmgPopupMesh.visible = true;
+      }
+      lastYouDeltaVal = curYouD;
+      lastOppDeltaVal = curOppD;
+
+      if (!hasInitHud || (h.youLife === dispYouLife && h.oppLife === dispOppLife)) {
+        hasInitHud = true;
+        dispYouLife = h.youLife;
+        dispOppLife = h.oppLife;
+        targetYouLife = h.youLife;
+        targetOppLife = h.oppLife;
+        rollFromYou = h.youLife;
+        rollFromOpp = h.oppLife;
+        redrawScoreTextures(Math.round(dispYouLife), Math.round(dispOppLife));
+      } else {
+        if (h.youLife !== targetYouLife || h.oppLife !== targetOppLife) {
+          rollFromYou = dispYouLife;
+          rollFromOpp = dispOppLife;
+          targetYouLife = h.youLife;
+          targetOppLife = h.oppLife;
+          rollStartMs = performance.now();
+        }
+        // Immediately reflect tag/turn/delta changes even while digits are rolling
+        redrawScoreTextures(Math.round(dispYouLife), Math.round(dispOppLife));
+        lastHudRedrawMs = performance.now();
+      }
+
+      const nextBanner = makeHudBannerTexture(h.bannerText ?? '', h.bannerColor ?? h.accentHex);
+      hudBannerTex.dispose();
+      hudBannerTex = nextBanner;
+      hudBannerMat.map = nextBanner;
+      hudBannerMat.needsUpdate = true;
+      hudBanner.visible = Boolean(h.bannerText && h.bannerText.trim().length > 0);
+    };
+
+    updateCardVisualRef.current = (
+      card: ActiveCard | null,
+      g: GameConfig,
+      hiddenFaceDown = false,
+      tintOverride?: string,
+    ) => {
       visualToken++;
       const token = visualToken;
-      const tintHex = card?.accentColor ?? '#FF5422';
+      const tintHex =
+        tintOverride ??
+        card?.accentColor ??
+        (stateRef.current.player === 'p2' ? '#38bdf8' : (g.vfxTheme.primary ?? '#FF5422'));
       slabFaceMat.uniforms.uTint.value.set(tintHex);
+      slabBackMat.uniforms.uTint.value.set(tintHex);
       slabEdgeMat.color.set(tintHex);
       coneMat.color.set(tintHex);
+      depthBackMat.color.set(tintHex);
       rimLight.color.set(tintHex);
 
       emitterTex.dispose();
       emitterTex = makeEmitterRingTexture(tintHex);
       emitterMat.map = emitterTex;
       emitterMat.needsUpdate = true;
+
+      if (hiddenFaceDown) {
+        clearLoadedModel();
+        applyCardFallbackCascade(card, g, tintHex, token, true);
+        return;
+      }
 
       const modelUrl = card?.model3d?.url?.trim() ?? '';
       if (modelUrl) {
@@ -1194,6 +2569,12 @@ export function HologramStage({
     };
 
     let currentRotZ = 0;
+    let currentOppRotZ = 0;
+    let currentFlipY = 0;
+    let currentInspectZ = 0;
+    let currentClashMix = 0;
+    let smoothHeadX = 0;
+    let smoothHeadY = 0;
     let rafId = 0;
     let prev = performance.now();
     const animate = (now: number) => {
@@ -1203,21 +2584,58 @@ export function HologramStage({
       prev = now;
       const t = now * 0.001;
 
+      const targetHead = stateRef.current.headOffset ?? { x: 0, y: 0 };
+      smoothHeadX += (targetHead.x - smoothHeadX) * Math.min(1, dt * 12);
+      smoothHeadY += (targetHead.y - smoothHeadY) * Math.min(1, dt * 12);
+
+      const flipped = Boolean(stateRef.current.cardFlipped);
+      currentFlipY += ((flipped ? Math.PI : 0) - currentFlipY) * Math.min(1, dt * 9);
+      currentInspectZ += ((flipped ? 0.34 : 0) - currentInspectZ) * Math.min(1, dt * 9);
+
       applyCameraSide(stateRef.current.player, stateRef.current.headOffset);
       if (mixer) mixer.update(dt);
 
       slabFaceMat.uniforms.uTime.value = t;
+      slabBackMat.uniforms.uTime.value = t;
       vortexMat.uniforms.uTime.value = t;
       waveMat.uniforms.uTime.value = t;
       lanceMat.uniforms.uTime.value = t;
 
       emitterRing.rotation.z = t * 0.28;
       innerRing.rotation.z = -t * 0.55;
+      const dirSign = stateRef.current.player === 'p1' ? 1 : -1;
+      const depthDir = -dirSign;
+      depthBackRing.position.z = depthDir * 1.05;
+      depthBackRing.rotation.z = t * 0.14;
+      depthInnerRing.position.z = depthDir * 1.65;
+      depthInnerRing.rotation.z = -t * 0.22;
       const baseRotY = stateRef.current.player === 'p2' ? Math.PI : 0;
 
-      // Smooth 90° rotation when card is switched to Defense / Blocking position
-      const targetRotZ = stateRef.current.cardPosition === 'defense' ? Math.PI / 2 : 0;
+      // Smooth 90° rotation when card is switched to Defense / Blocking / Tapped position
+      const targetRotZ =
+        stateRef.current.cardPosition === 'defense' || stateRef.current.tapped ? Math.PI / 2 : 0;
       currentRotZ += (targetRotZ - currentRotZ) * Math.min(1, dt * 10);
+
+      // Update minimal 3D field slot pips
+      const pips = stateRef.current.fieldPips ?? [];
+      for (let i = 0; i < pipMeshes.length; i++) {
+        const pm = pipMeshes[i];
+        const info = pips[i];
+        if (!info || pips.length <= 1) {
+          pm.visible = false;
+          continue;
+        }
+        pm.visible = true;
+        const spread = Math.min(2.6, (pips.length - 1) * 0.42);
+        const fx = -spread / 2 + (pips.length > 1 ? (i / (pips.length - 1)) * spread : 0);
+        pm.position.set(fx * dirSign, -1.42 + (info.backrow ? 0.14 : 0), depthDir * (info.backrow ? 0.55 : 0.25));
+        pm.rotation.set(0, t * 0.8 + i * 0.4, info.tapped ? Math.PI / 4 : 0);
+        pm.scale.setScalar(info.active ? 1.35 : 0.85);
+        pipMats[i].color.set(
+          info.active ? '#FF5422' : info.faceDown ? '#A8A296' : info.backrow ? '#E5A93B' : '#38BDF8',
+        );
+        pipMats[i].opacity = info.active ? 0.95 : 0.55;
+      }
 
       let cardScale = 1.0;
       let lungeZ = 0.0;
@@ -1312,28 +2730,237 @@ export function HologramStage({
 
         if (k >= 1) {
           activeVfx = null;
-          innerRing.position.y = -1.25;
+          innerRing.position.y = -1.29;
           innerRing.scale.setScalar(1.0);
           coneMat.opacity = 0.08;
+          coneMat.color.copy(slabEdgeMat.color);
         }
       } else {
         coneMat.opacity = 0.07 + Math.sin(t * 1.6) * 0.02;
       }
 
+      const isVictoryMenu = stateRef.current.menuVisual?.icon === 'victory';
+      const particleSpeedMult = stateRef.current.phase === 'SCANNING' ? 3.5 : isVictoryMenu ? 2.2 : 1;
+      pMat.color.set(isVictoryMenu ? '#F5C542' : '#F5F2EA');
+      pMat.opacity = isVictoryMenu ? 0.92 : 0.72;
       const attr = pGeo.getAttribute('position') as THREE.BufferAttribute;
       for (let i = 0; i < particleCount; i++) {
-        let y = attr.getY(i) + pSpeeds[i] * (stateRef.current.phase === 'SCANNING' ? 3.5 : 1);
-        if (y > 1.75) y = -1.25;
+        let y = attr.getY(i) + pSpeeds[i] * particleSpeedMult;
+        if (y > 1.45) y = -1.28;
         const rad = pBaseRadii[i] + burstSpread;
         const ang = pAngles[i] + t * 0.25;
         attr.setXYZ(i, Math.cos(ang) * rad, y, Math.sin(ang) * rad);
       }
       attr.needsUpdate = true;
 
+      // Low-LP Danger Heartbeat (<= 25% HP calm double-pulse crimson glow on depth ring)
+      const hd = stateRef.current.hudData;
+      const showScoresForPulse = stateRef.current.showScoreHud !== false;
+      const maxLp = Math.max(1, hd?.maxLife ?? 1);
+      const isLowLp = showScoresForPulse && hd && hd.youLife > 0 && hd.youLife / maxLp <= 0.25;
+      if (isLowLp) {
+        const beatPhase = (t * 0.92) % 1;
+        const pulse1 = Math.exp(-Math.pow((beatPhase - 0.14) / 0.06, 2));
+        const pulse2 = 0.75 * Math.exp(-Math.pow((beatPhase - 0.31) / 0.07, 2));
+        const hb = Math.min(1, pulse1 + pulse2);
+        depthBackMat.color.set('#EF4444');
+        depthBackMat.opacity = 0.24 + hb * 0.42;
+        emitterMat.opacity = 0.78 + hb * 0.22;
+      } else {
+        depthBackMat.opacity = 0.28;
+        emitterMat.opacity = 0.92;
+      }
+
       slabFaceMat.uniforms.uPulse.value = pulse;
-      cardGroup.scale.setScalar(cardScale);
-      cardGroup.position.set(0, 0.28 + Math.sin(t * 2.0) * 0.09, lungeZ);
-      cardGroup.rotation.set(0, baseRotY + Math.sin(t * 0.85) * 0.1, currentRotZ);
+      slabBackMat.uniforms.uPulse.value = pulse * 0.35;
+      clashOppFaceMat.uniforms.uTime.value = t;
+      const clash = stateRef.current.clashPreview;
+      currentClashMix += ((clash ? 1 : 0) - currentClashMix) * Math.min(1, dt * 9);
+      const clashScale = 1 - currentClashMix * 0.16;
+      cardGroup.scale.setScalar(cardScale * clashScale);
+      cardGroup.position.set(
+        -dirSign * 1.18 * currentClashMix,
+        0.08 + Math.sin(t * 2.0) * (flipped ? 0.025 : 0.055),
+        lungeZ + dirSign * currentInspectZ,
+      );
+      const cardTrackY = stateRef.current.headOffset
+        ? smoothHeadX * 0.14
+        : Math.sin(t * 0.85) * 0.08;
+      const cardTrackX = stateRef.current.headOffset ? -smoothHeadY * 0.08 : 0;
+      cardGroup.rotation.set(
+        cardTrackX,
+        baseRotY + currentFlipY + cardTrackY + 0.18 * currentClashMix * dirSign,
+        flipped ? 0 : currentRotZ,
+      );
+
+      if (clashOppGroup.visible) {
+        const oppTargetZ = clash?.oppPosition === 'defense' ? Math.PI / 2 : 0;
+        currentOppRotZ += (oppTargetZ - currentOppRotZ) * Math.min(1, dt * 10);
+        clashOppGroup.scale.setScalar(0.84 * currentClashMix);
+        clashOppGroup.position.set(
+          dirSign * 1.18 * currentClashMix,
+          0.08 + Math.sin(t * 2.0 + 1.2) * 0.05,
+          0,
+        );
+        clashOppGroup.rotation.set(
+          cardTrackX,
+          baseRotY + cardTrackY - 0.18 * currentClashMix * dirSign,
+          currentOppRotZ,
+        );
+      }
+
+      if (activeRollAnim) {
+        activeRollAnim.elapsed += dt;
+        const spinT = Math.min(1, activeRollAnim.elapsed / activeRollAnim.duration);
+        const ease = 1 - Math.pow(1 - spinT, 3);
+        const spinRem = 1 - ease;
+        rollGroup.position.set(0, 0.34 + Math.sin(spinT * Math.PI) * 0.55, dirSign * 0.95);
+        rollGroup.rotation.set(
+          spinRem * Math.PI * 6,
+          baseRotY + spinRem * Math.PI * 8 + (activeRollAnim.kind === 'coin' ? 0 : t * 0.5),
+          spinRem * Math.PI * 2,
+        );
+        if (activeRollAnim.elapsed >= activeRollAnim.hold) {
+          activeRollAnim = null;
+          rollGroup.visible = false;
+        }
+      }
+
+      // True 3D foreground score numerals responding to viewer parallax position & orientation
+      const hMode: HudParallaxMode = stateRef.current.hudParallaxMode ?? 'track';
+      const orientGain = hMode === 'track' ? 1.0 : 0.0;
+      const posGain = hMode === 'track' ? 1.0 : 0.0;
+      const cant = hMode === 'flat' ? 0.0 : 0.28;
+      const floatYou = Math.sin(t * 1.45) * 0.048;
+      const floatOpp = Math.sin(t * 1.45 + 1.4) * 0.048;
+      const scoreX = 2.56 + 0.58 * currentClashMix;
+      const scoreZ = dirSign * (0.74 + (1 - Math.abs(smoothHeadX)) * 0.07 * posGain);
+
+      hudScoreYou.position.set(
+        -dirSign * scoreX + smoothHeadX * dirSign * 0.24 * posGain,
+        0.08 + floatYou + smoothHeadY * 0.09 * posGain,
+        scoreZ,
+      );
+      hudScoreYou.rotation.set(
+        -smoothHeadY * 0.14 * orientGain,
+        baseRotY + cant + smoothHeadX * 0.26 * orientGain,
+        0,
+      );
+
+      hudScoreOpp.position.set(
+        dirSign * scoreX + smoothHeadX * dirSign * 0.24 * posGain,
+        0.08 + floatOpp + smoothHeadY * 0.09 * posGain,
+        scoreZ,
+      );
+      hudScoreOpp.rotation.set(
+        -smoothHeadY * 0.14 * orientGain,
+        baseRotY - cant + smoothHeadX * 0.26 * orientGain,
+        0,
+      );
+
+      const showMenu = Boolean(stateRef.current.menuVisual);
+      const showScores = stateRef.current.showScoreHud !== false;
+      hudScoreYou.visible = showScores;
+      hudScoreOpp.visible = showScores;
+      if (showMenu) {
+        cardGroup.visible = false;
+        clashOppGroup.visible = false;
+        menuPanelMesh.visible = true;
+        let swooshX = 0;
+        let swooshYaw = 0;
+        if (menuSwoosh) {
+          menuSwoosh.elapsed += dt;
+          const k = Math.min(1, menuSwoosh.elapsed / menuSwoosh.duration);
+          const rem = 1 - k;
+          const damped = rem * rem;
+          swooshX = menuSwoosh.dir * 0.42 * damped * dirSign;
+          swooshYaw = -menuSwoosh.dir * 0.28 * damped;
+          if (k >= 1) menuSwoosh = null;
+        }
+        menuPanelMesh.position.set(
+          smoothHeadX * dirSign * 0.14 * posGain + swooshX,
+          0.26 + Math.sin(t * 1.55) * 0.04 + smoothHeadY * 0.07 * posGain,
+          dirSign * 0.34,
+        );
+        menuPanelMesh.rotation.set(
+          -smoothHeadY * 0.10 * orientGain,
+          baseRotY + smoothHeadX * 0.18 * orientGain + swooshYaw,
+          0,
+        );
+      } else {
+        menuPanelMesh.visible = false;
+        cardGroup.visible = true;
+      }
+
+      // Anime-style rolling 3D LP counter (0.55 s eased roll + throttled ~22fps redraw + 65ms Duel-Disk tick)
+      const isRolling = dispYouLife !== targetYouLife || dispOppLife !== targetOppLife;
+      if (isRolling) {
+        const rollDurationMs = 550;
+        const rk = Math.min(1, (now - rollStartMs) / rollDurationMs);
+        const eased = 1 - Math.pow(1 - rk, 3);
+        const prevYou = dispYouLife;
+        const prevOpp = dispOppLife;
+        dispYouLife = rollFromYou + (targetYouLife - rollFromYou) * eased;
+        dispOppLife = rollFromOpp + (targetOppLife - rollFromOpp) * eased;
+
+        const arrived = rk >= 1 || (Math.abs(targetYouLife - dispYouLife) < 1 && Math.abs(targetOppLife - dispOppLife) < 1);
+        if (arrived) {
+          dispYouLife = targetYouLife;
+          dispOppLife = targetOppLife;
+          redrawScoreTextures(Math.round(dispYouLife), Math.round(dispOppLife));
+          lastHudRedrawMs = now;
+        } else if (now - lastHudRedrawMs >= 45) {
+          redrawScoreTextures(Math.round(dispYouLife), Math.round(dispOppLife));
+          lastHudRedrawMs = now;
+        }
+
+        if (now - lastRollTickMs >= 65) {
+          const youMoving = Math.abs(targetYouLife - prevYou) >= 1;
+          const pos = youMoving ? targetYouLife > prevYou : targetOppLife > prevOpp;
+          playLpRollTick(pos);
+          lastRollTickMs = now;
+        }
+      }
+
+      if (dmgPopupAnim) {
+        dmgPopupAnim.elapsed += dt;
+        const k = Math.min(1, dmgPopupAnim.elapsed / dmgPopupAnim.duration);
+        const easeOut = 1 - Math.pow(1 - k, 3);
+        const popScale =
+          k < 0.18 ? 0.68 + (k / 0.18) * 0.36 : k < 0.38 ? 1.04 - ((k - 0.18) / 0.20) * 0.14 : 0.90;
+        const fadeOut = k > 0.65 ? Math.max(0, 1 - (k - 0.65) / 0.35) : 1.0;
+        const sideSign = dmgPopupAnim.side === 'you' ? -1 : 1;
+        dmgPopupMesh.visible = !showMenu;
+        dmgPopupMesh.scale.setScalar(popScale);
+        dmgPopupMesh.position.set(
+          dirSign * sideSign * 2.35 + smoothHeadX * dirSign * 0.18 * posGain,
+          0.12 + easeOut * 0.62 + smoothHeadY * 0.06 * posGain,
+          dirSign * 0.92,
+        );
+        dmgPopupMesh.rotation.set(
+          -smoothHeadY * 0.12 * orientGain,
+          baseRotY + smoothHeadX * 0.20 * orientGain,
+          0,
+        );
+        dmgPopupMat.opacity = fadeOut;
+        if (k >= 1) {
+          dmgPopupAnim = null;
+          dmgPopupMesh.visible = false;
+          dmgPopupMat.opacity = 0;
+        }
+      }
+
+      hudBanner.visible = Boolean(stateRef.current.hudData?.bannerText?.trim()) && !showMenu;
+      hudBanner.position.set(
+        smoothHeadX * dirSign * 0.08 * posGain,
+        1.62 + smoothHeadY * 0.05 * posGain,
+        dirSign * 0.44,
+      );
+      hudBanner.rotation.set(
+        (hMode === 'flat' ? 0.0 : 0.08) - smoothHeadY * 0.10 * orientGain,
+        baseRotY + smoothHeadX * 0.14 * orientGain,
+        0,
+      );
 
       renderer.render(scene, camera);
     };
@@ -1350,9 +2977,30 @@ export function HologramStage({
       window.removeEventListener('resize', onResize);
       clearLoadedModel();
       currentCardTex.dispose();
+      currentBackTex.dispose();
+      hudScoreYouTex.dispose();
+      hudScoreOppTex.dispose();
+      hudBannerTex.dispose();
+      hudScoreGeo.dispose();
+      hudBannerGeo.dispose();
+      pipGeo.dispose();
+      pipMats.forEach((m) => m.dispose());
+      hudScoreYouMat.dispose();
+      hudScoreOppMat.dispose();
+      hudBannerMat.dispose();
+      dmgPopupTex.dispose();
+      dmgPopupGeo.dispose();
+      dmgPopupMat.dispose();
+      menuPanelTex.dispose();
+      menuPanelGeo.dispose();
+      menuPanelMat.dispose();
       emitterTex.dispose();
       emitterGeo.dispose();
       innerGeo.dispose();
+      depthBackGeo.dispose();
+      depthBackMat.dispose();
+      depthInnerGeo.dispose();
+      depthInnerMat.dispose();
       coneGeo.dispose();
       vortexGeo.dispose();
       vortexMat.dispose();
@@ -1361,7 +3009,10 @@ export function HologramStage({
       slabGeo.dispose();
       slabEdgeMat.dispose();
       slabFaceMat.dispose();
+      slabBackMat.dispose();
       pGeo.dispose();
+      particleSpriteTex.dispose();
+      pMat.dispose();
       lanceGeo.dispose();
       lanceMat.dispose();
       slashGeo.dispose();
@@ -1372,6 +3023,15 @@ export function HologramStage({
       hexDomeMat.dispose();
       ringPulseGeo.dispose();
       ringPulseMat.dispose();
+      clashOppTex.dispose();
+      clashOppEdgeMat.dispose();
+      clashOppFaceMat.dispose();
+      coinGeo.dispose();
+      coinMat.dispose();
+      dieGeo.dispose();
+      dieMat.dispose();
+      dieWire.geometry.dispose();
+      (dieWire.material as THREE.Material).dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
@@ -1382,8 +3042,28 @@ export function HologramStage({
   }, []);
 
   useEffect(() => {
-    updateCardVisualRef.current?.(activeCard, game);
-  }, [activeCard, game]);
+    updateCardVisualRef.current?.(activeCard, game, faceDown, scopeTintHex);
+  }, [activeCard, game, faceDown, scopeTintHex]);
+
+  useEffect(() => {
+    updateCardBackRef.current?.(activeCard, game, inspectScroll, faceDown, statMods);
+  }, [activeCard, game, inspectScroll, faceDown, statMods]);
+
+  useEffect(() => {
+    updateClashOppRef.current?.(clashPreview ?? null, game);
+  }, [clashPreview, game]);
+
+  useEffect(() => {
+    if (utilityRoll) triggerRollRef.current?.(utilityRoll);
+  }, [utilityRoll]);
+
+  useEffect(() => {
+    updateMenuVisualRef.current?.(menuVisual ?? null);
+  }, [menuVisual]);
+
+  useEffect(() => {
+    updateHudVisualRef.current?.(hudData);
+  }, [hudData]);
 
   useEffect(() => {
     if (vfxEvent) triggerVfxRef.current?.(vfxEvent);

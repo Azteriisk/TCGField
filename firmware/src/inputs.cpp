@@ -11,12 +11,12 @@ static const int8_t QUAD_TABLE[16] = {
 };
 
 void DuelInputs::begin() {
-  buttons_[0] = { PIN_SW_P1_ACTION, 0, "attack",    "activate" };
-  buttons_[1] = { PIN_SW_P1_PHASE,  0, "next_step", "scan" };
-  buttons_[2] = { PIN_ENC_P1_SW,    0, "defend",    "end_turn" };
-  buttons_[3] = { PIN_SW_P2_ACTION, 1, "attack",    "activate" };
-  buttons_[4] = { PIN_SW_P2_PHASE,  1, "next_step", "scan" };
-  buttons_[5] = { PIN_ENC_P2_SW,    1, "defend",    "end_turn" };
+  buttons_[0] = { PIN_SW_P1_ACTION, 0, "attack",    "defend" };
+  buttons_[1] = { PIN_SW_P1_PHASE,  0, "next_step", "end_turn" };
+  buttons_[2] = { PIN_ENC_P1_SW,    0, "flip",      "cycle_scope" };
+  buttons_[3] = { PIN_SW_P2_ACTION, 1, "attack",    "defend" };
+  buttons_[4] = { PIN_SW_P2_PHASE,  1, "next_step", "end_turn" };
+  buttons_[5] = { PIN_ENC_P2_SW,    1, "flip",      "cycle_scope" };
 
   for (auto& b : buttons_) {
     pinMode(b.pin, INPUT_PULLUP);

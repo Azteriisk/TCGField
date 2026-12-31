@@ -335,3 +335,172 @@ export const playSummon = () => playSfxPreset('synth-chime');
 export const playAttack = () => playSfxPreset('heavy-impact');
 export const playCounter = () => playSfxPreset('shield-bell');
 export const playScanShutter = () => playSfxPreset('shutter-click');
+
+/** Ultra-crisp 8 ms mechanical EC11 rotary encoder detent click */
+export function playDialTick(): void {
+  const ctx = getCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+
+  noiseBurst(ctx, 0.008, 3600, 2.2, 0.065);
+
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(2400, now);
+  osc.frequency.exponentialRampToValueAtTime(1100, now + 0.009);
+  gain.gain.setValueAtTime(0.055, now);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.011);
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + 0.014);
+}
+
+/** Soft airy swoosh for 180° 3D card flips */
+export function playCardFlip(): void {
+  const ctx = getCtx();
+  if (!ctx) return;
+  const durationS = 0.13;
+  const len = Math.max(1, Math.floor(ctx.sampleRate * durationS));
+  const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+
+  const src = ctx.createBufferSource();
+  src.buffer = buffer;
+
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.Q.value = 1.4;
+  const now = ctx.currentTime;
+  filter.frequency.setValueAtTime(520, now);
+  filter.frequency.exponentialRampToValueAtTime(1650, now + 0.055);
+  filter.frequency.exponentialRampToValueAtTime(700, now + durationS);
+
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, now);
+  gain.gain.linearRampToValueAtTime(0.11, now + 0.035);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + durationS);
+
+  src.connect(filter);
+  filter.connect(gain);
+  gain.connect(ctx.destination);
+  src.start(now);
+}
+
+/** Bright metallic clink + shimmer overtone for coin flips & dice rolls */
+export function playCoinSpin(): void {
+  const ctx = getCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+
+  for (const [freq, peak, dur] of [
+    [1850, 0.085, 0.24],
+    [2780, 0.055, 0.34],
+    [4120, 0.028, 0.22],
+  ] as const) {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, now);
+    osc.frequency.exponentialRampToValueAtTime(freq * 1.015, now + dur);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(peak, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  }
+}
+
+/** Dramatic low-mid dual-tone lock-on when opening Side-by-Side 3D Duel Clash Preview */
+export function playClashLock(): void {
+  const ctx = getCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+
+  for (const [start, freq, type] of [
+    [0, 220, 'sawtooth'],
+    [0.06, 330, 'triangle'],
+  ] as const) {
+    const osc = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now + start);
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1100, now + start);
+    gain.gain.setValueAtTime(0.0001, now + start);
+    gain.gain.linearRampToValueAtTime(0.085, now + start + 0.014);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + start + 0.14);
+    osc.connect(lp);
+    lp.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now + start);
+    osc.stop(now + start + 0.16);
+  }
+}
+
+/** Clean rising triad fanfare when entering Post-Match Victory screen */
+export function playVictoryFanfare(): void {
+  const ctx = getCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+
+  for (const n of [
+    { f: 523.25, t: 0.0, d: 0.24, g: 0.085 },
+    { f: 659.25, t: 0.09, d: 0.28, g: 0.085 },
+    { f: 783.99, t: 0.18, d: 0.36, g: 0.09 },
+    { f: 1046.5, t: 0.28, d: 0.62, g: 0.095 },
+  ]) {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(n.f, now + n.t);
+    gain.gain.setValueAtTime(0.0001, now + n.t);
+    gain.gain.linearRampToValueAtTime(n.g, now + n.t + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + n.t + n.d);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now + n.t);
+    osc.stop(now + n.t + n.d + 0.03);
+  }
+}
+
+/** Subtle low-time warning blip (< 15 s remaining on active timer) */
+export function playTimerTick(): void {
+  const ctx = getCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(980, now);
+  gain.gain.setValueAtTime(0.045, now);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.038);
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + 0.042);
+}
+
+/** Crisp 12 ms Duel-Disk digit tick while 3D LP rolls up/down */
+export function playLpRollTick(positive: boolean): void {
+  const ctx = getCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(positive ? 1180 : 760, now);
+  gain.gain.setValueAtTime(0.045, now);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.012);
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(now);
+  osc.stop(now + 0.015);
+}

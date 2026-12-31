@@ -20,6 +20,7 @@ interface ScanDialogProps {
   game: GameConfig;
   player: PlayerId;
   autoTrigger: boolean;
+  initialAnalysis?: ScanFrameAnalysis | null;
   peerScanResult: PeerScanNotice | null;
   onBeforeBurst: () => void;
   onAfterBurst: () => void;
@@ -34,6 +35,7 @@ export function ScanDialog({
   game,
   player,
   autoTrigger,
+  initialAnalysis = null,
   peerScanResult,
   onBeforeBurst,
   onAfterBurst,
@@ -138,11 +140,13 @@ export function ScanDialog({
   }, [apply45Unwarp, handleAnalysis, onAfterBurst, onBeforeBurst, onScanFlash, scanning]);
 
   useEffect(() => {
-    if (open && autoTrigger && !autoRanRef.current) {
+    if (open && initialAnalysis) {
+      void handleAnalysis(initialAnalysis);
+    } else if (open && autoTrigger && !autoRanRef.current) {
       autoRanRef.current = true;
       void runBurstScan();
     }
-  }, [autoTrigger, open, runBurstScan]);
+  }, [autoTrigger, handleAnalysis, initialAnalysis, open, runBurstScan]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];

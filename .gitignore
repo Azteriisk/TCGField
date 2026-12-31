@@ -13,11 +13,13 @@ cad/__pycache__/
 # Regenerate locally via `cad/duel_bridge.py` or attach zips to GitHub Releases / MakerWorld.
 cad/exports/
 
+# Intermediate Blender video frame sequences (regenerate via cad/renders/build_*.py)
+cad/renders/textures/loop/
+cad/renders/textures/parallax/
+
 # OS / Editor / Environment
 .DS_Store
 Thumbs.db
 *.log
 .env
 .env.*
-
-.vercel

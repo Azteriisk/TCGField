@@ -254,8 +254,16 @@ export async function lookupCard(game: GameConfig, query: string): Promise<Activ
 
   if (game.cardSource.type === 'ygoprodeck') {
     const base = game.cardSource.apiBaseUrl ?? 'https://db.ygoprodeck.com/api/v7/cardinfo.php';
+    const isPasscode = /^\d{5,10}$/.test(trimmed);
     try {
-      const res = await fetch(`${base}?fname=${encodeURIComponent(trimmed)}`);
+      let res = await fetch(
+        isPasscode
+          ? `${base}?id=${encodeURIComponent(trimmed)}`
+          : `${base}?fname=${encodeURIComponent(trimmed)}`,
+      );
+      if (!res.ok && isPasscode) {
+        res = await fetch(`${base}?fname=${encodeURIComponent(trimmed)}`);
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = (await res.json()) as {
         data?: Array<{

@@ -620,6 +620,20 @@ dialog.tcg-dialog::backdrop {
   50% { transform: translateY(5px) rotateZ(90deg) rotateX(4deg); }
 }
 
+/* Soft radial black vignette so stray 3D particles/beams dissolve before the OLED edge */
+.projection-vignette {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse 56% 58% at 50% 50%,
+    rgba(0, 0, 0, 0) 64%,
+    rgba(0, 0, 0, 0.5) 84%,
+    #000000 98%
+  );
+}
+
 .optical-hud {
   position: absolute;
   inset: 0;
@@ -633,8 +647,266 @@ dialog.tcg-dialog::backdrop {
   transition: padding-bottom 180ms ease;
 }
 
+/* Borderless diegetic orbital layout — zero corner boxes, zero screen-frame silhouette */
+/* Keep legacy 2D DOM telemetry accessible for screen readers / automation while 3D Three.js renders all visuals */
+.optical-hud.sr-only-hud {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.optical-hud.diegetic {
+  display: grid;
+  grid-template-columns: minmax(150px, 1fr) minmax(240px, 34%) minmax(150px, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-areas:
+    '.     crown .'
+    'you   stage opp';
+  align-items: center;
+  column-gap: clamp(1rem, 2.4vw, 2.2rem);
+  row-gap: 0.45rem;
+  padding-block: clamp(0.7rem, 2.8%, 1.3rem) clamp(1.2rem, 5%, 2rem);
+  padding-inline: clamp(3rem, 13%, 11rem);
+}
+
 .arena.controls-open-flat .optical-hud {
   padding-bottom: max(124px, calc(114px + env(safe-area-inset-bottom)));
+}
+
+.holo-crown {
+  grid-area: crown;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2rem;
+  text-align: center;
+  text-shadow: 0 0 12px rgba(0, 0, 0, 0.95);
+}
+
+.holo-turn-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-family: var(--font-mono);
+  font-size: clamp(0.66rem, 0.56rem + 0.35vw, 0.85rem);
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(242, 239, 233, 0.68);
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.holo-turn-line.your-turn {
+  color: var(--hud-bone);
+}
+
+.holo-dot {
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 50%;
+  background: rgba(242, 239, 233, 0.42);
+  flex-shrink: 0;
+}
+
+.holo-turn-line.your-turn .holo-dot {
+  background: var(--hud-live);
+  box-shadow: 0 0 8px rgba(47, 194, 123, 0.9);
+}
+
+.holo-phase-inline.scanning {
+  color: var(--hud-live);
+}
+
+.holo-phase-inline.attacking {
+  color: var(--hud-signal);
+}
+
+.holo-whisper {
+  max-inline-size: 46ch;
+  font-family: var(--font-mono);
+  font-size: clamp(0.62rem, 0.54rem + 0.25vw, 0.78rem);
+  line-height: 1.3;
+  letter-spacing: 0.04em;
+  color: rgba(229, 169, 59, 0.92);
+  overflow: clip;
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+  -webkit-box-orient: vertical;
+  text-wrap: balance;
+}
+
+.holo-victory {
+  font-family: var(--font-mono);
+  font-size: clamp(0.76rem, 0.64rem + 0.45vw, 1.05rem);
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--hud-signal);
+  text-shadow: 0 0 14px rgba(255, 84, 34, 0.65);
+}
+
+.holo-stage-spacer {
+  grid-area: stage;
+}
+
+.holo-wing {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.32rem;
+  min-inline-size: 0;
+  padding-block-start: 18%;
+  text-shadow: 0 0 14px rgba(0, 0, 0, 0.95);
+}
+
+.holo-wing.wing-you {
+  grid-area: you;
+  align-items: flex-end;
+  text-align: right;
+}
+
+.holo-wing.wing-opp {
+  grid-area: opp;
+  align-items: flex-start;
+  text-align: left;
+}
+
+.holo-eyebrow {
+  font-family: var(--font-mono);
+  font-size: clamp(0.62rem, 0.55rem + 0.25vw, 0.78rem);
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(163, 157, 146, 0.82);
+  line-height: 1.2;
+}
+
+.holo-life-row {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+}
+
+.holo-life-val {
+  font-family: var(--font-mono);
+  font-size: clamp(1.9rem, 1.3rem + 2.2vw, 3.3rem);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 0.98;
+  color: var(--hud-bone);
+  text-shadow: 0 0 18px rgba(242, 239, 233, 0.28), 0 0 10px rgba(0, 0, 0, 0.95);
+}
+
+.holo-life-val.pop {
+  animation: life-pop 220ms ease-out;
+}
+
+.holo-rule {
+  inline-size: 36px;
+  block-size: 1.5px;
+  background: rgba(242, 239, 233, 0.35);
+  margin-block: 0.15rem 0.2rem;
+}
+
+.holo-rule.active-you {
+  background: var(--hud-signal);
+  box-shadow: 0 0 10px rgba(255, 84, 34, 0.8);
+}
+
+.holo-rule.active-opp {
+  background: var(--hud-amber);
+  box-shadow: 0 0 10px rgba(229, 169, 59, 0.8);
+}
+
+.holo-card-info {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.18rem;
+  max-inline-size: 24ch;
+}
+
+.holo-card-info.opp {
+  align-items: flex-start;
+}
+
+.holo-card-title {
+  font-family: var(--font-display);
+  font-size: clamp(0.86rem, 0.72rem + 0.45vw, 1.18rem);
+  font-weight: 700;
+  line-height: 1.18;
+  color: var(--hud-bone);
+  text-wrap: balance;
+}
+
+.holo-stat-line {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.2rem 0.55rem;
+  font-family: var(--font-mono);
+  font-size: clamp(0.66rem, 0.58rem + 0.28vw, 0.82rem);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  color: var(--hud-amber);
+}
+
+.holo-stat-line.opp {
+  justify-content: flex-start;
+}
+
+.holo-stat-item {
+  white-space: nowrap;
+}
+
+.holo-stat-item:not(:first-child)::before {
+  content: '· ';
+  color: rgba(163, 157, 146, 0.55);
+}
+
+.holo-stat-item em {
+  font-style: normal;
+  color: rgba(163, 157, 146, 0.82);
+}
+
+.holo-stat-item.accent {
+  color: var(--hud-signal);
+  font-weight: 600;
+}
+
+.holo-card-effect {
+  font-family: var(--font-display);
+  font-size: clamp(0.64rem, 0.58rem + 0.2vw, 0.76rem);
+  line-height: 1.3;
+  color: rgba(242, 239, 233, 0.74);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: clip;
+  text-wrap: pretty;
+}
+
+.holo-card-effect.muted {
+  color: rgba(163, 157, 146, 0.78);
+}
+
+@media (max-width: 720px) {
+  .optical-hud.diegetic {
+    grid-template-columns: minmax(110px, 1fr) minmax(170px, 38%) minmax(110px, 1fr);
+    padding-inline: clamp(1rem, 8%, 3.5rem);
+  }
 }
 
 .hud-top {
@@ -1024,6 +1296,54 @@ dialog.tcg-dialog::backdrop {
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
+}
+
+.field-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding-block: 2px;
+}
+
+.slot-chip {
+  border: 1px solid rgba(242, 239, 233, 0.24);
+  background: rgba(18, 18, 17, 0.85);
+  color: #f2efe9;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.slot-chip.selected {
+  border-color: #ff5422;
+  color: #ff5422;
+}
+
+.slot-chip.facedown {
+  border-style: dashed;
+  color: #e5a93b;
+}
+
+.slot-chip.opp {
+  border-color: rgba(56, 189, 248, 0.35);
+  color: #93c5fd;
+}
+
+.slot-chip.targeted {
+  border-color: #ff5422;
+  background: rgba(255, 84, 34, 0.2);
+  color: #ffffff;
+}
+
+.slot-sep {
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  color: rgba(242, 239, 233, 0.45);
+  padding-inline: 2px;
 }
 
 .rule-prompt-bar {
@@ -1939,5 +2259,221 @@ dialog.tcg-dialog::backdrop {
 @supports not (accent-color: var(--signal)) {
   .check-inline input[type='checkbox'] {
     outline: 1.5px solid var(--ink);
+  }
+}
+
+/* ============================================================================
+ * Card Input Method Radio Grid (Setup) + NFC Tag Station + Glass Scan Guide
+ * ============================================================================ */
+.input-method-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.input-method-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.input-method-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 54px;
+  padding: 10px 12px;
+  background: var(--recess);
+  border: 1.5px solid var(--rule);
+  border-radius: 3px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.input-method-card:hover {
+  border-color: var(--border-hard);
+}
+
+.input-method-card:has(input:checked) {
+  border-color: var(--signal);
+  background: rgba(255, 84, 34, 0.10);
+}
+
+.input-method-card input[type='radio'] {
+  margin-top: 2px;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--signal);
+  flex: 0 0 auto;
+}
+
+.input-method-card:has(input:focus-visible) {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+
+.input-method-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.input-method-title {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.2;
+}
+
+.input-method-sub {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--ink-muted);
+  line-height: 1.3;
+}
+
+.input-method-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--input-bg);
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--brass);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+}
+
+.nfc-status-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 9px 12px;
+  background: var(--input-bg);
+  border: 1px solid var(--rule);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--ink);
+}
+
+.nfc-station-drawer {
+  border-color: var(--brass);
+}
+
+/* Post-interaction validation feedback (Modern Web Guidance :user-invalid) */
+.field-error-msg {
+  display: none;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--danger);
+}
+
+:is(input:user-invalid, input.user-invalid-fallback) {
+  border-color: var(--danger);
+}
+
+:is(input:user-invalid, input.user-invalid-fallback) ~ .field-error-msg,
+.stack:has(input:user-invalid) > .field-error-msg {
+  display: block;
+}
+
+/* Projected 45° Glass Visual Scan Alignment Guide (for non-NFC optical scanning) */
+.glass-scan-guide {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.glass-scan-frame {
+  position: relative;
+  height: min(62%, 340px);
+  aspect-ratio: 63 / 88;
+  overflow: hidden;
+  border: 1px dashed rgba(56, 189, 248, 0.34);
+  transition: border-color 180ms ease;
+}
+
+.glass-scan-guide.scanning .glass-scan-frame {
+  border-color: rgba(47, 194, 123, 0.85);
+}
+
+.gs-corner {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border: 3px solid #38bdf8;
+}
+
+.glass-scan-guide.scanning .gs-corner {
+  border-color: #2fc27b;
+}
+
+.gs-tl { top: 0; left: 0; border-right: 0; border-bottom: 0; }
+.gs-tr { top: 0; right: 0; border-left: 0; border-bottom: 0; }
+.gs-bl { bottom: 0; left: 0; border-right: 0; border-top: 0; }
+.gs-br { bottom: 0; right: 0; border-left: 0; border-top: 0; }
+
+.gs-sweep-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+  background: #2fc27b;
+  box-shadow: 0 0 18px #2fc27b, 0 0 6px #ffffff;
+  animation: gsSweep 0.9s ease-in-out infinite alternate;
+}
+
+@keyframes gsSweep {
+  from { transform: translateY(0); }
+  to { transform: translateY(min(62vh, 336px)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gs-sweep-line {
+    animation: none;
+    top: 50%;
+  }
+}
+
+.gs-caption {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  background: rgba(0, 0, 0, 0.82);
+  color: #38bdf8;
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+
+.glass-scan-guide.scanning .gs-caption {
+  color: #2fc27b;
+}
+
+/* Primary-mode highlight on upright arena dock */
+.dock-btn.mode-primary {
+  border-color: #38bdf8;
+  color: #38bdf8;
+}
+
+@media (max-width: 560px) {
+  .input-method-grid {
+    grid-template-columns: 1fr;
   }
 }

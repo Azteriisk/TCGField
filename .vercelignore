@@ -1,0 +1,12 @@
+cad/
+docs/
+firmware/
+makerworld/
+app/node_modules/
+app/dist/
+*.mp4
+*.blend
+*.blend1
+*.stl
+*.step
+*.3mf

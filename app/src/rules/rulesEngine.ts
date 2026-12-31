@@ -1,16 +1,23 @@
 import type {
   ActiveCard,
   CardMechanics,
+  CardPosition,
   DuelState,
+  FieldCard,
+  FieldZoneId,
   GameConfig,
   MatchLogEntry,
   ParsedAttackOption,
+  PendingReaction,
   PlayerId,
+  StatusCondition,
   TurnStep,
 } from '../types';
 
 let logIdSeq = 1;
 let promptIdSeq = 1;
+let slotIdSeq = 1;
+let reactionIdSeq = 1;
 
 const TURN_STEPS: TurnStep[] = ['DRAW', 'MAIN', 'BATTLE', 'END'];
 
@@ -64,6 +71,90 @@ export function detectWinner(
   return null;
 }
 
+function opponentOf(p: PlayerId): PlayerId {
+  return p === 'p1' ? 'p2' : 'p1';
+}
+
+function toNumber(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (typeof val === 'string') {
+    const m = val.match(/-?\d+/);
+    if (m) return Number(m[0]);
+  }
+  return null;
+}
+
+function ensureField(state: DuelState): Record<PlayerId, FieldCard[]> {
+  if (state.field) {
+    return {
+      p1: (state.field.p1 ?? []).map((fc) => ({ ...fc, card: { ...fc.card } })),
+      p2: (state.field.p2 ?? []).map((fc) => ({ ...fc, card: { ...fc.card } })),
+    };
+  }
+  const out: Record<PlayerId, FieldCard[]> = { p1: [], p2: [] };
+  for (const p of ['p1', 'p2'] as const) {
+    const c = state.activeCard[p];
+    if (c) {
+      out[p].push({
+        instanceId: `legacy-${p}-${slotIdSeq++}`,
+        zone: 'monster',
+        card: c,
+        position: c.position ?? 'attack',
+        tapped: Boolean(c.tapped),
+        summonedOnTurn: state.turnNumber ?? 1,
+        damageTaken: c.damageTaken ?? 0,
+        attachedEnergy: 0,
+        counters: 0,
+        statusCondition: null,
+      });
+    }
+  }
+  return out;
+}
+
+function getSelectedFieldCard(
+  field: Record<PlayerId, FieldCard[]>,
+  selectedSlot: Record<PlayerId, string | null> | undefined,
+  p: PlayerId,
+): FieldCard | null {
+  const list = field[p];
+  if (!list || list.length === 0) return null;
+  const selId = selectedSlot?.[p];
+  if (selId) {
+    const hit = list.find((fc) => fc.instanceId === selId);
+    if (hit) return hit;
+  }
+  const front = list.find((fc) => fc.zone === 'active' || fc.zone === 'monster' || fc.zone === 'battlefield' || fc.zone === 'hand');
+  return front ?? list[0];
+}
+
+export function syncActiveCards(state: DuelState): DuelState {
+  const field = ensureField(state);
+  const sel: Record<PlayerId, string | null> = {
+    p1: state.selectedSlot?.p1 ?? null,
+    p2: state.selectedSlot?.p2 ?? null,
+  };
+  const nextActive: Record<PlayerId, ActiveCard | null> = { p1: null, p2: null };
+  for (const p of ['p1', 'p2'] as const) {
+    const fc = getSelectedFieldCard(field, sel, p);
+    sel[p] = fc?.instanceId ?? null;
+    nextActive[p] = fc
+      ? {
+          ...fc.card,
+          position: fc.position,
+          tapped: fc.tapped,
+          damageTaken: fc.damageTaken,
+        }
+      : null;
+  }
+  return {
+    ...state,
+    field,
+    selectedSlot: sel,
+    activeCard: nextActive,
+  };
+}
+
 function applyDamageTelemetry(
   state: DuelState,
   actor: PlayerId,
@@ -81,9 +172,7 @@ function applyDamageTelemetry(
       const dmg = Math.abs(ch.delta);
       const dealer = opponentOf(ch.player);
       const dealerCard =
-        dealer === actor
-          ? cardName
-          : (state.activeCard[dealer]?.name ?? cardName);
+        dealer === actor ? cardName : (state.activeCard[dealer]?.name ?? cardName);
       damageDealt[dealer] += dmg;
       if (!biggestHit || dmg > biggestHit.amount) {
         biggestHit = { player: dealer, amount: dmg, cardName: dealerCard };
@@ -104,21 +193,9 @@ function pushLog(state: DuelState, actor: PlayerId, summary: string): MatchLogEn
   return [entry, ...(state.actionLog ?? [])].slice(0, 24);
 }
 
-function toNumber(val: unknown): number | null {
-  if (typeof val === 'number' && Number.isFinite(val)) return val;
-  if (typeof val === 'string') {
-    const m = val.match(/-?\d+/);
-    if (m) return Number(m[0]);
-  }
-  return null;
-}
-
-function opponentOf(p: PlayerId): PlayerId {
-  return p === 'p1' ? 'p2' : 'p1';
-}
-
 const KEYWORD_PATTERNS: Array<[string, RegExp]> = [
   ['Flying', /\bflying\b/i],
+  ['Reach', /\breach\b/i],
   ['Trample', /\btrample\b/i],
   ['Lifelink', /\blifelink\b/i],
   ['Deathtouch', /\bdeathtouch\b/i],
@@ -139,8 +216,8 @@ export function extractCardMechanics(gameId: string, card: ActiveCard): CardMech
 
   let cardClass: CardMechanics['cardClass'] = 'custom';
   if (gameId === 'yugioh') {
-    if (typeText.includes('trap')) cardClass = 'trap';
-    else if (typeText.includes('spell')) cardClass = 'spell';
+    if (/\btrap\b/.test(typeText)) cardClass = 'trap';
+    else if (/\bspell\b/.test(typeText)) cardClass = 'spell';
     else cardClass = 'monster';
   } else if (gameId === 'mtg') {
     if (typeText.includes('instant') || typeText.includes('sorcery')) cardClass = 'instant';
@@ -200,55 +277,760 @@ export function extractCardMechanics(gameId: string, card: ActiveCard): CardMech
   return { cardClass, keywords, triggers, attacks };
 }
 
+export function requiredYgoTributes(card: ActiveCard): number {
+  const lvl = toNumber(card.stats.level) ?? 0;
+  if (lvl >= 7) return 2;
+  if (lvl >= 5) return 1;
+  return 0;
+}
+
+export function pokemonPrizeValue(card: ActiveCard): number {
+  const txt = `${card.name} ${card.type ?? ''}`.toLowerCase();
+  if (/\bvmax\b|\btag team\b/.test(txt)) return 3;
+  if (/\bex\b|\bgx\b|\bvstar\b|\b v\b/.test(txt)) return 2;
+  return 1;
+}
+
+// ---------------------------------------------------------------------------
+// Blackjack Hand Evaluation (Exact Soft / Hard Ace Math)
+// ---------------------------------------------------------------------------
+export interface BlackjackScore {
+  total: number;
+  soft: boolean;
+  isBlackjack: boolean;
+  isBust: boolean;
+}
+
+export function evaluateBlackjackHand(cards: ActiveCard[]): BlackjackScore {
+  let total = 0;
+  let aces = 0;
+  for (const c of cards) {
+    const r = String(c.stats.rank ?? '').toUpperCase();
+    if (r === 'A') {
+      aces++;
+      total += 11;
+    } else if (r === 'K' || r === 'Q' || r === 'J' || r === '10') {
+      total += 10;
+    } else {
+      const n = toNumber(r) ?? toNumber(c.stats.value) ?? 0;
+      total += Math.min(10, Math.max(0, n));
+    }
+  }
+  while (total > 21 && aces > 0) {
+    total -= 10;
+    aces--;
+  }
+  return {
+    total,
+    soft: aces > 0,
+    isBlackjack: cards.length === 2 && total === 21,
+    isBust: total > 21,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Strict Logical Per-Seat Display Visibility Resolver
+// ---------------------------------------------------------------------------
+export interface FieldPipInfo {
+  instanceId: string;
+  active: boolean;
+  faceDown?: boolean;
+  backrow?: boolean;
+  tapped?: boolean;
+}
+
+export interface SeatDisplayResult {
+  card: ActiveCard | null;
+  fieldCard: FieldCard | null;
+  faceDown: boolean;
+  position: CardPosition;
+  tapped: boolean;
+  viewingOpponent: boolean;
+  badgeText?: string;
+  fieldPips: FieldPipInfo[];
+}
+
+export function resolveSeatDisplay(
+  state: DuelState,
+  game: GameConfig,
+  seat: PlayerId,
+  localInspectId?: string | null,
+): SeatDisplayResult {
+  const field = ensureField(state);
+  const myList = field[seat];
+  const oppSeat = opponentOf(seat);
+  const oppList = field[oppSeat];
+  const selId = state.selectedSlot?.[seat] ?? null;
+
+  const fieldPips: FieldPipInfo[] = myList.slice(0, 10).map((fc) => ({
+    instanceId: fc.instanceId,
+    active: fc.instanceId === selId || fc.zone === 'active',
+    faceDown: Boolean(fc.faceDown),
+    backrow: fc.zone === 'spell-trap' || fc.zone === 'bench',
+    tapped: Boolean(fc.tapped),
+  }));
+
+  // 1. Active spotlight (e.g. spell/trap activation or combat reveal) — strictly masks opponent's face-down!
+  if (state.spotlight && state.spotlight.expiresAt > Date.now()) {
+    const isHidden = state.spotlight.owner !== seat && Boolean(state.spotlight.faceDown);
+    return {
+      card: isHidden ? { id: 'hidden-card', name: 'Set Card', stats: {}, source: 'custom' } : state.spotlight.card,
+      fieldCard: null,
+      faceDown: isHidden,
+      position: 'attack',
+      tapped: false,
+      viewingOpponent: state.spotlight.owner !== seat,
+      badgeText: state.spotlight.label,
+      fieldPips,
+    };
+  }
+
+  // 2. Manual inspect of a specific opponent card — strictly masks face-down opponent cards!
+  if (localInspectId) {
+    const oppHit = oppList.find((fc) => fc.instanceId === localInspectId);
+    if (oppHit) {
+      const isHidden = Boolean(oppHit.faceDown) || (game.id === 'playing-cards' && state.variant === 'blackjack' && !state.blackjackRevealed);
+      return {
+        card: isHidden ? { id: 'hidden-opp', name: 'Hidden Card', stats: {}, source: 'custom' } : oppHit.card,
+        fieldCard: isHidden ? null : oppHit,
+        faceDown: isHidden,
+        position: oppHit.position,
+        tapped: Boolean(oppHit.tapped),
+        viewingOpponent: true,
+        badgeText: isHidden ? 'HIDDEN' : 'OPP',
+        fieldPips,
+      };
+    }
+    const myHit = myList.find((fc) => fc.instanceId === localInspectId);
+    if (myHit) {
+      return {
+        card: myHit.card,
+        fieldCard: myHit,
+        faceDown: Boolean(myHit.faceDown),
+        position: myHit.position,
+        tapped: Boolean(myHit.tapped),
+        viewingOpponent: false,
+        badgeText: myHit.faceDown ? 'SET' : undefined,
+        fieldPips,
+      };
+    }
+  }
+
+  // 3. Blackjack: show your latest card + live hand total badge
+  if (game.id === 'playing-cards' && state.variant === 'blackjack') {
+    const myHand = myList.filter((fc) => fc.zone === 'hand').map((fc) => fc.card);
+    const score = evaluateBlackjackHand(myHand);
+    const top = myList[myList.length - 1] ?? null;
+    const badge =
+      myHand.length === 0
+        ? undefined
+        : score.isBlackjack
+          ? 'BLACKJACK'
+          : score.isBust
+            ? `BUST ${score.total}`
+            : score.soft
+              ? `SOFT ${score.total}`
+              : `${score.total}`;
+    return {
+      card: top?.card ?? null,
+      fieldCard: top,
+      faceDown: false,
+      position: 'attack',
+      tapped: false,
+      viewingOpponent: false,
+      badgeText: badge,
+      fieldPips,
+    };
+  }
+
+  // 4. Default: your own focused card ONLY (never hijacks opponent's glass when browsing!)
+  const focused = getSelectedFieldCard(field, state.selectedSlot, seat);
+  if (!focused) {
+    return {
+      card: null,
+      fieldCard: null,
+      faceDown: false,
+      position: 'attack',
+      tapped: false,
+      viewingOpponent: false,
+      fieldPips,
+    };
+  }
+
+  let badge: string | undefined;
+  if (focused.faceDown) badge = 'SET';
+  else if (focused.statusCondition) badge = focused.statusCondition.slice(0, 3).toUpperCase();
+  else if ((focused.counters ?? 0) > 0) badge = `+${focused.counters}/+${focused.counters}`;
+  else if (game.id === 'pokemon' && (focused.attachedEnergy ?? 0) > 0) {
+    badge = `⚡${focused.attachedEnergy}`;
+  } else if (game.id === 'playing-cards' && state.variant === 'war' && (state.warPot ?? 0) > 0) {
+    badge = `WAR ${state.warPot}`;
+  }
+
+  return {
+    card: focused.card,
+    fieldCard: focused,
+    faceDown: Boolean(focused.faceDown),
+    position: focused.position,
+    tapped: Boolean(focused.tapped),
+    viewingOpponent: false,
+    badgeText: badge,
+    fieldPips,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Summon / Set / Cast Multi-Card Placement
+// ---------------------------------------------------------------------------
+export interface SummonOptions {
+  faceDown?: boolean;
+  zone?: FieldZoneId;
+  tributeIds?: string[];
+}
+
 export function resolveSummonRule(
   state: DuelState,
   game: GameConfig,
   actor: PlayerId,
   card: ActiveCard,
+  opts: SummonOptions = {},
 ): { next: DuelState; summary: string } {
-  const placed: ActiveCard = {
-    ...card,
-    position: card.position ?? 'attack',
-    tapped: false,
-    damageTaken: 0,
-    usedEffectThisTurn: false,
+  const field = ensureField(state);
+  const nextGrave: Record<PlayerId, ActiveCard[]> = {
+    p1: [...(state.graveyard?.p1 ?? [])],
+    p2: [...(state.graveyard?.p2 ?? [])],
   };
-  const mech = extractCardMechanics(game.id, placed);
-  const summary =
-    mech.cardClass === 'trap'
-      ? `${actor.toUpperCase()} set ${placed.name} (reaction ready)`
-      : `${actor.toUpperCase()} played ${placed.name}`;
+  const mech = extractCardMechanics(game.id, card);
+  const casual = Boolean(state.casualMode);
+
+  // MTG Instant / Sorcery resolves to graveyard without overwriting creatures!
+  if (game.id === 'mtg' && mech.cardClass === 'instant') {
+    const opp = opponentOf(actor);
+    const hasCounterReady = field[opp].some((fc) => {
+      const m = extractCardMechanics(game.id, fc.card);
+      return m.keywords.includes('Counter') || m.cardClass === 'instant';
+    });
+    if (!opts.zone && hasCounterReady && !casual) {
+      const rx: PendingReaction = {
+        id: reactionIdSeq++,
+        kind: 'counter-spell',
+        actor,
+        responder: opp,
+        sourceCard: card,
+        detail: `${actor.toUpperCase()} cast ${card.name} — Respond?`,
+      };
+      const summary = `${actor.toUpperCase()} cast ${card.name} (waiting for response)`;
+      return {
+        next: syncActiveCards({
+          ...state,
+          field,
+          graveyard: nextGrave,
+          phase: 'ACTIVATED',
+          pendingReaction: rx,
+          spotlight: { card, owner: actor, label: 'STACK', expiresAt: Date.now() + 2600 },
+          actionLog: pushLog(state, actor, summary),
+          lastEvent: summary,
+        }),
+        summary,
+      };
+    }
+
+    const lifeChanges: Array<{ player: PlayerId; delta: number }> = [];
+    const eff = card.effect ?? '';
+    const dmgMatch = eff.match(/deals?\s+(\d+)\s+damage/i);
+    if (dmgMatch) lifeChanges.push({ player: opp, delta: -Number(dmgMatch[1]) });
+    const healMatch = eff.match(/(?:gain|heal|recover)\s+(\d+)/i);
+    if (healMatch) lifeChanges.push({ player: actor, delta: Number(healMatch[1]) });
+    nextGrave[actor].unshift(card);
+    const nextLife = { ...state.life };
+    for (const ch of lifeChanges) nextLife[ch.player] = Math.max(0, nextLife[ch.player] + ch.delta);
+    const tel = applyDamageTelemetry(state, actor, card.name, lifeChanges);
+    const summary = `${actor.toUpperCase()} cast ${card.name}${lifeChanges.length ? ` (${lifeChanges.map((c) => `${c.player.toUpperCase()} ${c.delta >= 0 ? '+' : ''}${c.delta}`).join(', ')})` : ''} -> GY`;
+    return {
+      next: syncActiveCards({
+        ...state,
+        field,
+        life: nextLife,
+        winner: state.winner ?? detectWinner(game, nextLife),
+        damageDealt: tel.damageDealt,
+        biggestHit: tel.biggestHit,
+        graveyard: nextGrave,
+        phase: 'ACTIVATED',
+        spotlight: { card, owner: actor, label: 'CAST', expiresAt: Date.now() + 2200 },
+        cardsPlayed: [...(state.cardsPlayed ?? []), { player: actor, name: card.name, gameId: game.id }],
+        actionLog: pushLog(state, actor, summary),
+        lastEvent: summary,
+      }),
+      summary,
+    };
+  }
+
+  // Handle Yu-Gi-Oh! tributes cleanly
+  let tributeNote = '';
+  const normalSummoned = {
+    p1: Boolean(state.normalSummonedThisTurn?.p1),
+    p2: Boolean(state.normalSummonedThisTurn?.p2),
+  };
+  if (game.id === 'yugioh' && mech.cardClass === 'monster') {
+    if (opts.tributeIds && opts.tributeIds.length > 0) {
+      const removed: string[] = [];
+      field[actor] = field[actor].filter((fc) => {
+        if (opts.tributeIds!.includes(fc.instanceId)) {
+          nextGrave[actor].unshift(fc.card);
+          removed.push(fc.card.name);
+          return false;
+        }
+        return true;
+      });
+      if (removed.length > 0) tributeNote = ` (tributed ${removed.join(', ')})`;
+    }
+    const req = requiredYgoTributes(card);
+    if (!casual && !opts.faceDown && opts.tributeIds === undefined && req > 0) {
+      // Allow placement in casual mode or report tribute reminder cleanly without blocking demos
+      tributeNote = ` (Lv${toNumber(card.stats.level) ?? 0} — ${req} tribute${req > 1 ? 's' : ''})`;
+    }
+    if (!casual && normalSummoned[actor]) {
+      const summary = `Already Normal Summoned this turn (toggle CASUAL or use Special/Spell).`;
+      return {
+        next: syncActiveCards({
+          ...state,
+          field,
+          actionLog: pushLog(state, actor, summary),
+          lastEvent: summary,
+        }),
+        summary,
+      };
+    }
+    normalSummoned[actor] = true;
+  }
+
+  // Determine target zone per game
+  let zone: FieldZoneId = opts.zone ?? 'monster';
+  if (!opts.zone) {
+    if (game.id === 'yugioh') {
+      zone = mech.cardClass === 'spell' || mech.cardClass === 'trap' ? 'spell-trap' : 'monster';
+    } else if (game.id === 'mtg') {
+      zone = 'battlefield';
+    } else if (game.id === 'pokemon') {
+      const hasActive = field[actor].some((fc) => fc.zone === 'active');
+      zone = hasActive ? 'bench' : 'active';
+    } else if (game.id === 'playing-cards') {
+      zone = 'hand';
+    }
+  }
+
+  // Enforce zone slot caps (replacing only when 1-card War flip replaces previous flip)
+  if (game.id === 'playing-cards' && state.variant !== 'blackjack') {
+    field[actor] = field[actor].filter((fc) => fc.zone !== 'hand');
+  } else {
+    const zoneLimit = zone === 'monster' || zone === 'spell-trap' || zone === 'bench' ? 5 : zone === 'active' ? 1 : 8;
+    const inZone = field[actor].filter((fc) => fc.zone === zone);
+    if (inZone.length >= zoneLimit) {
+      const summary = `${zone.toUpperCase()} zone is full (${zoneLimit} max).`;
+      return {
+        next: syncActiveCards({
+          ...state,
+          field,
+          actionLog: pushLog(state, actor, summary),
+          lastEvent: summary,
+        }),
+        summary,
+      };
+    }
+  }
+
+  const faceDown = Boolean(opts.faceDown);
+  const pos: CardPosition = faceDown ? 'defense' : card.position ?? 'attack';
+  const instanceId = `fc-${actor}-${slotIdSeq++}`;
+  const placed: FieldCard = {
+    instanceId,
+    zone,
+    card: { ...card, position: pos, tapped: false, damageTaken: 0, usedEffectThisTurn: false },
+    faceDown,
+    position: pos,
+    tapped: false,
+    summonedOnTurn: state.turnNumber ?? 1,
+    hasAttackedThisTurn: false,
+    damageTaken: 0,
+    attachedEnergy: 0,
+    counters: 0,
+    statusCondition: null,
+  };
+  field[actor].push(placed);
+
+  const summary = faceDown
+    ? `${actor.toUpperCase()} set a card face-down (${zone})`
+    : `${actor.toUpperCase()} played ${card.name}${tributeNote}`;
 
   const prompt =
-    mech.triggers.length > 0
+    !faceDown && mech.triggers.length > 0
       ? {
           id: promptIdSeq++,
-          title: `${placed.name} — ${mech.triggers[0]}`,
-          detail: placed.effect ? placed.effect.slice(0, 140) : 'Check card trigger conditions.',
+          title: `${card.name} — ${mech.triggers[0]}`,
+          detail: card.effect ? card.effect.slice(0, 140) : 'Check card trigger conditions.',
           suggestedAction: mech.cardClass === 'trap' ? ('counter' as const) : ('activate' as const),
         }
       : null;
 
-  const next: DuelState = {
-    ...state,
-    phase: 'SUMMONED',
-    step: state.step === 'DRAW' ? 'MAIN' : state.step,
-    cardsPlayed: [
-      ...(state.cardsPlayed ?? []),
-      { player: actor, name: placed.name, gameId: game.id },
-    ],
-    activeCard: { ...state.activeCard, [actor]: placed },
-    actionLog: pushLog(state, actor, summary),
-    activePrompt: prompt,
-    lastEvent: summary,
+  const sel = {
+    p1: state.selectedSlot?.p1 ?? null,
+    p2: state.selectedSlot?.p2 ?? null,
+    [actor]: instanceId,
   };
-  return { next, summary };
+
+  return {
+    next: syncActiveCards({
+      ...state,
+      field,
+      selectedSlot: sel,
+      graveyard: nextGrave,
+      normalSummonedThisTurn: normalSummoned,
+      phase: 'SUMMONED',
+      step: state.step === 'DRAW' ? 'MAIN' : state.step,
+      cardsPlayed: [...(state.cardsPlayed ?? []), { player: actor, name: card.name, gameId: game.id }],
+      actionLog: pushLog(state, actor, summary),
+      activePrompt: prompt,
+      lastEvent: summary,
+    }),
+    summary,
+  };
 }
 
+export function resolveFlipCard(
+  state: DuelState,
+  game: GameConfig,
+  actor: PlayerId,
+  instanceId?: string,
+): { next: DuelState; summary: string } {
+  const field = ensureField(state);
+  const targetId = instanceId ?? state.selectedSlot?.[actor];
+  const fc = field[actor].find((x) => x.instanceId === targetId);
+  if (!fc || !fc.faceDown) {
+    const summary = 'No face-down card selected to flip.';
+    return { next: state, summary };
+  }
+  fc.faceDown = false;
+  fc.position = 'attack';
+  const mech = extractCardMechanics(game.id, fc.card);
+  const label = mech.cardClass === 'trap' || mech.cardClass === 'spell' ? 'ACTIVATED' : 'FLIP SUMMON';
+  const summary = `${actor.toUpperCase()} flipped ${fc.card.name} face-up!`;
+  return {
+    next: syncActiveCards({
+      ...state,
+      field,
+      phase: 'ACTIVATED',
+      spotlight: { card: fc.card, owner: actor, faceDown: false, label, expiresAt: Date.now() + 2400 },
+      actionLog: pushLog(state, actor, summary),
+      lastEvent: summary,
+    }),
+    summary,
+  };
+}
+
+export function resolveReviveFromGraveyard(
+  state: DuelState,
+  game: GameConfig,
+  actor: PlayerId,
+  graveIndex = 0,
+): { next: DuelState; summary: string } {
+  const gy = [...(state.graveyard?.[actor] ?? [])];
+  if (gy.length === 0 || graveIndex < 0 || graveIndex >= gy.length) {
+    const summary = 'Graveyard is empty.';
+    return { next: state, summary };
+  }
+  const [card] = gy.splice(graveIndex, 1);
+  const res = resolveSummonRule(
+    { ...state, casualMode: true, graveyard: { ...state.graveyard, [actor]: gy } },
+    game,
+    actor,
+    card,
+  );
+  return {
+    next: { ...res.next, casualMode: state.casualMode },
+    summary: `Revived ${card.name} from graveyard!`,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// MTG & Pokémon Field Mechanics
+// ---------------------------------------------------------------------------
+export function resolveToggleTap(
+  state: DuelState,
+  actor: PlayerId,
+  instanceId?: string,
+): { next: DuelState; summary: string } {
+  const field = ensureField(state);
+  const fc = field[actor].find((x) => x.instanceId === (instanceId ?? state.selectedSlot?.[actor]));
+  if (!fc) return { next: state, summary: 'No card selected.' };
+  fc.tapped = !fc.tapped;
+  const summary = `${fc.card.name} ${fc.tapped ? 'tapped' : 'untapped'}`;
+  return {
+    next: syncActiveCards({ ...state, field, actionLog: pushLog(state, actor, summary), lastEvent: summary }),
+    summary,
+  };
+}
+
+export function resolveAdjustCounter(
+  state: DuelState,
+  actor: PlayerId,
+  delta: number,
+  instanceId?: string,
+): { next: DuelState; summary: string } {
+  const field = ensureField(state);
+  const fc = field[actor].find((x) => x.instanceId === (instanceId ?? state.selectedSlot?.[actor]));
+  if (!fc) return { next: state, summary: 'No card selected.' };
+  fc.counters = Math.max(0, (fc.counters ?? 0) + delta);
+  const summary = `${fc.card.name} counters: +${fc.counters}/+${fc.counters}`;
+  return {
+    next: syncActiveCards({ ...state, field, actionLog: pushLog(state, actor, summary), lastEvent: summary }),
+    summary,
+  };
+}
+
+export function resolveAdjustMana(state: DuelState, actor: PlayerId, delta: number): DuelState {
+  const manaPool = {
+    p1: state.manaPool?.p1 ?? 0,
+    p2: state.manaPool?.p2 ?? 0,
+  };
+  manaPool[actor] = Math.max(0, manaPool[actor] + delta);
+  return { ...state, manaPool };
+}
+
+export function resolveAttachEnergy(
+  state: DuelState,
+  actor: PlayerId,
+  instanceId?: string,
+): { next: DuelState; summary: string } {
+  const field = ensureField(state);
+  const fc =
+    field[actor].find((x) => x.instanceId === (instanceId ?? state.selectedSlot?.[actor])) ??
+    field[actor].find((x) => x.zone === 'active');
+  if (!fc) return { next: state, summary: 'No Pokémon in play.' };
+  const attached = {
+    p1: Boolean(state.energyAttachedThisTurn?.p1),
+    p2: Boolean(state.energyAttachedThisTurn?.p2),
+  };
+  if (!state.casualMode && attached[actor]) {
+    const summary = 'Already attached 1 Energy this turn (toggle CASUAL to override).';
+    return { next: { ...state, actionLog: pushLog(state, actor, summary), lastEvent: summary }, summary };
+  }
+  fc.attachedEnergy = (fc.attachedEnergy ?? 0) + 1;
+  attached[actor] = true;
+  const summary = `Attached Energy to ${fc.card.name} (total: ${fc.attachedEnergy})`;
+  return {
+    next: syncActiveCards({
+      ...state,
+      field,
+      energyAttachedThisTurn: attached,
+      actionLog: pushLog(state, actor, summary),
+      lastEvent: summary,
+    }),
+    summary,
+  };
+}
+
+export function resolveRetreatSwitch(
+  state: DuelState,
+  actor: PlayerId,
+  benchInstanceId: string,
+): { next: DuelState; summary: string } {
+  const field = ensureField(state);
+  const curActive = field[actor].find((x) => x.zone === 'active');
+  const nextActive = field[actor].find((x) => x.instanceId === benchInstanceId && x.zone === 'bench');
+  if (!nextActive) return { next: state, summary: 'Select a Bench Pokémon to promote.' };
+  if (curActive) {
+    curActive.zone = 'bench';
+    curActive.statusCondition = null;
+  }
+  nextActive.zone = 'active';
+  const summary = `${actor.toUpperCase()} switched ${nextActive.card.name} to Active!`;
+  return {
+    next: syncActiveCards({
+      ...state,
+      field,
+      selectedSlot: { ...state.selectedSlot, p1: state.selectedSlot?.p1 ?? null, p2: state.selectedSlot?.p2 ?? null, [actor]: nextActive.instanceId },
+      pendingReaction:
+        state.pendingReaction?.kind === 'promote-bench' && state.pendingReaction.responder === actor
+          ? null
+          : state.pendingReaction,
+      actionLog: pushLog(state, actor, summary),
+      lastEvent: summary,
+    }),
+    summary,
+  };
+}
+
+export function resolveEvolveCard(
+  state: DuelState,
+  game: GameConfig,
+  actor: PlayerId,
+  targetInstanceId: string,
+  evolvedCard: ActiveCard,
+): { next: DuelState; summary: string } {
+  const field = ensureField(state);
+  const fc = field[actor].find((x) => x.instanceId === targetInstanceId);
+  if (!fc) return { next: state, summary: 'No target Pokémon to evolve.' };
+  const prevName = fc.card.name;
+  fc.card = { ...evolvedCard, damageTaken: fc.damageTaken ?? 0 };
+  fc.statusCondition = null;
+  fc.summonedOnTurn = state.turnNumber ?? 1;
+  const summary = `${prevName} evolved into ${evolvedCard.name}!`;
+  return {
+    next: syncActiveCards({
+      ...state,
+      field,
+      phase: 'SUMMONED',
+      cardsPlayed: [...(state.cardsPlayed ?? []), { player: actor, name: evolvedCard.name, gameId: game.id }],
+      actionLog: pushLog(state, actor, summary),
+      lastEvent: summary,
+    }),
+    summary,
+  };
+}
+
+export function resolveSetStatus(
+  state: DuelState,
+  actor: PlayerId,
+  status: StatusCondition | null,
+  instanceId?: string,
+): { next: DuelState; summary: string } {
+  const field = ensureField(state);
+  const fc = field[actor].find((x) => x.instanceId === (instanceId ?? state.selectedSlot?.[actor]));
+  if (!fc) return { next: state, summary: 'No Pokémon selected.' };
+  fc.statusCondition = status;
+  const summary = status ? `${fc.card.name} is now ${status.toUpperCase()}` : `${fc.card.name} status cleared`;
+  return {
+    next: syncActiveCards({ ...state, field, actionLog: pushLog(state, actor, summary), lastEvent: summary }),
+    summary,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Playing Cards: Blackjack Actions
+// ---------------------------------------------------------------------------
+export function resolveBlackjackHit(
+  state: DuelState,
+  actor: PlayerId,
+  card: ActiveCard,
+): { next: DuelState; summary: string; score: BlackjackScore } {
+  const field = ensureField(state);
+  const standing = {
+    p1: Boolean(state.blackjackStanding?.p1),
+    p2: Boolean(state.blackjackStanding?.p2),
+  };
+  const instanceId = `fc-${actor}-${slotIdSeq++}`;
+  field[actor].push({
+    instanceId,
+    zone: 'hand',
+    card,
+    position: 'attack',
+    summonedOnTurn: state.turnNumber ?? 1,
+  });
+  const score = evaluateBlackjackHand(field[actor].map((x) => x.card));
+  let revealed = Boolean(state.blackjackRevealed);
+  let winner = state.winner ?? null;
+  let summary = `${actor.toUpperCase()} HIT -> ${card.name} (${score.soft ? 'Soft ' : ''}${score.total})`;
+  if (score.isBust) {
+    standing[actor] = true;
+    revealed = true;
+    winner = opponentOf(actor);
+    summary = `${actor.toUpperCase()} BUSTS with ${score.total}! ${winner.toUpperCase()} wins round!`;
+  } else if (score.isBlackjack) {
+    standing[actor] = true;
+    summary = `${actor.toUpperCase()} BLACKJACK (21)!`;
+  }
+  return {
+    next: syncActiveCards({
+      ...state,
+      field,
+      selectedSlot: { p1: state.selectedSlot?.p1 ?? null, p2: state.selectedSlot?.p2 ?? null, [actor]: instanceId },
+      blackjackStanding: standing,
+      blackjackRevealed: revealed,
+      winner,
+      phase: 'SUMMONED',
+      actionLog: pushLog(state, actor, summary),
+      lastEvent: summary,
+    }),
+    summary,
+    score,
+  };
+}
+
+export function resolveBlackjackStand(
+  state: DuelState,
+  actor: PlayerId,
+): { next: DuelState; summary: string } {
+  const field = ensureField(state);
+  const standing = {
+    p1: Boolean(state.blackjackStanding?.p1),
+    p2: Boolean(state.blackjackStanding?.p2),
+    [actor]: true,
+  };
+  let revealed = Boolean(state.blackjackRevealed);
+  let winner = state.winner ?? null;
+  let summary = `${actor.toUpperCase()} stands.`;
+
+  if (standing.p1 && standing.p2) {
+    revealed = true;
+    const s1 = evaluateBlackjackHand(field.p1.map((x) => x.card));
+    const s2 = evaluateBlackjackHand(field.p2.map((x) => x.card));
+    if (s1.isBust && s2.isBust) {
+      winner = 'draw';
+      summary = `SHOWDOWN: Double Bust (${s1.total} vs ${s2.total}) — Push!`;
+    } else if (s1.isBust || (!s2.isBust && s2.total > s1.total)) {
+      winner = 'p2';
+      summary = `SHOWDOWN: P2 wins (${s2.total} vs ${s1.total})!`;
+    } else if (s2.isBust || s1.total > s2.total) {
+      winner = 'p1';
+      summary = `SHOWDOWN: P1 wins (${s1.total} vs ${s2.total})!`;
+    } else {
+      winner = 'draw';
+      summary = `SHOWDOWN: Push (${s1.total} vs ${s2.total})!`;
+    }
+  }
+  return {
+    next: syncActiveCards({
+      ...state,
+      field,
+      blackjackStanding: standing,
+      blackjackRevealed: revealed,
+      winner,
+      actionLog: pushLog(state, actor, summary),
+      lastEvent: summary,
+    }),
+    summary,
+  };
+}
+
+export function resolveBlackjackNewRound(state: DuelState): DuelState {
+  return syncActiveCards({
+    ...state,
+    field: { p1: [], p2: [] },
+    selectedSlot: { p1: null, p2: null },
+    targetSlot: { p1: null, p2: null },
+    blackjackStanding: { p1: false, p2: false },
+    blackjackRevealed: false,
+    winner: null,
+    phase: 'IDLE',
+    actionLog: pushLog(state, state.turn, 'NEW BLACKJACK ROUND'),
+    lastEvent: 'NEW ROUND — HIT TO DEAL',
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Combat & Attack Resolution (with Real Reaction Windows!)
+// ---------------------------------------------------------------------------
 export interface RuleResolution {
   next: DuelState;
   lifeChanges: Array<{ player: PlayerId; delta: number }>;
   summary: string;
+}
+
+export interface AttackOptions {
+  attackerId?: string;
+  targetId?: string;
+  blockerId?: string | null;
+  bypassReaction?: boolean;
 }
 
 export function resolveAttackRule(
@@ -256,18 +1038,21 @@ export function resolveAttackRule(
   game: GameConfig,
   attacker: PlayerId,
   attackIndex = 0,
+  opts: AttackOptions = {},
 ): RuleResolution {
   const defender = opponentOf(attacker);
-  const atkCard = state.activeCard[attacker];
-  const defCard = state.activeCard[defender];
+  const field = ensureField(state);
   const lifeChanges: Array<{ player: PlayerId; delta: number }> = [];
-  const nextActive: Record<PlayerId, ActiveCard | null> = { ...state.activeCard };
   const nextGrave: Record<PlayerId, ActiveCard[]> = {
     p1: [...(state.graveyard?.p1 ?? [])],
     p2: [...(state.graveyard?.p2 ?? [])],
   };
 
-  if (!atkCard) {
+  const atkFc =
+    (opts.attackerId ? field[attacker].find((x) => x.instanceId === opts.attackerId) : undefined) ??
+    getSelectedFieldCard(field, state.selectedSlot, attacker);
+
+  if (!atkFc) {
     const summary = `${attacker.toUpperCase()} declared an attack (no active card)`;
     return {
       next: { ...state, phase: 'ATTACKING', step: 'BATTLE', actionLog: pushLog(state, attacker, summary), lastEvent: summary },
@@ -276,163 +1061,412 @@ export function resolveAttackRule(
     };
   }
 
-  const atkMech = extractCardMechanics(game.id, atkCard);
-  const defMech = defCard ? extractCardMechanics(game.id, defCard) : null;
-  let summary = `${attacker.toUpperCase()} attacks with ${atkCard.name}`;
-  let prompt = state.activePrompt;
+  const atkMech = extractCardMechanics(game.id, atkFc.card);
+  const casual = Boolean(state.casualMode);
 
-  // Trap reaction reminder (e.g., Mirror Force)
-  if (defCard && defMech?.cardClass === 'trap') {
-    prompt = {
-      id: promptIdSeq++,
-      title: `TRIGGER READY: ${defCard.name}`,
-      detail: defCard.effect ?? 'Opponent trap card can respond to this attack.',
-      suggestedAction: 'counter',
-    };
-  }
-
-  if (game.id === 'yugioh') {
-    if (atkCard.position === 'defense') {
-      summary = `${atkCard.name} is in DEF position — switch to ATK first.`;
+  // Yu-Gi-Oh! strict guards
+  if (game.id === 'yugioh' && !opts.bypassReaction) {
+    if (!casual && (state.turnNumber ?? 1) === 1) {
+      const summary = 'Turn 1 cannot enter Battle Phase in Yu-Gi-Oh! (toggle CASUAL to override).';
+      return { next: { ...state, actionLog: pushLog(state, attacker, summary), lastEvent: summary }, lifeChanges, summary };
+    }
+    if (atkFc.faceDown || atkFc.position === 'defense') {
+      const summary = `${atkFc.card.name} is in DEF/Set — flip or switch to ATK first.`;
+      return { next: { ...state, actionLog: pushLog(state, attacker, summary), lastEvent: summary }, lifeChanges, summary };
+    }
+    if (!casual && atkFc.hasAttackedThisTurn) {
+      const summary = `${atkFc.card.name} already attacked this turn.`;
+      return { next: { ...state, actionLog: pushLog(state, attacker, summary), lastEvent: summary }, lifeChanges, summary };
+    }
+    const defTrap = field[defender].find((fc) => fc.zone === 'spell-trap' && fc.faceDown);
+    if (defTrap) {
+      const rx: PendingReaction = {
+        id: reactionIdSeq++,
+        kind: 'trap-response',
+        actor: attacker,
+        responder: defender,
+        sourceInstanceId: atkFc.instanceId,
+        targetInstanceId: opts.targetId ?? state.targetSlot?.[attacker] ?? undefined,
+        attackIndex,
+        sourceCard: atkFc.card,
+        detail: `${attacker.toUpperCase()} attacks with ${atkFc.card.name} — Activate Set card?`,
+      };
+      const summary = `${atkFc.card.name} declares attack (waiting for ${defender.toUpperCase()} response)`;
       return {
-        next: { ...state, actionLog: pushLog(state, attacker, summary), lastEvent: summary },
+        next: syncActiveCards({
+          ...state,
+          field,
+          phase: 'ATTACKING',
+          step: 'BATTLE',
+          pendingReaction: rx,
+          actionLog: pushLog(state, attacker, summary),
+          lastEvent: summary,
+        }),
         lifeChanges,
         summary,
       };
     }
-    const atk = toNumber(atkCard.stats.atk) ?? 0;
-    if (!defCard || defMech?.cardClass === 'trap' || defMech?.cardClass === 'spell') {
+  }
+
+  // MTG strict guards & Declare Blockers window
+  if (game.id === 'mtg' && !opts.bypassReaction) {
+    const hasHaste = atkMech.keywords.includes('Haste');
+    if (!casual && atkFc.summonedOnTurn >= (state.turnNumber ?? 1) && !hasHaste) {
+      const summary = `${atkFc.card.name} has summoning sickness (needs Haste or next turn).`;
+      return { next: { ...state, actionLog: pushLog(state, attacker, summary), lastEvent: summary }, lifeChanges, summary };
+    }
+    if (atkFc.tapped) {
+      const summary = `${atkFc.card.name} is tapped and cannot attack.`;
+      return { next: { ...state, actionLog: pushLog(state, attacker, summary), lastEvent: summary }, lifeChanges, summary };
+    }
+    const isFlying = atkMech.keywords.includes('Flying');
+    const legalBlockers = field[defender].filter((fc) => {
+      if (fc.zone !== 'battlefield' || fc.tapped) return false;
+      if (!isFlying) return true;
+      const bm = extractCardMechanics(game.id, fc.card);
+      return bm.keywords.includes('Flying') || bm.keywords.includes('Reach');
+    });
+    if (legalBlockers.length > 0 && opts.blockerId === undefined) {
+      const rx: PendingReaction = {
+        id: reactionIdSeq++,
+        kind: 'declare-blocker',
+        actor: attacker,
+        responder: defender,
+        sourceInstanceId: atkFc.instanceId,
+        attackIndex,
+        sourceCard: atkFc.card,
+        detail: `${atkFc.card.name} attacks! Declare a blocker or take damage.`,
+      };
+      const summary = `${atkFc.card.name} attacks (waiting for ${defender.toUpperCase()} blockers)`;
+      return {
+        next: syncActiveCards({
+          ...state,
+          field,
+          phase: 'ATTACKING',
+          step: 'BATTLE',
+          pendingReaction: rx,
+          actionLog: pushLog(state, attacker, summary),
+          lastEvent: summary,
+        }),
+        lifeChanges,
+        summary,
+      };
+    }
+  }
+
+  let summary = `${attacker.toUpperCase()} attacks with ${atkFc.card.name}`;
+  let warPot = state.warPot ?? 0;
+  let pendingReaction: PendingReaction | null = null;
+  let spotlight = state.spotlight ?? null;
+
+  if (game.id === 'yugioh') {
+    const { atk } = getEffectiveStats(atkFc);
+    const defMonsters = field[defender].filter((fc) => fc.zone === 'monster');
+    const defFc =
+      (opts.targetId ? defMonsters.find((x) => x.instanceId === opts.targetId) : undefined) ??
+      (state.targetSlot?.[attacker] ? defMonsters.find((x) => x.instanceId === state.targetSlot?.[attacker]) : undefined) ??
+      defMonsters[0];
+    atkFc.hasAttackedThisTurn = true;
+
+    if (!defFc) {
       lifeChanges.push({ player: defender, delta: -atk });
-      summary = `${atkCard.name} attacks directly! ${defender.toUpperCase()} -${atk} LP.`;
-    } else if ((defCard.position ?? 'attack') === 'attack') {
-      const defAtk = toNumber(defCard.stats.atk) ?? 0;
-      if (atk > defAtk) {
-        const diff = atk - defAtk;
-        lifeChanges.push({ player: defender, delta: -diff });
-        nextGrave[defender].unshift(defCard);
-        nextActive[defender] = null;
-        summary = `${atkCard.name} (${atk}) destroys ${defCard.name} (${defAtk})! ${defender.toUpperCase()} -${diff} LP.`;
-      } else if (atk < defAtk) {
-        const diff = defAtk - atk;
-        lifeChanges.push({ player: attacker, delta: -diff });
-        nextGrave[attacker].unshift(atkCard);
-        nextActive[attacker] = null;
-        summary = `${defCard.name} (${defAtk}) wins! ${atkCard.name} destroyed, ${attacker.toUpperCase()} -${diff} LP.`;
-      } else {
-        nextGrave[attacker].unshift(atkCard);
-        nextGrave[defender].unshift(defCard);
-        nextActive[attacker] = null;
-        nextActive[defender] = null;
-        summary = `Double KO! ${atkCard.name} and ${defCard.name} (${atk} ATK) both destroyed.`;
-      }
+      summary = `${atkFc.card.name} attacks directly! ${defender.toUpperCase()} -${atk} LP.`;
     } else {
-      const defDef = toNumber(defCard.stats.def) ?? 0;
-      if (atk > defDef) {
-        nextGrave[defender].unshift(defCard);
-        nextActive[defender] = null;
-        if (atkMech.keywords.includes('Piercing')) {
-          const diff = atk - defDef;
+      defFc.faceDown = false; // Attacking a face-down monster flips it face-up!
+      const { atk: defAtk, def: defDef } = getEffectiveStats(defFc);
+      if (defFc.position === 'attack') {
+        if (atk > defAtk) {
+          const diff = atk - defAtk;
           lifeChanges.push({ player: defender, delta: -diff });
-          summary = `Piercing! ${atkCard.name} shatters ${defCard.name} (DEF ${defDef}) — ${defender.toUpperCase()} -${diff} LP.`;
+          field[defender] = field[defender].filter((x) => x.instanceId !== defFc.instanceId);
+          nextGrave[defender].unshift(defFc.card);
+          summary = `${atkFc.card.name} (${atk}) destroys ${defFc.card.name} (${defAtk})! ${defender.toUpperCase()} -${diff} LP.`;
+        } else if (atk < defAtk) {
+          const diff = defAtk - atk;
+          lifeChanges.push({ player: attacker, delta: -diff });
+          field[attacker] = field[attacker].filter((x) => x.instanceId !== atkFc.instanceId);
+          nextGrave[attacker].unshift(atkFc.card);
+          summary = `${defFc.card.name} (${defAtk}) wins! ${atkFc.card.name} destroyed, ${attacker.toUpperCase()} -${diff} LP.`;
         } else {
-          summary = `${atkCard.name} destroys ${defCard.name} in Defense (DEF ${defDef}).`;
+          field[attacker] = field[attacker].filter((x) => x.instanceId !== atkFc.instanceId);
+          field[defender] = field[defender].filter((x) => x.instanceId !== defFc.instanceId);
+          nextGrave[attacker].unshift(atkFc.card);
+          nextGrave[defender].unshift(defFc.card);
+          summary = `Double KO! ${atkFc.card.name} and ${defFc.card.name} both destroyed.`;
         }
-      } else if (atk < defDef) {
-        const diff = defDef - atk;
-        lifeChanges.push({ player: attacker, delta: -diff });
-        summary = `Blocked by ${defCard.name} (DEF ${defDef})! ${attacker.toUpperCase()} takes -${diff} LP recoil.`;
       } else {
-        summary = `Stalemate: ${atkCard.name} (${atk}) vs ${defCard.name} (DEF ${defDef}).`;
+        if (atk > defDef) {
+          field[defender] = field[defender].filter((x) => x.instanceId !== defFc.instanceId);
+          nextGrave[defender].unshift(defFc.card);
+          if (atkMech.keywords.includes('Piercing')) {
+            const diff = atk - defDef;
+            lifeChanges.push({ player: defender, delta: -diff });
+            summary = `Piercing! ${atkFc.card.name} shatters ${defFc.card.name} (DEF ${defDef}) — ${defender.toUpperCase()} -${diff} LP.`;
+          } else {
+            summary = `${atkFc.card.name} destroys ${defFc.card.name} in Defense (DEF ${defDef}).`;
+          }
+        } else if (atk < defDef) {
+          const diff = defDef - atk;
+          lifeChanges.push({ player: attacker, delta: -diff });
+          summary = `Blocked by ${defFc.card.name} (DEF ${defDef})! ${attacker.toUpperCase()} takes -${diff} LP recoil.`;
+        } else {
+          summary = `Stalemate: ${atkFc.card.name} (${atk}) vs ${defFc.card.name} (DEF ${defDef}).`;
+        }
       }
     }
   } else if (game.id === 'mtg') {
-    const pwr = toNumber(atkCard.stats.power) ?? 0;
-    const tgh = toNumber(atkCard.stats.toughness) ?? 1;
-    nextActive[attacker] = { ...atkCard, tapped: true };
+    const { atk: pwr, def: tghBase } = getEffectiveStats(atkFc);
+    const tgh = Math.max(1, tghBase);
+    const hasVigilance = atkMech.keywords.includes('Vigilance');
     const hasLifelink = atkMech.keywords.includes('Lifelink');
     const hasTrample = atkMech.keywords.includes('Trample');
     const hasDeathtouch = atkMech.keywords.includes('Deathtouch');
+    const hasFirstStrike = atkMech.keywords.includes('First Strike');
+    if (!hasVigilance) atkFc.tapped = true;
 
-    if (!defCard || defCard.position !== 'defense') {
+    const blocker = opts.blockerId
+      ? field[defender].find((fc) => fc.instanceId === opts.blockerId)
+      : undefined;
+
+    if (!blocker) {
       if (pwr > 0) {
         lifeChanges.push({ player: defender, delta: -pwr });
         if (hasLifelink) lifeChanges.push({ player: attacker, delta: pwr });
-        summary = `${atkCard.name} hits unblocked for ${pwr}${hasLifelink ? ' (Lifelink)' : ''}!`;
+        summary = `${atkFc.card.name} hits unblocked for ${pwr}${hasLifelink ? ' (Lifelink)' : ''}!`;
       }
     } else {
-      const blkPwr = toNumber(defCard.stats.power) ?? 0;
-      const blkTgh = toNumber(defCard.stats.toughness) ?? 1;
+      const bm = extractCardMechanics(game.id, blocker.card);
+      const { atk: blkPwr, def: blkTghBase } = getEffectiveStats(blocker);
+      const blkTgh = Math.max(1, blkTghBase);
       const defLethal = hasDeathtouch ? pwr > 0 : pwr >= blkTgh;
-      const atkLethal = defMech?.keywords.includes('Deathtouch') ? blkPwr > 0 : blkPwr >= tgh;
+      const atkLethal =
+        hasFirstStrike && !bm.keywords.includes('First Strike') && defLethal
+          ? false
+          : bm.keywords.includes('Deathtouch')
+            ? blkPwr > 0
+            : blkPwr >= tgh;
       if (defLethal) {
-        nextGrave[defender].unshift(defCard);
-        nextActive[defender] = null;
+        field[defender] = field[defender].filter((x) => x.instanceId !== blocker.instanceId);
+        nextGrave[defender].unshift(blocker.card);
+      } else {
+        blocker.damageTaken = (blocker.damageTaken ?? 0) + pwr;
       }
       if (atkLethal) {
-        nextGrave[attacker].unshift(atkCard);
-        nextActive[attacker] = null;
+        field[attacker] = field[attacker].filter((x) => x.instanceId !== atkFc.instanceId);
+        nextGrave[attacker].unshift(atkFc.card);
+      } else if (!(hasFirstStrike && !bm.keywords.includes('First Strike') && defLethal)) {
+        atkFc.damageTaken = (atkFc.damageTaken ?? 0) + blkPwr;
       }
       const trampleDmg = hasTrample && pwr > blkTgh ? pwr - blkTgh : 0;
       if (trampleDmg > 0) lifeChanges.push({ player: defender, delta: -trampleDmg });
       if (hasLifelink && pwr > 0) lifeChanges.push({ player: attacker, delta: pwr });
-      summary = `${atkCard.name} (${pwr}/${tgh}) blocked by ${defCard.name} (${blkPwr}/${blkTgh})${trampleDmg ? ` — Trample ${trampleDmg}!` : ''}`;
+      summary = `${atkFc.card.name} (${pwr}/${tgh}) blocked by ${blocker.card.name} (${blkPwr}/${blkTgh})${trampleDmg ? ` — Trample ${trampleDmg}!` : ''}`;
     }
   } else if (game.id === 'pokemon') {
     const move = atkMech.attacks[attackIndex] ?? atkMech.attacks[0];
     const dmg = move?.damage ?? 0;
-    if (!defCard) {
-      summary = `${atkCard.name} uses ${move?.name ?? 'Attack'} (${dmg} dmg) — no defending Pokémon.`;
+    const defActive = field[defender].find((fc) => fc.zone === 'active') ?? field[defender][0];
+    if (!defActive) {
+      summary = `${atkFc.card.name} uses ${move?.name ?? 'Attack'} (${dmg} dmg) — no defending Pokémon.`;
     } else {
-      const hp = toNumber(defCard.stats.hp) ?? 60;
-      const taken = (defCard.damageTaken ?? 0) + dmg;
+      const hp = toNumber(defActive.card.stats.hp) ?? 60;
+      const taken = (defActive.damageTaken ?? 0) + dmg;
       if (taken >= hp) {
-        nextGrave[defender].unshift(defCard);
-        nextActive[defender] = null;
-        lifeChanges.push({ player: attacker, delta: -1 });
-        summary = `KO! ${atkCard.name} uses ${move?.name ?? 'Attack'} (${dmg}) — ${defCard.name} knocked out (-1 Prize)!`;
+        const prizes = pokemonPrizeValue(defActive.card);
+        field[defender] = field[defender].filter((x) => x.instanceId !== defActive.instanceId);
+        nextGrave[defender].unshift(defActive.card);
+        lifeChanges.push({ player: attacker, delta: -prizes });
+        const bench = field[defender].filter((fc) => fc.zone === 'bench');
+        if (bench.length > 0) {
+          pendingReaction = {
+            id: reactionIdSeq++,
+            kind: 'promote-bench',
+            actor: attacker,
+            responder: defender,
+            sourceCard: atkFc.card,
+            detail: `${defActive.card.name} KO'd! Promote a Bench Pokémon.`,
+          };
+        }
+        summary = `KO! ${atkFc.card.name} uses ${move?.name ?? 'Attack'} (${dmg}) — ${defActive.card.name} knocked out (-${prizes} Prize${prizes > 1 ? 's' : ''})!`;
       } else {
-        nextActive[defender] = { ...defCard, damageTaken: taken };
-        summary = `${atkCard.name} uses ${move?.name ?? 'Attack'} (${dmg} dmg) — ${defCard.name} at ${taken}/${hp} dmg.`;
+        defActive.damageTaken = taken;
+        summary = `${atkFc.card.name} uses ${move?.name ?? 'Attack'} (${dmg} dmg) — ${defActive.card.name} at ${taken}/${hp} dmg.`;
       }
     }
   } else if (game.id === 'playing-cards') {
-    const aVal = toNumber(atkCard.stats.value) ?? 0;
-    const dVal = defCard ? toNumber(defCard.stats.value) ?? 0 : 0;
-    if (!defCard) {
-      summary = `${attacker.toUpperCase()} reveals ${atkCard.name} (${aVal}).`;
+    const defFc = field[defender].find((fc) => fc.zone === 'hand');
+    const aVal = toNumber(atkFc.card.stats.value) ?? 0;
+    const dVal = defFc ? toNumber(defFc.card.stats.value) ?? 0 : 0;
+    if (!defFc) {
+      summary = `${attacker.toUpperCase()} reveals ${atkFc.card.name} (${aVal}).`;
     } else if (aVal > dVal) {
-      lifeChanges.push({ player: attacker, delta: 1 });
-      summary = `${atkCard.name} (${aVal}) beats ${defCard.name} (${dVal}) — ${attacker.toUpperCase()} +1!`;
+      const stake = Math.max(1, Math.floor((warPot + 2) / 2));
+      lifeChanges.push({ player: attacker, delta: stake });
+      lifeChanges.push({ player: defender, delta: -stake });
+      summary = `${atkFc.card.name} (${aVal}) beats ${defFc.card.name} (${dVal}) — ${attacker.toUpperCase()} wins ${stake} card${stake > 1 ? 's' : ''}!`;
+      warPot = 0;
+      spotlight = { card: atkFc.card, owner: attacker, label: `+${stake}`, expiresAt: Date.now() + 1800 };
     } else if (dVal > aVal) {
-      lifeChanges.push({ player: defender, delta: 1 });
-      summary = `${defCard.name} (${dVal}) beats ${atkCard.name} (${aVal}) — ${defender.toUpperCase()} +1!`;
+      const stake = Math.max(1, Math.floor((warPot + 2) / 2));
+      lifeChanges.push({ player: defender, delta: stake });
+      lifeChanges.push({ player: attacker, delta: -stake });
+      summary = `${defFc.card.name} (${dVal}) beats ${atkFc.card.name} (${aVal}) — ${defender.toUpperCase()} wins ${stake} card${stake > 1 ? 's' : ''}!`;
+      warPot = 0;
+      spotlight = { card: defFc.card, owner: defender, label: `+${stake}`, expiresAt: Date.now() + 1800 };
     } else {
-      summary = `TIE / WAR! ${atkCard.name} vs ${defCard.name} (${aVal}).`;
+      warPot += 4;
+      summary = `TIE / WAR! ${atkFc.card.name} vs ${defFc.card.name} — War Pot grows to ${warPot}!`;
+      spotlight = { card: atkFc.card, owner: attacker, label: `WAR ${warPot}`, expiresAt: Date.now() + 2200 };
     }
   } else {
     const dmg = atkMech.attacks[attackIndex]?.damage ?? 0;
     if (dmg > 0) lifeChanges.push({ player: defender, delta: -dmg });
-    summary = `${atkCard.name} attacks for ${dmg} damage!`;
+    summary = `${atkFc.card.name} attacks for ${dmg} damage!`;
   }
 
-  const telemetry = applyDamageTelemetry(state, attacker, atkCard.name, lifeChanges);
+  const tel = applyDamageTelemetry(state, attacker, atkFc.card.name, lifeChanges);
 
   return {
-    next: {
+    next: syncActiveCards({
       ...state,
+      field,
+      graveyard: nextGrave,
       phase: 'ATTACKING',
       step: 'BATTLE',
-      damageDealt: telemetry.damageDealt,
-      biggestHit: telemetry.biggestHit,
-      activeCard: nextActive,
-      graveyard: nextGrave,
+      warPot,
+      pendingReaction,
+      spotlight,
+      damageDealt: tel.damageDealt,
+      biggestHit: tel.biggestHit,
       actionLog: pushLog(state, attacker, summary),
-      activePrompt: prompt,
+      activePrompt: null,
       lastEvent: summary,
-    },
+    }),
     lifeChanges,
     summary,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Unified Reaction Window Resolver (Trap / Counter / Blocker / Promote)
+// ---------------------------------------------------------------------------
+export interface ReactionChoice {
+  action: 'pass' | 'activate-trap' | 'counter-spell' | 'block' | 'promote';
+  instanceId?: string;
+}
+
+export function resolveReactionResponse(
+  state: DuelState,
+  game: GameConfig,
+  responder: PlayerId,
+  choice: ReactionChoice,
+): RuleResolution {
+  const rx = state.pendingReaction;
+  if (!rx || rx.responder !== responder) {
+    return { next: state, lifeChanges: [], summary: 'No pending reaction.' };
+  }
+  const cleared: DuelState = { ...state, pendingReaction: null };
+
+  if (rx.kind === 'promote-bench' && choice.instanceId) {
+    const r = resolveRetreatSwitch(cleared, responder, choice.instanceId);
+    return { next: r.next, lifeChanges: [], summary: r.summary };
+  }
+
+  if (rx.kind === 'trap-response') {
+    if (choice.action === 'activate-trap') {
+      const field = ensureField(cleared);
+      const trapFc =
+        (choice.instanceId ? field[responder].find((fc) => fc.instanceId === choice.instanceId) : undefined) ??
+        field[responder].find((fc) => fc.zone === 'spell-trap' && fc.faceDown);
+      if (trapFc) {
+        trapFc.faceDown = false;
+        const act = resolveActivateEffect({ ...cleared, field }, game, responder, trapFc.instanceId);
+        // Move used Trap to graveyard after resolving
+        const nextField = ensureField(act.next);
+        nextField[responder] = nextField[responder].filter((fc) => fc.instanceId !== trapFc.instanceId);
+        const nextGrave = {
+          p1: [...(act.next.graveyard?.p1 ?? [])],
+          p2: [...(act.next.graveyard?.p2 ?? [])],
+        };
+        nextGrave[responder].unshift(trapFc.card);
+        return {
+          ...act,
+          next: syncActiveCards({
+            ...act.next,
+            field: nextField,
+            graveyard: nextGrave,
+            spotlight: { card: trapFc.card, owner: responder, faceDown: false, label: 'TRAP!', expiresAt: Date.now() + 2500 },
+          }),
+        };
+      }
+    }
+    return resolveAttackRule(cleared, game, rx.actor, rx.attackIndex ?? 0, {
+      attackerId: rx.sourceInstanceId,
+      targetId: rx.targetInstanceId,
+      bypassReaction: true,
+    });
+  }
+
+  if (rx.kind === 'declare-blocker') {
+    return resolveAttackRule(cleared, game, rx.actor, rx.attackIndex ?? 0, {
+      attackerId: rx.sourceInstanceId,
+      blockerId: choice.action === 'block' ? (choice.instanceId ?? null) : null,
+      bypassReaction: true,
+    });
+  }
+
+  if (rx.kind === 'counter-spell') {
+    const field = ensureField(cleared);
+    const nextGrave = {
+      p1: [...(cleared.graveyard?.p1 ?? [])],
+      p2: [...(cleared.graveyard?.p2 ?? [])],
+    };
+    if (choice.action === 'counter-spell') {
+      nextGrave[rx.actor].unshift(rx.sourceCard);
+      const summary = `${responder.toUpperCase()} COUNTERED ${rx.sourceCard.name}!`;
+      return {
+        next: syncActiveCards({
+          ...cleared,
+          field,
+          graveyard: nextGrave,
+          phase: 'ACTIVATED',
+          actionLog: pushLog(cleared, responder, summary),
+          lastEvent: summary,
+        }),
+        lifeChanges: [],
+        summary,
+      };
+    }
+    // Pass: resolve the original spell!
+    return resolveSummonRule(cleared, game, rx.actor, rx.sourceCard, { zone: 'hand' }).next === cleared
+      ? { next: cleared, lifeChanges: [], summary: 'Spell fizzled.' }
+      : (() => {
+          const eff = rx.sourceCard.effect ?? '';
+          const lifeChanges: Array<{ player: PlayerId; delta: number }> = [];
+          const dmgMatch = eff.match(/deals?\s+(\d+)\s+damage/i);
+          if (dmgMatch) lifeChanges.push({ player: responder, delta: -Number(dmgMatch[1]) });
+          const healMatch = eff.match(/(?:gain|heal|recover)\s+(\d+)/i);
+          if (healMatch) lifeChanges.push({ player: rx.actor, delta: Number(healMatch[1]) });
+          nextGrave[rx.actor].unshift(rx.sourceCard);
+          const tel = applyDamageTelemetry(cleared, rx.actor, rx.sourceCard.name, lifeChanges);
+          const summary = `${rx.sourceCard.name} resolved -> GY`;
+          return {
+            next: syncActiveCards({
+              ...cleared,
+              field,
+              graveyard: nextGrave,
+              damageDealt: tel.damageDealt,
+              biggestHit: tel.biggestHit,
+              actionLog: pushLog(cleared, rx.actor, summary),
+              lastEvent: summary,
+            }),
+            lifeChanges,
+            summary,
+          };
+        })();
+  }
+
+  return { next: cleared, lifeChanges: [], summary: 'Reaction passed.' };
 }
 
 export function resolveDefendToggle(
@@ -440,28 +1474,27 @@ export function resolveDefendToggle(
   game: GameConfig,
   actor: PlayerId,
 ): { next: DuelState; summary: string } {
-  const card = state.activeCard[actor];
-  if (!card) {
+  const field = ensureField(state);
+  const fc = getSelectedFieldCard(field, state.selectedSlot, actor);
+  if (!fc) {
     const summary = `${actor.toUpperCase()} braces for defense.`;
     return {
       next: { ...state, phase: 'ACTIVATED', actionLog: pushLog(state, actor, summary), lastEvent: summary },
       summary,
     };
   }
-  const nextPos = (card.position ?? 'attack') === 'attack' ? 'defense' : 'attack';
+  const nextPos: CardPosition = fc.position === 'attack' ? 'defense' : 'attack';
+  fc.position = nextPos;
   const label = game.id === 'mtg' ? (nextPos === 'defense' ? 'BLOCKING' : 'READY') : nextPos.toUpperCase();
-  const summary = `${card.name} -> ${label} position`;
+  const summary = `${fc.card.name} -> ${label} position`;
   return {
-    next: {
+    next: syncActiveCards({
       ...state,
+      field,
       phase: 'ACTIVATED',
-      activeCard: {
-        ...state.activeCard,
-        [actor]: { ...card, position: nextPos },
-      },
       actionLog: pushLog(state, actor, summary),
       lastEvent: summary,
-    },
+    }),
     summary,
   };
 }
@@ -470,17 +1503,20 @@ export function resolveActivateEffect(
   state: DuelState,
   _game: GameConfig,
   actor: PlayerId,
+  instanceId?: string,
 ): RuleResolution {
   const defender = opponentOf(actor);
-  const card = state.activeCard[actor];
+  const field = ensureField(state);
   const lifeChanges: Array<{ player: PlayerId; delta: number }> = [];
-  const nextActive: Record<PlayerId, ActiveCard | null> = { ...state.activeCard };
   const nextGrave: Record<PlayerId, ActiveCard[]> = {
     p1: [...(state.graveyard?.p1 ?? [])],
     p2: [...(state.graveyard?.p2 ?? [])],
   };
 
-  if (!card) {
+  const fc =
+    (instanceId ? field[actor].find((x) => x.instanceId === instanceId) : undefined) ??
+    getSelectedFieldCard(field, state.selectedSlot, actor);
+  if (!fc) {
     const summary = `${actor.toUpperCase()} triggered an effect.`;
     return {
       next: { ...state, phase: 'ACTIVATED', actionLog: pushLog(state, actor, summary), lastEvent: summary },
@@ -489,7 +1525,8 @@ export function resolveActivateEffect(
     };
   }
 
-  const eff = card.effect ?? '';
+  fc.faceDown = false;
+  const eff = fc.card.effect ?? '';
   const notes: string[] = [];
 
   const dmgMatch = eff.match(/deals?\s+(\d+)\s+damage/i);
@@ -504,35 +1541,39 @@ export function resolveActivateEffect(
     lifeChanges.push({ player: actor, delta: amt });
     notes.push(`${actor.toUpperCase()} +${amt}`);
   }
-  if (/destroy all.*attack position/i.test(eff) && state.activeCard[defender]?.position !== 'defense') {
-    const target = state.activeCard[defender];
-    if (target) {
-      nextGrave[defender].unshift(target);
-      nextActive[defender] = null;
-      notes.push(`destroyed ${target.name}`);
-    }
+  if (/destroy all.*attack position/i.test(eff)) {
+    const destroyed: string[] = [];
+    field[defender] = field[defender].filter((x) => {
+      if (x.zone === 'monster' && x.position !== 'defense') {
+        nextGrave[defender].unshift(x.card);
+        destroyed.push(x.card.name);
+        return false;
+      }
+      return true;
+    });
+    if (destroyed.length > 0) notes.push(`destroyed ${destroyed.join(', ')}`);
   }
 
-  nextActive[actor] = { ...card, usedEffectThisTurn: true };
   const summary =
     notes.length > 0
-      ? `${card.name} activated (${notes.join(', ')})`
-      : `${card.name} activated!`;
+      ? `${fc.card.name} activated (${notes.join(', ')})`
+      : `${fc.card.name} activated!`;
 
-  const telemetry = applyDamageTelemetry(state, actor, card.name, lifeChanges);
+  const tel = applyDamageTelemetry(state, actor, fc.card.name, lifeChanges);
 
   return {
-    next: {
+    next: syncActiveCards({
       ...state,
-      phase: 'ACTIVATED',
-      damageDealt: telemetry.damageDealt,
-      biggestHit: telemetry.biggestHit,
-      activeCard: nextActive,
+      field,
       graveyard: nextGrave,
+      phase: 'ACTIVATED',
+      spotlight: { card: fc.card, owner: actor, faceDown: false, label: 'EFFECT', expiresAt: Date.now() + 2200 },
+      damageDealt: tel.damageDealt,
+      biggestHit: tel.biggestHit,
       actionLog: pushLog(state, actor, summary),
       activePrompt: null,
       lastEvent: summary,
-    },
+    }),
     lifeChanges,
     summary,
   };
@@ -553,23 +1594,469 @@ export function advanceTurnStep(state: DuelState, endTurn = false): DuelState {
     }
   }
 
+  const field = ensureField(state);
+  const prevTurn = state.turn;
   const nextTurn = opponentOf(state.turn);
   const nextNum = (state.turnNumber ?? 1) + 1;
-  const resetCard = (c: ActiveCard | null): ActiveCard | null =>
-    c ? { ...c, tapped: false, usedEffectThisTurn: false } : null;
-  const summary = `TURN ${nextNum} -> ${nextTurn.toUpperCase()}`;
-  return {
+  const notes: string[] = [];
+
+  // Pokémon Checkup: Poison (+10) & Burn (+20) tick on outgoing Active Pokémon; clear Paralysis
+  for (const fc of field[prevTurn]) {
+    if (fc.zone === 'active') {
+      if (fc.statusCondition === 'poisoned') {
+        fc.damageTaken = (fc.damageTaken ?? 0) + 10;
+        notes.push(`${fc.card.name} +10 PSN`);
+      } else if (fc.statusCondition === 'burned') {
+        fc.damageTaken = (fc.damageTaken ?? 0) + 20;
+        notes.push(`${fc.card.name} +20 BRN`);
+      } else if (fc.statusCondition === 'paralyzed') {
+        fc.statusCondition = null;
+        notes.push(`${fc.card.name} PAR cured`);
+      }
+    }
+  }
+
+  // MTG Untap Step + Yu-Gi-Oh! Attack reset + Damage clear on incoming player's permanents
+  for (const fc of field[nextTurn]) {
+    fc.tapped = false;
+    fc.hasAttackedThisTurn = false;
+    if (state.gameId === 'mtg') fc.damageTaken = 0;
+  }
+
+  const summary = `TURN ${nextNum} -> ${nextTurn.toUpperCase()}${notes.length ? ` (${notes.join(', ')})` : ''}`;
+  return syncActiveCards({
     ...state,
+    field,
     turn: nextTurn,
     turnNumber: nextNum,
     step: 'DRAW',
     phase: 'IDLE',
-    activeCard: {
-      ...state.activeCard,
-      [nextTurn]: resetCard(state.activeCard[nextTurn]),
-    },
+    normalSummonedThisTurn: { p1: false, p2: false },
+    energyAttachedThisTurn: { p1: false, p2: false },
+    pendingReaction: null,
     actionLog: pushLog(state, nextTurn, summary),
     activePrompt: null,
     lastEvent: summary,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Tactical Tabletop Utilities: Effective Stats, Duel Clash Preview,
+// Buffs/Debuffs, Tokens, LIFO Chain Stack & Phase Reminders
+// ---------------------------------------------------------------------------
+export function getEffectiveStats(fc: FieldCard): {
+  atk: number;
+  def: number;
+  atkMod: number;
+  defMod: number;
+} {
+  const baseAtk = toNumber(fc.card.stats.atk ?? fc.card.stats.power) ?? 0;
+  const baseDef = toNumber(fc.card.stats.def ?? fc.card.stats.toughness) ?? 0;
+  const atkMod = fc.atkMod ?? 0;
+  const defMod = fc.defMod ?? 0;
+  const counters = fc.counters ?? 0;
+  return {
+    atk: Math.max(0, baseAtk + atkMod + counters),
+    def: Math.max(0, baseDef + defMod + counters),
+    atkMod,
+    defMod,
   };
+}
+
+export interface CombatPreview {
+  attacker: FieldCard;
+  defender: FieldCard | null;
+  defenderFaceDown: boolean;
+  attackerStat: number;
+  defenderStat: number;
+  defenderStatLabel: string;
+  oppDelta: number;
+  youDelta: number;
+  outcomeLabel: string;
+  outcomeTone: 'win' | 'loss' | 'even';
+}
+
+export function previewCombatOutcome(
+  state: DuelState,
+  game: GameConfig,
+  attacker: PlayerId,
+  attackerId?: string | null,
+  targetId?: string | null,
+): CombatPreview | null {
+  const field = ensureField(state);
+  const defender = opponentOf(attacker);
+  const atkFc =
+    (attackerId ? field[attacker].find((x) => x.instanceId === attackerId) : undefined) ??
+    getSelectedFieldCard(field, state.selectedSlot, attacker);
+  if (!atkFc) return null;
+
+  const atkMech = extractCardMechanics(game.id, atkFc.card);
+  const { atk } = getEffectiveStats(atkFc);
+
+  if (game.id === 'yugioh') {
+    const defMonsters = field[defender].filter((fc) => fc.zone === 'monster');
+    const defFc =
+      (targetId ? defMonsters.find((x) => x.instanceId === targetId) : undefined) ??
+      (state.targetSlot?.[attacker]
+        ? defMonsters.find((x) => x.instanceId === state.targetSlot?.[attacker])
+        : undefined) ??
+      defMonsters[0] ??
+      null;
+
+    if (!defFc) {
+      return {
+        attacker: atkFc,
+        defender: null,
+        defenderFaceDown: false,
+        attackerStat: atk,
+        defenderStat: 0,
+        defenderStatLabel: 'DIRECT',
+        oppDelta: -atk,
+        youDelta: 0,
+        outcomeLabel: `DIRECT -${atk} LP`,
+        outcomeTone: 'win',
+      };
+    }
+
+    if (defFc.faceDown) {
+      return {
+        attacker: atkFc,
+        defender: defFc,
+        defenderFaceDown: true,
+        attackerStat: atk,
+        defenderStat: 0,
+        defenderStatLabel: 'SET',
+        oppDelta: 0,
+        youDelta: 0,
+        outcomeLabel: 'ATTACK SET CARD · ???',
+        outcomeTone: 'even',
+      };
+    }
+
+    const { atk: defAtk, def: defDef } = getEffectiveStats(defFc);
+    if (defFc.position === 'attack') {
+      if (atk > defAtk) {
+        const diff = atk - defAtk;
+        return {
+          attacker: atkFc,
+          defender: defFc,
+          defenderFaceDown: false,
+          attackerStat: atk,
+          defenderStat: defAtk,
+          defenderStatLabel: 'ATK',
+          oppDelta: -diff,
+          youDelta: 0,
+          outcomeLabel: `OPP -${diff} LP · KO`,
+          outcomeTone: 'win',
+        };
+      }
+      if (atk < defAtk) {
+        const diff = defAtk - atk;
+        return {
+          attacker: atkFc,
+          defender: defFc,
+          defenderFaceDown: false,
+          attackerStat: atk,
+          defenderStat: defAtk,
+          defenderStatLabel: 'ATK',
+          oppDelta: 0,
+          youDelta: -diff,
+          outcomeLabel: `YOU -${diff} LP · KO`,
+          outcomeTone: 'loss',
+        };
+      }
+      return {
+        attacker: atkFc,
+        defender: defFc,
+        defenderFaceDown: false,
+        attackerStat: atk,
+        defenderStat: defAtk,
+        defenderStatLabel: 'ATK',
+        oppDelta: 0,
+        youDelta: 0,
+        outcomeLabel: 'DOUBLE KO · 0 LP',
+        outcomeTone: 'even',
+      };
+    }
+
+    // Face-up Defense Position
+    if (atk > defDef) {
+      const piercing = atkMech.keywords.includes('Piercing');
+      const diff = atk - defDef;
+      return {
+        attacker: atkFc,
+        defender: defFc,
+        defenderFaceDown: false,
+        attackerStat: atk,
+        defenderStat: defDef,
+        defenderStatLabel: 'DEF',
+        oppDelta: piercing ? -diff : 0,
+        youDelta: 0,
+        outcomeLabel: piercing ? `OPP -${diff} LP · PIERCE` : 'DESTROY · 0 LP',
+        outcomeTone: 'win',
+      };
+    }
+    if (atk < defDef) {
+      const diff = defDef - atk;
+      return {
+        attacker: atkFc,
+        defender: defFc,
+        defenderFaceDown: false,
+        attackerStat: atk,
+        defenderStat: defDef,
+        defenderStatLabel: 'DEF',
+        oppDelta: 0,
+        youDelta: -diff,
+        outcomeLabel: `YOU -${diff} LP · RECOIL`,
+        outcomeTone: 'loss',
+      };
+    }
+    return {
+      attacker: atkFc,
+      defender: defFc,
+      defenderFaceDown: false,
+      attackerStat: atk,
+      defenderStat: defDef,
+      defenderStatLabel: 'DEF',
+      oppDelta: 0,
+      youDelta: 0,
+      outcomeLabel: 'STALEMATE · 0 LP',
+      outcomeTone: 'even',
+    };
+  }
+
+  if (game.id === 'mtg') {
+    const hasLifelink = atkMech.keywords.includes('Lifelink');
+    const defFc =
+      (targetId ? field[defender].find((x) => x.instanceId === targetId) : undefined) ?? null;
+    if (!defFc) {
+      return {
+        attacker: atkFc,
+        defender: null,
+        defenderFaceDown: false,
+        attackerStat: atk,
+        defenderStat: 0,
+        defenderStatLabel: 'UNBLOCKED',
+        oppDelta: -atk,
+        youDelta: hasLifelink ? atk : 0,
+        outcomeLabel: hasLifelink ? `OPP -${atk} · YOU +${atk}` : `OPP -${atk} LIFE`,
+        outcomeTone: 'win',
+      };
+    }
+    const { atk: bAtk, def: bDef } = getEffectiveStats(defFc);
+    return {
+      attacker: atkFc,
+      defender: defFc,
+      defenderFaceDown: false,
+      attackerStat: atk,
+      defenderStat: bDef,
+      defenderStatLabel: `${bAtk}/${bDef}`,
+      oppDelta: 0,
+      youDelta: hasLifelink ? atk : 0,
+      outcomeLabel: atk >= bDef ? 'LETHAL BLOCK' : 'BLOCKED',
+      outcomeTone: atk >= bDef ? 'win' : 'even',
+    };
+  }
+
+  if (game.id === 'pokemon') {
+    const move = atkMech.attacks[0];
+    const dmg = move?.damage ?? 0;
+    const defFc = field[defender].find((fc) => fc.zone === 'active') ?? field[defender][0] ?? null;
+    if (!defFc) return null;
+    const hp = toNumber(defFc.card.stats.hp) ?? 60;
+    const nextDmg = (defFc.damageTaken ?? 0) + dmg;
+    const isKo = nextDmg >= hp;
+    return {
+      attacker: atkFc,
+      defender: defFc,
+      defenderFaceDown: false,
+      attackerStat: dmg,
+      defenderStat: Math.max(0, hp - (defFc.damageTaken ?? 0)),
+      defenderStatLabel: 'HP',
+      oppDelta: 0,
+      youDelta: isKo ? -pokemonPrizeValue(defFc.card) : 0,
+      outcomeLabel: isKo ? `KO! TAKE ${pokemonPrizeValue(defFc.card)} PRIZE` : `${dmg} DMG (${nextDmg}/${hp})`,
+      outcomeTone: isKo ? 'win' : 'even',
+    };
+  }
+
+  return null;
+}
+
+export function resolveModifyStats(
+  state: DuelState,
+  actor: PlayerId,
+  atkDelta: number,
+  defDelta = 0,
+  instanceId?: string,
+): { next: DuelState; summary: string } {
+  const field = ensureField(state);
+  const fc = field[actor].find((x) => x.instanceId === (instanceId ?? state.selectedSlot?.[actor]));
+  if (!fc) return { next: state, summary: 'No card selected.' };
+  fc.atkMod = (fc.atkMod ?? 0) + atkDelta;
+  fc.defMod = (fc.defMod ?? 0) + defDelta;
+  const eff = getEffectiveStats(fc);
+  const summary = `${fc.card.name} ATK ${eff.atk} (${atkDelta >= 0 ? '+' : ''}${atkDelta})`;
+  return {
+    next: syncActiveCards({
+      ...state,
+      field,
+      actionLog: pushLog(state, actor, summary),
+      lastEvent: summary,
+    }),
+    summary,
+  };
+}
+
+export function resolveSetStatValue(
+  state: DuelState,
+  actor: PlayerId,
+  stat: 'atk' | 'def',
+  targetValue: number,
+  instanceId?: string,
+): { next: DuelState; summary: string } {
+  const field = ensureField(state);
+  const fc = field[actor].find((x) => x.instanceId === (instanceId ?? state.selectedSlot?.[actor]));
+  if (!fc) return { next: state, summary: 'No card selected.' };
+  const clamped = Math.max(0, Math.round(targetValue));
+  if (stat === 'atk') {
+    const base = toNumber(fc.card.stats.atk ?? fc.card.stats.power) ?? 0;
+    fc.atkMod = clamped - base - (fc.counters ?? 0);
+  } else {
+    const base = toNumber(fc.card.stats.def ?? fc.card.stats.toughness) ?? 0;
+    fc.defMod = clamped - base - (fc.counters ?? 0);
+  }
+  const summary = `${fc.card.name} ${stat.toUpperCase()} set to ${clamped}`;
+  return {
+    next: syncActiveCards({
+      ...state,
+      field,
+      actionLog: pushLog(state, actor, summary),
+      lastEvent: summary,
+    }),
+    summary,
+  };
+}
+
+export function resolveSummonToken(
+  state: DuelState,
+  game: GameConfig,
+  actor: PlayerId,
+  atk = 0,
+  def = 0,
+  name = 'Token',
+): { next: DuelState; summary: string } {
+  const tokenCard: ActiveCard = {
+    id: `token-${Date.now()}-${slotIdSeq++}`,
+    name: name.trim() || 'Token',
+    type: game.id === 'mtg' ? 'Creature Token' : 'Monster / Token',
+    stats:
+      game.id === 'mtg'
+        ? { power: atk, toughness: Math.max(1, def) }
+        : { atk, def, level: 1, attribute: 'TOKEN' },
+    effect: 'Special Summoned Token. Cannot be added to the hand or Deck.',
+    accentColor: '#34D399',
+    position: 'attack',
+    source: 'custom',
+  };
+  const prevNorm = state.normalSummonedThisTurn;
+  const res = resolveSummonRule({ ...state, casualMode: true }, game, actor, tokenCard, {
+    zone: game.id === 'mtg' ? 'battlefield' : 'monster',
+  });
+  return {
+    next: {
+      ...res.next,
+      casualMode: state.casualMode,
+      normalSummonedThisTurn: prevNorm,
+    },
+    summary: `${actor.toUpperCase()} summoned ${tokenCard.name} (${atk}/${def})`,
+  };
+}
+
+export function resolvePushChainLink(
+  state: DuelState,
+  actor: PlayerId,
+  card: ActiveCard,
+  note?: string,
+): { next: DuelState; linkNumber: number; summary: string } {
+  const stack = [...(state.chainStack ?? [])];
+  const linkNumber = stack.length + 1;
+  stack.push({
+    id: reactionIdSeq++,
+    linkNumber,
+    owner: actor,
+    card,
+    note,
+  });
+  const summary = `CHAIN LINK ${linkNumber}: ${card.name}`;
+  return {
+    next: {
+      ...state,
+      chainStack: stack,
+      spotlight: {
+        card,
+        owner: actor,
+        label: `CHAIN ${linkNumber}`,
+        expiresAt: Date.now() + 2600,
+      },
+      actionLog: pushLog(state, actor, summary),
+      lastEvent: summary,
+    },
+    linkNumber,
+    summary,
+  };
+}
+
+export function resolvePopChainLink(state: DuelState): {
+  next: DuelState;
+  resolved: { linkNumber: number; card: ActiveCard; owner: PlayerId } | null;
+  summary: string;
+} {
+  const stack = [...(state.chainStack ?? [])];
+  const top = stack.pop();
+  if (!top) return { next: state, resolved: null, summary: 'Chain stack is empty.' };
+  const summary = `RESOLVE CL${top.linkNumber}: ${top.card.name}`;
+  return {
+    next: {
+      ...state,
+      chainStack: stack,
+      spotlight: {
+        card: top.card,
+        owner: top.owner,
+        label: `RESOLVE CL${top.linkNumber}`,
+        expiresAt: Date.now() + 2200,
+      },
+      actionLog: pushLog(state, top.owner, summary),
+      lastEvent: summary,
+    },
+    resolved: { linkNumber: top.linkNumber, card: top.card, owner: top.owner },
+    summary,
+  };
+}
+
+export function resolveClearChain(state: DuelState): DuelState {
+  return { ...state, chainStack: [] };
+}
+
+export function findPhaseReminders(
+  state: DuelState,
+  actor: PlayerId,
+  step: TurnStep,
+): string | null {
+  const field = ensureField(state);
+  const gy = state.graveyard?.[actor] ?? [];
+  const allCards: ActiveCard[] = [
+    ...field[actor].filter((fc) => !fc.faceDown).map((fc) => fc.card),
+    ...gy,
+  ];
+  const needle =
+    step === 'DRAW'
+      ? /\bstandby phase\b|\bdraw phase\b/i
+      : step === 'END'
+        ? /\bend phase\b/i
+        : null;
+  if (!needle) return null;
+  const hit = allCards.find((c) => needle.test(c.effect ?? ''));
+  if (!hit) return null;
+  return `${step === 'END' ? 'END' : 'STANDBY'}: ${hit.name.slice(0, 14)}`;
 }

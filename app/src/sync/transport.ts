@@ -79,21 +79,44 @@ export class SameDeviceTransport extends BaseTransport implements RoomTransport 
  */
 export class DirectP2PTransport extends BaseTransport implements RoomTransport {
   readonly kind: SyncMode = 'p2p';
+  readonly internetMode: boolean;
   private pc: RTCPeerConnection;
   private dc: RTCDataChannel | null = null;
 
-  constructor() {
+  constructor(internetMode = false) {
     super();
-    // Empty iceServers ensures strictly direct LAN/host candidate pairing with zero external servers.
-    this.pc = new RTCPeerConnection({ iceServers: [] });
+    this.internetMode = internetMode;
+    // Local Bridge mode stays strictly LAN/host-only; Online mode adds public STUN servers.
+    const iceServers: RTCIceServer[] = internetMode
+      ? [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }]
+      : [];
+    this.pc = new RTCPeerConnection({ iceServers });
     this.pc.onconnectionstatechange = () => {
       const state = this.pc.connectionState;
-      if (state === 'connected') this.setStatus('connected', 'Direct P2P link active (no server).');
-      else if (state === 'connecting' || state === 'new') this.setStatus('connecting', 'Negotiating direct link...');
-      else if (state === 'failed') this.setStatus('error', 'P2P connection failed. Ensure both phones share Wi-Fi.');
-      else if (state === 'disconnected' || state === 'closed') this.setStatus('disconnected', 'Direct link closed.');
+      if (state === 'connected') {
+        this.setStatus(
+          'connected',
+          internetMode ? 'Online P2P link active (STUN).' : 'Direct LAN Bridge link active.',
+        );
+      } else if (state === 'connecting' || state === 'new') {
+        this.setStatus('connecting', internetMode ? 'Negotiating online link...' : 'Negotiating direct link...');
+      } else if (state === 'failed') {
+        this.setStatus(
+          'error',
+          internetMode
+            ? 'Online P2P failed (strict NAT). Try WebSocket relay mode.'
+            : 'P2P connection failed. Ensure both phones share Wi-Fi.',
+        );
+      } else if (state === 'disconnected' || state === 'closed') {
+        this.setStatus('disconnected', 'Direct link closed.');
+      }
     };
-    this.setStatus('idle', 'Ready to create or accept a direct P2P pairing code.');
+    this.setStatus(
+      'idle',
+      internetMode
+        ? 'Ready to exchange online P2P pairing codes.'
+        : 'Ready to create or accept a direct LAN pairing code.',
+    );
   }
 
   private waitForIceGathering(timeoutMs = 2500): Promise<void> {
@@ -128,12 +151,54 @@ export class DirectP2PTransport extends BaseTransport implements RoomTransport {
     };
   }
 
-  private static encodeSignal(desc: RTCSessionDescriptionInit): string {
-    return btoa(JSON.stringify({ t: desc.type, s: desc.sdp }));
+  private static bytesToBase64Url(bytes: Uint8Array): string {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   }
 
-  private static decodeSignal(token: string): RTCSessionDescriptionInit {
-    const raw = JSON.parse(atob(token.trim())) as { t?: RTCSdpType; s?: string };
+  private static base64UrlToBytes(str: string): Uint8Array {
+    const pad = str.length % 4 === 0 ? '' : '='.repeat(4 - (str.length % 4));
+    const bin = atob(str.replace(/-/g, '+').replace(/_/g, '/') + pad);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  private static async encodeSignal(desc: RTCSessionDescriptionInit): Promise<string> {
+    const json = JSON.stringify({ t: desc.type, s: desc.sdp });
+    if (typeof CompressionStream !== 'undefined') {
+      try {
+        const stream = new Blob([json])
+          .stream()
+          .pipeThrough(new CompressionStream('deflate-raw'));
+        const buf = new Uint8Array(await new Response(stream).arrayBuffer());
+        return `z:${DirectP2PTransport.bytesToBase64Url(buf)}`;
+      } catch {
+        // Fall through to legacy uncompressed encoding
+      }
+    }
+    return btoa(json);
+  }
+
+  private static async decodeSignal(token: string): Promise<RTCSessionDescriptionInit> {
+    const trimmed = token.trim();
+    let json: string;
+    if (trimmed.startsWith('z:')) {
+      if (typeof DecompressionStream === 'undefined') {
+        throw new Error('This browser cannot decode compressed pairing links.');
+      }
+      const bytes = DirectP2PTransport.base64UrlToBytes(trimmed.slice(2));
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const stream = new Blob([copy])
+        .stream()
+        .pipeThrough(new DecompressionStream('deflate-raw'));
+      json = await new Response(stream).text();
+    } else {
+      json = atob(trimmed);
+    }
+    const raw = JSON.parse(json) as { t?: RTCSdpType; s?: string };
     if (!raw.t || !raw.s) throw new Error('Invalid pairing code.');
     return { type: raw.t, sdp: raw.s };
   }
@@ -146,23 +211,23 @@ export class DirectP2PTransport extends BaseTransport implements RoomTransport {
     await this.pc.setLocalDescription(offer);
     await this.waitForIceGathering();
     if (!this.pc.localDescription) throw new Error('Could not gather local network candidates.');
-    return DirectP2PTransport.encodeSignal(this.pc.localDescription);
+    return await DirectP2PTransport.encodeSignal(this.pc.localDescription);
   }
 
   async acceptOfferAndCreateAnswer(offerToken: string): Promise<string> {
     this.setStatus('connecting', 'Joining host directly...');
     this.pc.ondatachannel = (event) => this.bindDataChannel(event.channel);
-    const offerDesc = DirectP2PTransport.decodeSignal(offerToken);
+    const offerDesc = await DirectP2PTransport.decodeSignal(offerToken);
     await this.pc.setRemoteDescription(offerDesc);
     const answer = await this.pc.createAnswer();
     await this.pc.setLocalDescription(answer);
     await this.waitForIceGathering();
     if (!this.pc.localDescription) throw new Error('Could not create P2P answer.');
-    return DirectP2PTransport.encodeSignal(this.pc.localDescription);
+    return await DirectP2PTransport.encodeSignal(this.pc.localDescription);
   }
 
   async acceptAnswer(answerToken: string): Promise<void> {
-    const answerDesc = DirectP2PTransport.decodeSignal(answerToken);
+    const answerDesc = await DirectP2PTransport.decodeSignal(answerToken);
     await this.pc.setRemoteDescription(answerDesc);
   }
 
