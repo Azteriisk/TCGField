@@ -2938,3 +2938,284 @@ dialog.tcg-dialog::backdrop {
   padding: 4px 6px;
   font-size: 0.58rem;
 }
+
+/* ============================================================================
+ * Card Detail Inspector Modal & 1-Click Starter Pre-Con Decks
+ * ============================================================================ */
+.catalog-art-btn {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+
+.catalog-art-btn:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: -2px;
+}
+
+.catalog-art-btn:hover .catalog-art-img,
+.catalog-art-btn:hover .lib-thumb {
+  transform: scale(1.03);
+}
+
+.catalog-art-img,
+.catalog-art-btn .lib-thumb {
+  transition: transform 160ms ease;
+}
+
+.card-detail-layout {
+  display: grid;
+  grid-template-columns: minmax(210px, 270px) 1fr;
+  gap: 18px;
+  align-items: start;
+}
+
+.card-detail-art-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 63 / 88;
+  border-radius: 4px;
+  border: 1.5px solid var(--border-hard);
+  background: #090908;
+  overflow: hidden;
+}
+
+.card-detail-art {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.card-detail-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(105px, 1fr));
+  gap: 8px;
+}
+
+.stat-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--recess);
+}
+
+.stat-tile-label {
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  color: var(--ink-muted);
+  letter-spacing: 0.06em;
+}
+
+.stat-tile-value {
+  font-family: var(--font-mono);
+  font-size: 0.88rem;
+  color: var(--hud-bone);
+}
+
+.card-detail-effect {
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--recess);
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.card-detail-effect p {
+  margin: 6px 0 0;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+
+.precon-section {
+  padding: 12px;
+  border: 1.5px solid var(--border-hard);
+  border-left: 3px solid var(--brass);
+  border-radius: 3px;
+  background: rgba(18, 18, 17, 0.82);
+}
+
+.precon-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.precon-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--recess);
+}
+
+@media (max-width: 640px) {
+  .card-detail-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .card-detail-art-wrap {
+    max-width: 240px;
+    margin-inline: auto;
+  }
+}
+
+@media (max-width: 560px) {
+  .catalog-grid {
+    grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+    gap: 8px;
+  }
+
+  .virtual-hand-card {
+    flex: 0 0 118px;
+  }
+}
+
+/* ============================================================================
+ * Playing Card Deck Theme & Color Studio
+ * ============================================================================ */
+.pc-theme-studio {
+  padding: 12px;
+  border: 1.5px solid var(--border-hard);
+  border-left: 3px solid var(--brass);
+  border-radius: 3px;
+  background: var(--recess);
+}
+
+.pc-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pc-preset-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border: 1.5px solid var(--rule);
+  border-radius: 3px;
+  background: var(--panel);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pc-preset-btn:hover {
+  border-color: var(--ink);
+}
+
+.pc-preset-btn.active {
+  border-color: var(--brass);
+  background: rgba(229, 169, 59, 0.14);
+  color: var(--hud-bone);
+}
+
+.pc-swatch-dots {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.pc-swatch-dots span {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.pc-color-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.pc-color-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.pc-card-preview {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  border: 2px solid;
+  box-sizing: border-box;
+  font-family: var(--font-display);
+}
+
+.pc-well {
+  width: 100%;
+  height: 100%;
+  border: 1.5px solid;
+  border-radius: 3px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.pc-center-pip {
+  font-size: 3.1rem;
+  line-height: 1;
+}
+
+.pc-card-preview-lg .pc-center-pip {
+  font-size: 4.5rem;
+}
+
+.pc-corner-tl,
+.pc-corner-br {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 0.95;
+  font-weight: 700;
+}
+
+.pc-corner-tl {
+  top: 6px;
+  left: 7px;
+}
+
+.pc-corner-br {
+  bottom: 6px;
+  right: 7px;
+  transform: rotate(180deg);
+}
+
+.pc-corner-tl strong,
+.pc-corner-br strong {
+  font-size: 0.85rem;
+}
+
+.pc-corner-tl small,
+.pc-corner-br small {
+  font-size: 0.68rem;
+}

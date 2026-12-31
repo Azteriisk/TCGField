@@ -2,6 +2,12 @@ import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { playLpRollTick } from '../audio/sfx';
+import {
+  DEFAULT_PLAYING_CARD_THEME,
+  isLightHex,
+  resolvePlayingCardSuitInk,
+  type PlayingCardTheme,
+} from '../games/playingCardTheme';
 import { resolveAssetUrl } from '../library/assetStore';
 import type {
   ActiveCard,
@@ -94,6 +100,7 @@ interface HologramStageProps {
   statMods?: { atkMod?: number; defMod?: number } | null;
   menuVisual?: HoloMenuVisual | null;
   showScoreHud?: boolean;
+  playingCardTheme?: PlayingCardTheme;
   onVisualTierChange?: (tier: CardVisualTier, corsFallbackImageUrl?: string) => void;
 }
 
@@ -222,8 +229,11 @@ const PIP_LAYOUTS: Record<string, Array<[number, number, boolean]>> = {
   ],
 };
 
-/** Custom Dark Field Instrument standard 52-card + Joker deck (63:88 ratio) */
-function makePlayingCardTexture(card: ActiveCard): THREE.CanvasTexture {
+/** Custom themed standard 52-card + Joker deck (63:88 ratio) */
+function makePlayingCardTexture(
+  card: ActiveCard,
+  theme?: PlayingCardTheme,
+): THREE.CanvasTexture {
   const w = 630;
   const h = 880;
   const canvas = document.createElement('canvas');
@@ -231,23 +241,23 @@ function makePlayingCardTexture(card: ActiveCard): THREE.CanvasTexture {
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
 
+  const t = theme ?? DEFAULT_PLAYING_CARD_THEME;
+  const lightStock = isLightHex(t.stockHex);
   const rankRaw = String(card.stats.rank ?? 'A').toUpperCase();
   const isJoker = rankRaw.includes('JOKER') || card.name.toLowerCase().includes('joker');
   const suitStr = String(card.stats.suit ?? '♠');
   const suit = suitStr.slice(0, 1);
-  const isRed =
-    !isJoker &&
-    (String(card.stats.color ?? '').toLowerCase() === 'red' || suit === '♥' || suit === '♦');
 
-  const ink = isJoker ? '#E5A93B' : isRed ? '#FF5422' : '#F5F2EA';
-  const accent = isJoker ? '#FF5422' : isRed ? '#E5A93B' : '#E5A93B';
-  const pipStroke = isRed || isJoker ? undefined : 'rgba(229, 169, 59, 0.55)';
+  const ink = resolvePlayingCardSuitInk(t, suit, isJoker);
+  const accent = t.accentHex;
+  const isBlackSuit = !isJoker && suit !== '♥' && suit !== '♦';
+  const pipStroke = isBlackSuit && !t.fourColorSuits ? `${t.accentHex}88` : undefined;
 
-  // Matte carbon stock + subtle drafting grain lines
-  ctx.fillStyle = '#121211';
+  // Card stock + subtle drafting grain lines
+  ctx.fillStyle = t.stockHex;
   ctx.fillRect(0, 0, w, h);
 
-  ctx.strokeStyle = 'rgba(242, 239, 233, 0.035)';
+  ctx.strokeStyle = lightStock ? 'rgba(20, 20, 19, 0.06)' : 'rgba(242, 239, 233, 0.035)';
   ctx.lineWidth = 1;
   for (let gx = 42; gx < w; gx += 42) {
     ctx.beginPath();
@@ -263,7 +273,7 @@ function makePlayingCardTexture(card: ActiveCard): THREE.CanvasTexture {
   }
 
   // Outer hairline frame + machined corner brackets
-  ctx.strokeStyle = '#2E2C28';
+  ctx.strokeStyle = lightStock ? 'rgba(20, 20, 19, 0.25)' : '#2E2C28';
   ctx.lineWidth = 3;
   ctx.strokeRect(20, 20, w - 40, h - 40);
 
@@ -282,7 +292,7 @@ function makePlayingCardTexture(card: ActiveCard): THREE.CanvasTexture {
   ctx.stroke();
 
   // Micro spec stamps
-  ctx.fillStyle = '#A39D92';
+  ctx.fillStyle = lightStock ? 'rgba(20, 20, 19, 0.55)' : '#A39D92';
   ctx.font = '600 18px "IBM Plex Mono", ui-monospace, monospace';
   ctx.textAlign = 'right';
   ctx.textBaseline = 'top';
@@ -322,9 +332,9 @@ function makePlayingCardTexture(card: ActiveCard): THREE.CanvasTexture {
   const wellY = 148;
   const wellW = w - wellX * 2;
   const wellH = h - wellY * 2;
-  ctx.fillStyle = '#181816';
+  ctx.fillStyle = t.wellHex;
   ctx.fillRect(wellX, wellY, wellW, wellH);
-  ctx.strokeStyle = 'rgba(242, 239, 233, 0.22)';
+  ctx.strokeStyle = lightStock ? 'rgba(20, 20, 19, 0.22)' : 'rgba(242, 239, 233, 0.22)';
   ctx.lineWidth = 2;
   ctx.strokeRect(wellX, wellY, wellW, wellH);
 
@@ -780,7 +790,11 @@ function wrapLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number
   return out;
 }
 
-function makeCardBackSealedTexture(game: GameConfig, tintHex: string): THREE.CanvasTexture {
+function makeCardBackSealedTexture(
+  game: GameConfig,
+  tintHex: string,
+  playingCardTheme?: PlayingCardTheme,
+): THREE.CanvasTexture {
   const w = 630;
   const h = 880;
   const canvas = document.createElement('canvas');
@@ -789,13 +803,15 @@ function makeCardBackSealedTexture(game: GameConfig, tintHex: string): THREE.Can
   const ctx = canvas.getContext('2d')!;
 
   const palette =
-    game.id === 'yugioh'
-      ? { bg: '#2C180D', ring: '#B07B3A', core: '#160B05' }
-      : game.id === 'mtg'
-        ? { bg: '#1B1410', ring: '#E5A93B', core: '#12100E' }
-        : game.id === 'pokemon'
-          ? { bg: '#0F1B33', ring: '#38BDF8', core: '#F5F2EA' }
-          : { bg: '#141413', ring: tintHex, core: '#1E1D1B' };
+    game.cardSource.type === 'playing-cards' && playingCardTheme
+      ? { bg: playingCardTheme.backHex, ring: playingCardTheme.accentHex, core: playingCardTheme.stockHex }
+      : game.id === 'yugioh'
+        ? { bg: '#2C180D', ring: '#B07B3A', core: '#160B05' }
+        : game.id === 'mtg'
+          ? { bg: '#1B1410', ring: '#E5A93B', core: '#12100E' }
+          : game.id === 'pokemon'
+            ? { bg: '#0F1B33', ring: '#38BDF8', core: '#F5F2EA' }
+            : { bg: '#141413', ring: tintHex, core: '#1E1D1B' };
 
   ctx.fillStyle = palette.bg;
   ctx.fillRect(0, 0, w, h);
@@ -1471,6 +1487,7 @@ export function HologramStage({
   statMods = null,
   menuVisual = null,
   showScoreHud = true,
+  playingCardTheme,
   onVisualTierChange,
 }: HologramStageProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1494,6 +1511,7 @@ export function HologramStage({
     statMods,
     menuVisual,
     showScoreHud,
+    playingCardTheme,
     onVisualTierChange,
   });
   stateRef.current = {
@@ -1516,6 +1534,7 @@ export function HologramStage({
     statMods,
     menuVisual,
     showScoreHud,
+    playingCardTheme,
     onVisualTierChange,
   };
 
@@ -2150,7 +2169,7 @@ export function HologramStage({
 
       // Face-down Set / Hidden opponent card: show authentic sealed card back only!
       if (hiddenFaceDown) {
-        setSlabTexture(makeCardBackSealedTexture(g, tintHex));
+        setSlabTexture(makeCardBackSealedTexture(g, tintHex, stateRef.current.playingCardTheme));
         cardSlab.visible = true;
         nfcBadgeMesh.visible = false;
         stateRef.current.onVisualTierChange?.('procedural-card-3d', undefined);
@@ -2161,7 +2180,7 @@ export function HologramStage({
 
       // Tier 3 (special): Vector playing card
       if (g.cardSource.type === 'playing-cards' && !card.imageUrl) {
-        setSlabTexture(makePlayingCardTexture(card));
+        setSlabTexture(makePlayingCardTexture(card, stateRef.current.playingCardTheme));
         cardSlab.visible = true;
         stateRef.current.onVisualTierChange?.('api-card-3d', undefined);
         return;
@@ -2279,11 +2298,11 @@ export function HologramStage({
       clashOppGroup.visible = true;
 
       if (spec.oppFaceDown) {
-        setClashOppTexture(makeCardBackSealedTexture(g, '#E5A93B'));
+        setClashOppTexture(makeCardBackSealedTexture(g, '#E5A93B', stateRef.current.playingCardTheme));
         return;
       }
       if (g.cardSource.type === 'playing-cards' && !spec.oppCard.imageUrl) {
-        setClashOppTexture(makePlayingCardTexture(spec.oppCard));
+        setClashOppTexture(makePlayingCardTexture(spec.oppCard, stateRef.current.playingCardTheme));
         return;
       }
       if (spec.oppCard.imageUrl) {
@@ -3140,7 +3159,7 @@ export function HologramStage({
 
   useEffect(() => {
     updateCardVisualRef.current?.(activeCard, game, faceDown, scopeTintHex);
-  }, [activeCard, game, faceDown, scopeTintHex]);
+  }, [activeCard, game, faceDown, scopeTintHex, playingCardTheme]);
 
   useEffect(() => {
     updateCardBackRef.current?.(activeCard, game, inspectScroll, faceDown, statMods);

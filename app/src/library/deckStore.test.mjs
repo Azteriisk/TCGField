@@ -14,6 +14,15 @@ import {
   buildScryfallQuery,
   buildYgoCatalogUrl,
 } from '../games/catalogQuery.ts';
+import {
+  STARTER_PRECON_DECKS,
+  validateVirtualDeck,
+} from './starterDecks.ts';
+import {
+  PLAYING_CARD_THEMES,
+  isLightHex,
+  resolvePlayingCardSuitInk,
+} from '../games/playingCardTheme.ts';
 
 function makeLibCard(overrides = {}) {
   return {
@@ -159,4 +168,83 @@ test('catalog query builders enforce pagination cap and game-specific filters', 
     buildPokemonQuery({ query: 'Charizard', sort: 'name', pkmnSupertype: 'Pokémon', pkmnType: 'Fire', pkmnSubtype: 'Stage 2' }),
     'name:"*Charizard*" supertype:Pokémon types:Fire subtypes:"Stage 2"',
   );
+});
+
+test('STARTER_PRECON_DECKS contains 7 verified decks across TCGs and Homebrew', () => {
+  assert.equal(STARTER_PRECON_DECKS.length, 7);
+  const gameCounts = { yugioh: 0, mtg: 0, pokemon: 0, 'custom-template': 0 };
+  for (const deck of STARTER_PRECON_DECKS) {
+    gameCounts[deck.gameId] += 1;
+    const total = deck.entries.reduce((s, e) => s + e.count, 0);
+    if (deck.gameId === 'custom-template') {
+      assert.equal(total, 12, `${deck.id} should have 12 cards`);
+    } else {
+      assert.equal(total, 20, `${deck.id} should have 20 cards`);
+      for (const entry of deck.entries) {
+        assert.match(entry.imageUrl ?? '', /^https:\/\//, `${deck.id}/${entry.name} missing https imageUrl`);
+      }
+    }
+    assert.equal(validateVirtualDeck(deck).status, 'ready', `${deck.id} should validate ready`);
+  }
+  assert.deepEqual(gameCounts, { yugioh: 2, mtg: 2, pokemon: 2, 'custom-template': 1 });
+});
+
+test('playing card theme presets resolve 2-color vs 4-color suits and stock luminance', () => {
+  assert.equal(PLAYING_CARD_THEMES.length, 6);
+  const field = PLAYING_CARD_THEMES.find((t) => t.id === 'field-instrument');
+  const royal = PLAYING_CARD_THEMES.find((t) => t.id === 'casino-royal');
+  const neon = PLAYING_CARD_THEMES.find((t) => t.id === 'cyber-neon');
+  assert.equal(isLightHex(field.stockHex), false);
+  assert.equal(isLightHex(royal.stockHex), true);
+  assert.equal(resolvePlayingCardSuitInk(field, '♦'), field.redSuitHex);
+  assert.equal(resolvePlayingCardSuitInk(field, '♣'), field.blackSuitHex);
+  assert.equal(resolvePlayingCardSuitInk(neon, '♦'), '#38BDF8');
+  assert.equal(resolvePlayingCardSuitInk(neon, '♣'), '#2FC27B');
+  assert.equal(resolvePlayingCardSuitInk(neon, '★', true), neon.accentHex);
+});
+
+test('validateVirtualDeck enforces format sizes and copy limits while allowing basic lands/energy', () => {
+  const ygoOver = {
+    id: 't1',
+    name: 'Over',
+    gameId: 'yugioh',
+    createdAt: 0,
+    updatedAt: 0,
+    entries: [{ cardId: 'a', name: 'DM', stats: {}, count: 4 }],
+  };
+  assert.equal(validateVirtualDeck(ygoOver).status, 'warn');
+
+  const mtgLands = {
+    id: 't2',
+    name: 'Lands',
+    gameId: 'mtg',
+    createdAt: 0,
+    updatedAt: 0,
+    entries: [
+      { cardId: 'b', name: 'Mountain', type: 'Basic Land — Mountain', stats: {}, count: 24 },
+      { cardId: 'c', name: 'Bolt', type: 'Instant', stats: {}, count: 4 },
+      ...Array.from({ length: 8 }, (_, i) => ({
+        cardId: `f${i}`,
+        name: `Filler ${i}`,
+        type: 'Creature',
+        stats: {},
+        count: 4,
+      })),
+    ],
+  };
+  assert.equal(validateVirtualDeck(mtgLands).status, 'ready');
+  assert.match(validateVirtualDeck(mtgLands).label, /STANDARD READY/);
+
+  const pkmnBuild = {
+    id: 't3',
+    name: 'Short',
+    gameId: 'pokemon',
+    createdAt: 0,
+    updatedAt: 0,
+    entries: [
+      { cardId: 'e', name: 'Fire Energy', type: 'Basic Energy', stats: {}, count: 10 },
+      { cardId: 'p', name: 'Charmander', type: 'Pokémon · Basic', stats: {}, count: 4 },
+    ],
+  };
+  assert.equal(validateVirtualDeck(pkmnBuild).status, 'build');
 });

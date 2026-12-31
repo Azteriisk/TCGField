@@ -31,6 +31,12 @@ npm run dev
   - **Magic: The Gathering:** Multi-creature board, Instant → GY without overwriting, Flying/Trample/Lifelink/Vigilance/Deathtouch, **Commander Damage tracker (`21` lethal)**, and `DEMO DUEL` (*Shivan Dragon vs Serra Angel*).
   - **Pokémon TCG:** Active + Bench, Attach Energy, Evolution preserving damage, Poison/Burn Checkup, **Weakness `×2` & Resistance `-20` math**, Prize counter, and `DEMO DUEL` (*Charizard + Pikachu vs Blastoise*).
   - **Standard Playing Cards:** Shuffled 52-card shoe, War tie-pot, Blackjack Soft/Hard Aces with hidden hole cards.
+- **All Cards Catalog, NFC-Verified Owned Seal & Virtual Decks (Play Without Physical Cards):**
+  - **3-Tab Library (`My Collection` | `All Cards` | `Virtual Decks`):** Browse official Yu-Gi-Oh!, Magic: The Gathering, and Pokémon TCG artwork with game-specific filters, **24-card viewport-gated pagination**, 10-minute caching, polite rate limiting, and a full-resolution **Card Detail Inspector** modal.
+  - **NFC-Verified Owned Corner Seal (2D & 3D):** Cards linked to an NTAG215 sleeve automatically display an emerald/gold shield badge across the catalog, collection, virtual decks, private hand tray, and 3D hologram projection.
+  - **Virtual Decks & 1-Click Starter Pre-Cons:** Seven ready-made starter decks (*Yugi*, *Kaiba*, *Red Burn*, *Azorius Sky Control*, *Charizard*, *Blastoise*, plus *Homebrew Starter*) with advisory legality hints and a private, un-mirrored Arena **Hand / Deck / Tutor** drawer.
+  - **Playing Card Deck Theme & Color Studio:** Standard 52-card decks skip deck-building and instead offer 6 optical presets (*Field Instrument*, *Casino Royal*, *Cyber Neon*, *Emerald Felt*, *Midnight Gold*, *Ice Crystal*), custom stock/ink/trim/back color pickers, and a 4-color suit toggle applied live in the 3D hologram.
+  - **1-Tap `READABLE` ↔ `45° GLASS` Toggle:** Switch the hologram canvas upright from the bottom dock anytime you test or demo without the 45° glass bridge.
 - **NFC Tag Station, Decklist Import & Non-NFC Input Modes:**
   - **4 Input Modes:** `NFC Tags`, `Voice Cues` (auto-armed mic triggers), `Glass Scan` (projected `63:88` cyan alignment brackets + 1-tap burst scan), and `Touch / Manual`.
   - **Batch NFC Tag Station & Rapid NFC Sweep:** Import **`.ydk` Yu-Gi-Oh! passcodes** or plain-text MTG/Pokémon decklists into IndexedDB, then tap sleeved tags one by one to bind and auto-advance hands-free. Mid-game taps on unassigned tags open the bind prompt directly.
@@ -63,6 +69,7 @@ TCGField/
 │   ├── relay.mjs            # Zero-dependency RFC 6455 LAN WebSocket relay
 │   └── setup_console.py     # Interactive cross-platform Wi-Fi & relay setup CLI
 ├── games/                   # Pluggable game definitions & JSON schema (yugioh, mtg, pokemon, playing-cards, custom)
+├── relay-worker/            # Cloudflare Workers Free-Tier wss:// relay (SQLite Durable Objects)
 └── docs/                    # Build Guide, BOM, Wiring, Print Guide, Architecture & release pack (incl. showcase GIF)
 ```
 

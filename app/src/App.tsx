@@ -27,6 +27,12 @@ import { ScanDialog, type PeerScanNotice } from './components/ScanDialog';
 import { captureBurstScan, type ScanFrameAnalysis } from './scanner/cardScanner';
 import { StatsView } from './components/StatsView';
 import { lookupCard } from './games/adapters';
+import {
+  PLAYING_CARD_THEMES,
+  loadPlayingCardTheme,
+  savePlayingCardTheme,
+  type PlayingCardTheme,
+} from './games/playingCardTheme';
 import { BUILT_IN_GAMES, getAllGames, getGameById, isCustomGameId } from './games/registry';
 import { getSignatureEffect } from './games/signatureEffects';
 import { HologramStage, type ClashVisualSpec, type HoloHudData, type HoloMenuVisual, type HudParallaxMode } from './hologram/HologramStage';
@@ -47,6 +53,7 @@ import {
   getOpeningHandSize,
   listVirtualDecks,
 } from './library/deckStore';
+import { getStarterDeckById, getStarterDecksForGame } from './library/starterDecks';
 import { ParallaxTracker, type HeadPose } from './parallax/parallaxTracker';
 import {
   advanceTurnStep,
@@ -365,6 +372,12 @@ export function App() {
   const [libraryCount, setLibraryCount] = useState(0);
   const [libraryRefreshKey, setLibraryRefreshKey] = useState(0);
   const [libraryInitialSubTab, setLibraryInitialSubTab] = useState<'collection' | 'catalog' | 'decks'>('collection');
+  const [libraryInitialCatalogGameId, setLibraryInitialCatalogGameId] = useState<string | null>(null);
+  const [playingCardTheme, setPlayingCardTheme] = useState<PlayingCardTheme>(() => loadPlayingCardTheme());
+  const updatePlayingCardTheme = useCallback((next: PlayingCardTheme) => {
+    setPlayingCardTheme(next);
+    savePlayingCardTheme(next);
+  }, []);
   const [virtualDecks, setVirtualDecks] = useState<VirtualDeck[]>([]);
   const [activeDeckId, setActiveDeckId] = useState<string | null>(null);
   const [virtualPile, setVirtualPile] = useState<ActiveCard[]>([]);
@@ -484,13 +497,20 @@ export function App() {
   const ownedLookup = useMemo(() => buildOwnedLookup(libraryCards), [libraryCards]);
 
   const activeDeck = useMemo(
-    () => virtualDecks.find((d) => d.id === activeDeckId) ?? null,
+    () =>
+      virtualDecks.find((d) => d.id === activeDeckId) ??
+      (activeDeckId ? getStarterDeckById(activeDeckId) : null),
     [activeDeckId, virtualDecks],
   );
 
   const decksForSelectedGame = useMemo(
     () => virtualDecks.filter((d) => d.gameId === selectedGameId),
     [selectedGameId, virtualDecks],
+  );
+
+  const starterDecksForSelectedGame = useMemo(
+    () => getStarterDecksForGame(selectedGameId),
+    [selectedGameId],
   );
 
   const refreshMatches = useCallback(async () => {
@@ -3081,35 +3101,87 @@ export function App() {
                     </div>
                   )}
 
-                  <div className="stack">
-                    <div className="row-between wrap">
-                      <span className="label">Virtual Deck (Play Without Physical Cards)</span>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-ghost"
-                        onClick={() => {
-                          playKeyClick();
-                          setLibraryInitialSubTab('decks');
-                          setActiveTab('library');
+                  {game.cardSource.type === 'playing-cards' ? (
+                    <div className="stack">
+                      <div className="row-between wrap">
+                        <span className="label">Playing Card Set Theme</span>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={() => {
+                            playKeyClick();
+                            setLibraryInitialCatalogGameId(game.id);
+                            setLibraryInitialSubTab('catalog');
+                            setActiveTab('library');
+                          }}
+                        >
+                          Customize Colors →
+                        </button>
+                      </div>
+                      <select
+                        className="select-input"
+                        aria-label="Playing card set theme"
+                        value={playingCardTheme.id}
+                        onChange={(e) => {
+                          const preset = PLAYING_CARD_THEMES.find((p) => p.id === e.target.value);
+                          if (preset) updatePlayingCardTheme(preset);
                         }}
                       >
-                        Build Deck →
-                      </button>
+                        {PLAYING_CARD_THEMES.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}{p.fourColorSuits ? ' (4-Color Suits)' : ''}
+                          </option>
+                        ))}
+                        {!PLAYING_CARD_THEMES.some((p) => p.id === playingCardTheme.id) && (
+                          <option value={playingCardTheme.id}>Custom Palette</option>
+                        )}
+                      </select>
                     </div>
-                    <select
-                      className="select-input"
-                      aria-label="Virtual deck for arena"
-                      value={activeDeck?.gameId === selectedGameId ? activeDeck.id : ''}
-                      onChange={(e) => setActiveDeckId(e.target.value || null)}
-                    >
-                      <option value="">None — Physical Cards / NFC / Scan</option>
-                      {decksForSelectedGame.map((d) => (
-                        <option key={d.id} value={d.id}>
-                          {d.name} ({d.entries.reduce((s, x) => s + x.count, 0)} cards)
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  ) : (
+                    <div className="stack">
+                      <div className="row-between wrap">
+                        <span className="label">Virtual Deck (Play Without Physical Cards)</span>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={() => {
+                            playKeyClick();
+                            setLibraryInitialCatalogGameId(null);
+                            setLibraryInitialSubTab('decks');
+                            setActiveTab('library');
+                          }}
+                        >
+                          Build Deck →
+                        </button>
+                      </div>
+                      <select
+                        className="select-input"
+                        aria-label="Virtual deck for arena"
+                        value={activeDeck?.gameId === selectedGameId ? activeDeck.id : ''}
+                        onChange={(e) => setActiveDeckId(e.target.value || null)}
+                      >
+                        <option value="">None — Physical Cards / NFC / Scan</option>
+                        {decksForSelectedGame.length > 0 && (
+                          <optgroup label="Your Virtual Decks">
+                            {decksForSelectedGame.map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {d.name} ({d.entries.reduce((s, x) => s + x.count, 0)} cards)
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {starterDecksForSelectedGame.length > 0 && (
+                          <optgroup label="1-Click Starter Pre-Con Decks">
+                            {starterDecksForSelectedGame.map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {d.name} ({d.entries.reduce((s, x) => s + x.count, 0)} cards)
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
+                    </div>
+                  )}
                 </section>
 
                 {/* RIGHT RACK: Interactive Optical Bridge Seat + Pre-Mount Sync */}
@@ -3297,6 +3369,9 @@ export function App() {
               activeGameId={selectedGameId}
               activeDeckId={activeDeckId}
               initialSubTab={libraryInitialSubTab}
+              initialCatalogGameId={libraryInitialCatalogGameId}
+              playingCardTheme={playingCardTheme}
+              onPlayingCardThemeChange={updatePlayingCardTheme}
               canSyncPeer={connectionStatus === 'connected'}
               listeningForNfcCardId={listeningNfcCardId}
               lastNfcNotice={lastNfcNotice}
@@ -3313,6 +3388,7 @@ export function App() {
                 setInspectSide('self');
                 setDuel(next);
                 playSummon();
+                setHoloScreen('duel');
                 setView('arena');
               }}
               onPlayVirtualDeck={launchArenaWithVirtualDeck}
@@ -3461,6 +3537,7 @@ export function App() {
           statMods={holoScreen === 'duel' ? stageStatMods : null}
           menuVisual={activeMenuVisual}
           showScoreHud={holoScreen === 'duel'}
+          playingCardTheme={playingCardTheme}
           onVisualTierChange={(_, corsUrl) => {
             setCorsCardImageUrl(corsUrl ?? null);
           }}
@@ -4410,15 +4487,17 @@ export function App() {
           >
             LIB [{libraryCount}]
           </button>
-          {(activeDeck?.gameId === game.id || decksForSelectedGame.length > 0 || virtualHand.length > 0 || virtualPile.length > 0) && (
+          {game.cardSource.type !== 'playing-cards' &&
+            (activeDeck?.gameId === game.id || decksForSelectedGame.length > 0 || starterDecksForSelectedGame.length > 0 || virtualHand.length > 0 || virtualPile.length > 0) && (
             <>
               <button
                 type="button"
                 className="dock-btn"
-                disabled={virtualPile.length === 0 && !activeDeck}
+                disabled={virtualPile.length === 0 && !activeDeck && starterDecksForSelectedGame.length === 0}
                 onClick={() => {
-                  if (virtualPile.length === 0 && virtualHand.length === 0 && activeDeck) {
-                    dealVirtualDeck(activeDeck);
+                  if (virtualPile.length === 0 && virtualHand.length === 0) {
+                    const target = activeDeck?.gameId === game.id ? activeDeck : decksForSelectedGame[0] ?? starterDecksForSelectedGame[0];
+                    if (target) dealVirtualDeck(target);
                   } else {
                     drawFromVirtualDeck(1);
                   }
@@ -4433,7 +4512,7 @@ export function App() {
                 onClick={() => {
                   playKeyClick();
                   if (!virtualHandOpen && virtualHand.length === 0 && virtualPile.length === 0) {
-                    const target = activeDeck?.gameId === game.id ? activeDeck : decksForSelectedGame[0];
+                    const target = activeDeck?.gameId === game.id ? activeDeck : decksForSelectedGame[0] ?? starterDecksForSelectedGame[0];
                     if (target) dealVirtualDeck(target);
                   }
                   setVirtualHandOpen((o) => !o);
@@ -4619,21 +4698,36 @@ export function App() {
               <span className="rack-index" style={{ color: 'var(--hud-bone)' }}>
                 PRIVATE HAND ({virtualHand.length}) · DECK ({virtualPile.length})
               </span>
-              {decksForSelectedGame.length > 0 && (
+              {(decksForSelectedGame.length > 0 || starterDecksForSelectedGame.length > 0) && (
                 <select
                   className="select-input"
                   aria-label="Switch active virtual deck"
                   value={activeDeck?.gameId === game.id ? activeDeck.id : ''}
                   onChange={(e) => {
-                    const chosen = virtualDecks.find((d) => d.id === e.target.value);
+                    const chosen =
+                      virtualDecks.find((d) => d.id === e.target.value) ??
+                      getStarterDeckById(e.target.value);
                     if (chosen) dealVirtualDeck(chosen);
                   }}
                 >
-                  {decksForSelectedGame.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name}
-                    </option>
-                  ))}
+                  {decksForSelectedGame.length > 0 && (
+                    <optgroup label="Your Virtual Decks">
+                      {decksForSelectedGame.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {starterDecksForSelectedGame.length > 0 && (
+                    <optgroup label="Starter Pre-Con Decks">
+                      {starterDecksForSelectedGame.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
               )}
             </div>
@@ -4858,6 +4952,8 @@ export function App() {
         onClose={() => setLibraryOpen(false)}
         activeGameId={game.id}
         activeDeckId={activeDeckId}
+        playingCardTheme={playingCardTheme}
+        onPlayingCardThemeChange={updatePlayingCardTheme}
         canSyncPeer={connectionStatus === 'connected'}
         listeningForNfcCardId={listeningNfcCardId}
         lastNfcNotice={lastNfcNotice}

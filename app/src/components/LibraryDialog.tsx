@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { LibraryWorkspace } from './LibraryWorkspace';
+import type { PlayingCardTheme } from '../games/playingCardTheme';
 import type { ActiveCard, LibraryCard, VirtualDeck } from '../types';
 
 interface LibraryDialogProps {
@@ -7,6 +8,8 @@ interface LibraryDialogProps {
   onClose: () => void;
   activeGameId: string;
   activeDeckId?: string | null;
+  playingCardTheme?: PlayingCardTheme;
+  onPlayingCardThemeChange?: (next: PlayingCardTheme) => void;
   canSyncPeer: boolean;
   listeningForNfcCardId: string | null;
   lastNfcNotice: string;
@@ -24,6 +27,8 @@ export function LibraryDialog({
   onClose,
   activeGameId,
   activeDeckId,
+  playingCardTheme,
+  onPlayingCardThemeChange,
   canSyncPeer,
   listeningForNfcCardId,
   lastNfcNotice,
@@ -95,6 +100,8 @@ export function LibraryDialog({
         visible={open}
         activeGameId={activeGameId}
         activeDeckId={activeDeckId}
+        playingCardTheme={playingCardTheme}
+        onPlayingCardThemeChange={onPlayingCardThemeChange}
         canSyncPeer={canSyncPeer}
         listeningForNfcCardId={listeningForNfcCardId}
         lastNfcNotice={lastNfcNotice}

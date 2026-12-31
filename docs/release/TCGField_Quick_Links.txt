@@ -5,6 +5,19 @@ Live Web App (PWA — works on iOS Safari & Android Chrome, no App Store needed)
   https://tcgfield.azterisk.net
   Mirror (GitHub Pages): https://azteriisk.github.io/TCGField/
 
+Live Hosted Cloud wss:// Relay (Cloudflare Workers Free Tier — Zero PC Required):
+  wss://tcgfield-relay.azteriisk.workers.dev/ws
+  Health check: https://tcgfield-relay.azteriisk.workers.dev/health
+
+1-Click Browser ESP32-S3 Firmware Installer (Chrome/Edge Web Serial):
+  Open https://tcgfield.azterisk.net -> PAIR -> WebSocket / ESP32 -> Install / Update ESP32-S3 Firmware (USB)
+
+Try Right Now Without Physical Cards:
+  - 02 LIBRARY -> All Cards (Catalog): browse Yu-Gi-Oh!, MTG, and Pokemon card art with game-specific filters (24/page cached, zero API spam)
+  - NFC-Verified Owned corner shield (2D & 3D) automatically marks cards linked to an NTAG215 sleeve
+  - Virtual Decks & 6 One-Click Starter Pre-Con Decks (Yugi, Kaiba, Red Burn, Azorius, Charizard, Blastoise) with private Arena Hand / Deck / Tutor tray
+  - 1-tap READABLE <-> 45° GLASS toggle in the auto-hiding bottom dock for upright testing without the bridge
+
 Source Code, Parametric CAD, ESP32-S3 Firmware & Full Docs (MIT License):
   https://github.com/Azteriisk/TCGField
 

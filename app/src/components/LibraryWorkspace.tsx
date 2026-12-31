@@ -21,6 +21,13 @@ import {
   fetchCatalogPage,
   type CatalogFilters,
 } from '../games/catalog';
+import {
+  DEFAULT_PLAYING_CARD_THEME,
+  PLAYING_CARD_THEMES,
+  isLightHex,
+  resolvePlayingCardSuitInk,
+  type PlayingCardTheme,
+} from '../games/playingCardTheme';
 import { refreshCardFromApi, lookupCard } from '../games/adapters';
 import { getAllGames, getGameById, saveCustomCard } from '../games/registry';
 import { VFX_PRESETS, defaultVfxPresetForKind } from '../hologram/vfxShaders';
@@ -54,6 +61,10 @@ import {
   toVirtualDeckEntry,
   upsertDeckEntryCount,
 } from '../library/deckStore';
+import {
+  STARTER_PRECON_DECKS,
+  validateVirtualDeck,
+} from '../library/starterDecks';
 import type {
   ActiveCard,
   CardEffectsMap,
@@ -66,6 +77,7 @@ import type {
   VirtualDeck,
   VirtualDeckEntry,
 } from '../types';
+import { CardDetailDialog, type InspectableCard } from './CardDetailDialog';
 import { NfcOwnedBadge, NfcOwnedPill } from './NfcOwnedBadge';
 
 const FX_ACTIONS: Array<{ id: VfxKind; label: string }> = [
@@ -84,6 +96,9 @@ export interface LibraryWorkspaceProps {
   activeGameId: string;
   activeDeckId?: string | null;
   initialSubTab?: LibrarySubTab;
+  initialCatalogGameId?: string | null;
+  playingCardTheme?: PlayingCardTheme;
+  onPlayingCardThemeChange?: (next: PlayingCardTheme) => void;
   canSyncPeer: boolean;
   listeningForNfcCardId: string | null;
   lastNfcNotice: string;
@@ -116,6 +131,9 @@ export function LibraryWorkspace({
   activeGameId,
   activeDeckId = null,
   initialSubTab = 'collection',
+  initialCatalogGameId = null,
+  playingCardTheme = DEFAULT_PLAYING_CARD_THEME,
+  onPlayingCardThemeChange,
   canSyncPeer,
   listeningForNfcCardId,
   lastNfcNotice,
@@ -131,6 +149,10 @@ export function LibraryWorkspace({
   refreshKey,
 }: LibraryWorkspaceProps) {
   const allGames = getAllGames();
+  const deckBuildableGames = useMemo(
+    () => allGames.filter((g) => g.cardSource.type !== 'playing-cards'),
+    [allGames],
+  );
   const [subTab, setSubTab] = useState<LibrarySubTab>(initialSubTab);
   const tabRefs = useRef<Record<LibrarySubTab, HTMLButtonElement | null>>({
     collection: null,
@@ -189,6 +211,8 @@ export function LibraryWorkspace({
   const [newDeckPaste, setNewDeckPaste] = useState('');
   const [newDeckBusy, setNewDeckBusy] = useState(false);
   const [deckEditName, setDeckEditName] = useState('');
+  const [preconFilter, setPreconFilter] = useState<string>('all');
+  const [inspectedCard, setInspectedCard] = useState<InspectableCard | null>(null);
 
   // All Cards Catalog state (rate-limited, viewport-gated)
   const [catalogGameId, setCatalogGameId] = useState<string>(activeGameId || allGames[0].id);
@@ -214,6 +238,13 @@ export function LibraryWorkspace({
   }, [initialSubTab]);
 
   useEffect(() => {
+    if (initialCatalogGameId) {
+      setCatalogGameId(initialCatalogGameId);
+      setCatalogFilters(createDefaultCatalogFilters(getGameById(initialCatalogGameId).cardSource.type));
+    }
+  }, [initialCatalogGameId]);
+
+  useEffect(() => {
     if (activeDeckId) setBuilderDeckId(activeDeckId);
   }, [activeDeckId]);
 
@@ -222,7 +253,10 @@ export function LibraryWorkspace({
       setNewGameId(activeGameId);
       setStationGameId(activeGameId);
       setDeckGameId(activeGameId);
-      setNewDeckGameId(activeGameId);
+      const activeObj = getGameById(activeGameId);
+      if (activeObj.cardSource.type !== 'playing-cards') {
+        setNewDeckGameId(activeGameId);
+      }
     }
   }, [activeGameId]);
 
@@ -391,25 +425,51 @@ export function LibraryWorkspace({
   }, [catalogHasMore, catalogLoading, catalogOwnedOnly, catalogPage, runCatalogFetch, subTab, visible]);
 
   const displayedCatalogCards = useMemo<CatalogCard[]>(() => {
-    if (!catalogOwnedOnly) return catalogItems;
     const q = debouncedQuery.trim().toLowerCase();
-    return cards
-      .filter((c) => c.gameId === catalogGameId && c.nfcUids.length > 0)
-      .filter((c) => {
-        if (!q) return true;
-        return (
-          c.name.toLowerCase().includes(q) ||
-          (c.type?.toLowerCase().includes(q) ?? false) ||
-          (c.effect?.toLowerCase().includes(q) ?? false)
-        );
-      })
-      .map((c) => ({
-        ...toActiveCard(c),
-        gameId: c.gameId,
-        thumbUrl: c.imageUrl ?? c.scanThumbUrl,
-        setLabel: c.categories[0] ?? 'NFC Owned',
-      }));
-  }, [cards, catalogGameId, catalogItems, catalogOwnedOnly, debouncedQuery]);
+    if (catalogOwnedOnly) {
+      return cards
+        .filter((c) => c.gameId === catalogGameId && c.nfcUids.length > 0)
+        .filter((c) => {
+          if (!q) return true;
+          return (
+            c.name.toLowerCase().includes(q) ||
+            (c.type?.toLowerCase().includes(q) ?? false) ||
+            (c.effect?.toLowerCase().includes(q) ?? false)
+          );
+        })
+        .map((c) => ({
+          ...toActiveCard(c),
+          gameId: c.gameId,
+          thumbUrl: c.imageUrl ?? c.scanThumbUrl,
+          setLabel: c.categories[0] ?? 'NFC Owned',
+        }));
+    }
+    if (catalogGame.cardSource.type === 'custom') {
+      const seen = new Set(catalogItems.map((c) => c.name.trim().toLowerCase()));
+      const extras: CatalogCard[] = cards
+        .filter((c) => c.gameId === catalogGameId && !seen.has(c.name.trim().toLowerCase()))
+        .filter((c) => !q || c.name.toLowerCase().includes(q) || (c.effect?.toLowerCase().includes(q) ?? false))
+        .map((c) => ({
+          ...toActiveCard(c),
+          gameId: c.gameId,
+          thumbUrl: c.imageUrl ?? c.scanThumbUrl,
+          setLabel: 'Custom',
+        }));
+      return [...catalogItems, ...extras];
+    }
+    return catalogItems;
+  }, [cards, catalogGame.cardSource.type, catalogGameId, catalogItems, catalogOwnedOnly, debouncedQuery]);
+
+  const isPlayingCardsCatalog = catalogGame.cardSource.type === 'playing-cards';
+
+  const patchPlayingCardTheme = (patch: Partial<PlayingCardTheme>) => {
+    onPlayingCardThemeChange?.({
+      ...playingCardTheme,
+      ...patch,
+      id: patch.id ?? 'custom',
+      name: patch.name ?? 'Custom Palette',
+    });
+  };
 
   // Add/update card copy count inside a virtual deck (creates deck automatically if none exists!)
   const handleAdjustDeckCard = async (
@@ -553,6 +613,22 @@ export function LibraryWorkspace({
     a.click();
     URL.revokeObjectURL(url);
     setNotice(`Exported "${deck.name}" to JSON.`);
+  };
+
+  const handleSavePreconCopy = async (precon: VirtualDeck) => {
+    const now = Date.now();
+    const copy: VirtualDeck = {
+      ...precon,
+      id: `deck-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      entries: precon.entries.map((e) => ({ ...e, stats: { ...e.stats } })),
+      createdAt: now,
+      updatedAt: now,
+    };
+    const saved = await saveVirtualDeck(copy);
+    await loadDecks();
+    setBuilderDeckId(saved.id);
+    onDecksChanged?.();
+    setNotice(`Saved editable copy of "${precon.name}" to your Virtual Decks.`);
   };
 
   // Accessible tab keyboard navigation (ArrowLeft / ArrowRight / Home / End)
@@ -1480,7 +1556,19 @@ export function LibraryWorkspace({
                 return (
                   <article key={card.id} className="lib-card">
                     <div className="lib-card-top">
-                      <div className="lib-thumb-wrap">
+                      <button
+                        type="button"
+                        className="lib-thumb-wrap catalog-art-btn"
+                        aria-label={`Inspect ${card.name}`}
+                        onClick={() =>
+                          setInspectedCard({
+                            ...toActiveCard(card),
+                            gameId: card.gameId,
+                            thumbUrl: thumb,
+                            setLabel: card.categories[0],
+                          })
+                        }
+                      >
                         {thumb ? (
                           <img
                             src={thumb}
@@ -1505,7 +1593,7 @@ export function LibraryWorkspace({
                         {card.nfcUids.length > 0 && (
                           <NfcOwnedBadge count={card.nfcUids.length} size="sm" />
                         )}
-                      </div>
+                      </button>
 
                       <div className="stack grow" style={{ gap: 4 }}>
                         <div className="row-between wrap">
@@ -1618,18 +1706,30 @@ export function LibraryWorkspace({
                         >
                           {mode === 'page' ? 'Summon in Arena' : 'Summon'}
                         </button>
-                        {qtyInDeck > 0 && deckMatch ? (
-                          <div className="copy-stepper" aria-label={`${card.name} copies in ${deckMatch.name}`}>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={() =>
-                                void handleAdjustDeckCard(card.gameId, toActiveCard(card), -1, thumb, deckMatch)
-                              }
-                            >
-                              −
-                            </button>
-                            <span className="copy-qty">×{qtyInDeck}</span>
+                        {getGameById(card.gameId).cardSource.type !== 'playing-cards' &&
+                          (qtyInDeck > 0 && deckMatch ? (
+                            <div className="copy-stepper" aria-label={`${card.name} copies in ${deckMatch.name}`}>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() =>
+                                  void handleAdjustDeckCard(card.gameId, toActiveCard(card), -1, thumb, deckMatch)
+                                }
+                              >
+                                −
+                              </button>
+                              <span className="copy-qty">×{qtyInDeck}</span>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() =>
+                                  void handleAdjustDeckCard(card.gameId, toActiveCard(card), 1, thumb, deckMatch)
+                                }
+                              >
+                                +
+                              </button>
+                            </div>
+                          ) : (
                             <button
                               type="button"
                               className="btn btn-sm"
@@ -1637,20 +1737,9 @@ export function LibraryWorkspace({
                                 void handleAdjustDeckCard(card.gameId, toActiveCard(card), 1, thumb, deckMatch)
                               }
                             >
-                              +
+                              + Deck
                             </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            onClick={() =>
-                              void handleAdjustDeckCard(card.gameId, toActiveCard(card), 1, thumb, deckMatch)
-                            }
-                          >
-                            + Deck
-                          </button>
-                        )}
+                          ))}
                         {canRefresh && (
                           <button
                             type="button"
@@ -1889,59 +1978,171 @@ export function LibraryWorkspace({
       {/* ===================== TAB 2: ALL CARDS (CATALOG) ===================== */}
       <div role="tabpanel" aria-labelledby="lib-tab-catalog" hidden={subTab !== 'catalog'}>
         <div className="stack" style={{ gap: 12 }}>
-          {/* Active Virtual Deck Builder Bar */}
-          <div className="deck-builder-bar">
-            <div className="row-gap wrap grow">
-              <span className="label">Building Deck:</span>
-              <select
-                className="select-input"
-                aria-label="Active virtual deck for catalog"
-                value={activeCatalogDeck?.id ?? ''}
-                onChange={(e) => setBuilderDeckId(e.target.value || null)}
-              >
-                {matchingCatalogDecks.length === 0 ? (
-                  <option value="">Auto-create on + Deck</option>
-                ) : (
-                  matchingCatalogDecks.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name} ({d.entries.reduce((s, x) => s + x.count, 0)})
-                    </option>
-                  ))
-                )}
-              </select>
-              {activeCatalogDeck && activeCatalogDeckSummary && (
-                <span className="muted-note">
-                  <strong>{activeCatalogDeckSummary.totalCards}</strong> cards ·{' '}
-                  <span style={{ color: 'var(--felt)' }}>
-                    {activeCatalogDeckSummary.ownedCopies} NFC owned
-                  </span>{' '}
-                  · {activeCatalogDeckSummary.virtualCopies} virtual
-                </span>
-              )}
-            </div>
-            <div className="row-gap wrap">
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  setNewDeckGameId(catalogGameId);
-                  setSubTab('decks');
-                }}
-              >
-                Manage Decks
-              </button>
-              {activeCatalogDeck && onPlayVirtualDeck && (
+          {isPlayingCardsCatalog ? (
+            <section className="pc-theme-studio stack" aria-label="Playing Card Set Theme and Colors">
+              <div className="row-between wrap" style={{ gap: 8 }}>
+                <div className="stack" style={{ gap: 2 }}>
+                  <span className="rack-index">PLAYING CARD SET THEME &amp; COLORS</span>
+                  <span className="muted-note">
+                    Standard 52-card + Joker decks share the same cards — customize your deck&apos;s look here and it updates live in the 3D hologram.
+                  </span>
+                </div>
                 <button
                   type="button"
-                  className="btn btn-sm btn-primary"
-                  disabled={activeCatalogDeck.entries.length === 0}
-                  onClick={() => onPlayVirtualDeck(activeCatalogDeck)}
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => onPlayingCardThemeChange?.(DEFAULT_PLAYING_CARD_THEME)}
                 >
-                  Play Deck →
+                  Reset Theme
                 </button>
-              )}
+              </div>
+
+              <div className="pc-preset-row" role="group" aria-label="Theme presets">
+                {PLAYING_CARD_THEMES.map((preset) => {
+                  const active = playingCardTheme.id === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className={active ? 'pc-preset-btn active' : 'pc-preset-btn'}
+                      aria-pressed={active}
+                      onClick={() => {
+                        playKeyClick();
+                        onPlayingCardThemeChange?.(preset);
+                      }}
+                    >
+                      <span className="pc-swatch-dots" aria-hidden="true">
+                        <span style={{ background: preset.stockHex }} />
+                        <span style={{ background: preset.redSuitHex }} />
+                        <span style={{ background: preset.accentHex }} />
+                      </span>
+                      <span>{preset.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="pc-color-controls">
+                <label className="pc-color-field">
+                  <span>Stock</span>
+                  <input
+                    type="color"
+                    className="color-input"
+                    value={playingCardTheme.stockHex}
+                    onChange={(e) => patchPlayingCardTheme({ stockHex: e.target.value })}
+                  />
+                </label>
+                <label className="pc-color-field">
+                  <span>♠♣ Ink</span>
+                  <input
+                    type="color"
+                    className="color-input"
+                    value={playingCardTheme.blackSuitHex}
+                    onChange={(e) => patchPlayingCardTheme({ blackSuitHex: e.target.value })}
+                  />
+                </label>
+                <label className="pc-color-field">
+                  <span>♥♦ Ink</span>
+                  <input
+                    type="color"
+                    className="color-input"
+                    value={playingCardTheme.redSuitHex}
+                    onChange={(e) => patchPlayingCardTheme({ redSuitHex: e.target.value })}
+                  />
+                </label>
+                <label className="pc-color-field">
+                  <span>Trim</span>
+                  <input
+                    type="color"
+                    className="color-input"
+                    value={playingCardTheme.accentHex}
+                    onChange={(e) => patchPlayingCardTheme({ accentHex: e.target.value })}
+                  />
+                </label>
+                <label className="pc-color-field">
+                  <span>Back</span>
+                  <input
+                    type="color"
+                    className="color-input"
+                    value={playingCardTheme.backHex}
+                    onChange={(e) => patchPlayingCardTheme({ backHex: e.target.value })}
+                  />
+                </label>
+                <label className="check-inline" style={{ marginLeft: 4 }}>
+                  <input
+                    type="checkbox"
+                    checked={playingCardTheme.fourColorSuits}
+                    onChange={(e) => patchPlayingCardTheme({ fourColorSuits: e.target.checked })}
+                  />
+                  <span>4-Color Suits (♦ Blue · ♣ Green)</span>
+                </label>
+              </div>
+            </section>
+          ) : (
+            <div className="deck-builder-bar">
+              <div className="row-gap wrap grow">
+                <span className="label">Building Deck:</span>
+                <select
+                  className="select-input"
+                  aria-label="Active virtual deck for catalog"
+                  value={activeCatalogDeck?.id ?? ''}
+                  onChange={(e) => setBuilderDeckId(e.target.value || null)}
+                >
+                  {matchingCatalogDecks.length === 0 ? (
+                    <option value="">Auto-create on + Deck</option>
+                  ) : (
+                    matchingCatalogDecks.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name} ({d.entries.reduce((s, x) => s + x.count, 0)})
+                      </option>
+                    ))
+                  )}
+                </select>
+                {activeCatalogDeck && activeCatalogDeckSummary && (
+                  <span className="muted-note">
+                    <strong>{activeCatalogDeckSummary.totalCards}</strong> cards ·{' '}
+                    <span style={{ color: 'var(--felt)' }}>
+                      {activeCatalogDeckSummary.ownedCopies} NFC owned
+                    </span>{' '}
+                    · {activeCatalogDeckSummary.virtualCopies} virtual
+                  </span>
+                )}
+              </div>
+              <div className="row-gap wrap">
+                {catalogSrcType === 'custom' && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      setNewGameId(catalogGameId);
+                      setSubTab('collection');
+                    }}
+                  >
+                    + New Custom Card
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setNewDeckGameId(catalogGameId);
+                    setSubTab('decks');
+                  }}
+                >
+                  Manage Decks
+                </button>
+                {activeCatalogDeck && onPlayVirtualDeck && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={activeCatalogDeck.entries.length === 0}
+                    onClick={() => onPlayVirtualDeck(activeCatalogDeck)}
+                  >
+                    Play Deck →
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Game Selector */}
           <div className="segmented">
@@ -2272,7 +2473,12 @@ export function LibraryWorkspace({
                     key={`${card.gameId}:${card.id}`}
                     className={deferred ? 'catalog-card catalog-card-deferred' : 'catalog-card'}
                   >
-                    <div className="catalog-art-wrap">
+                    <button
+                      type="button"
+                      className="catalog-art-wrap catalog-art-btn"
+                      aria-label={`Inspect ${card.name}`}
+                      onClick={() => setInspectedCard(card)}
+                    >
                       {imgSrc ? (
                         <img
                           src={imgSrc}
@@ -2282,6 +2488,43 @@ export function LibraryWorkspace({
                           referrerPolicy="no-referrer"
                           className="catalog-art-img"
                         />
+                      ) : isPlayingCardsCatalog ? (
+                        (() => {
+                          const rankRaw = String(card.stats.rank ?? 'A').toUpperCase();
+                          const isJoker = rankRaw.includes('JOKER') || card.name.toLowerCase().includes('joker');
+                          const suit = String(card.stats.suit ?? '♠').slice(0, 1);
+                          const ink = resolvePlayingCardSuitInk(playingCardTheme, suit, isJoker);
+                          const light = isLightHex(playingCardTheme.stockHex);
+                          return (
+                            <div
+                              className="pc-card-preview"
+                              style={{
+                                background: playingCardTheme.stockHex,
+                                borderColor: ink,
+                                color: ink,
+                              }}
+                            >
+                              <span className="pc-corner-tl">
+                                <strong>{isJoker ? '★' : rankRaw}</strong>
+                                <small>{isJoker ? 'W' : suit}</small>
+                              </span>
+                              <div
+                                className="pc-well"
+                                style={{
+                                  background: playingCardTheme.wellHex,
+                                  borderColor: light ? 'rgba(20,20,19,0.22)' : `${playingCardTheme.accentHex}55`,
+                                }}
+                              >
+                                <span className="pc-center-pip">{isJoker ? '✦' : suit}</span>
+                                {isJoker && <small style={{ color: playingCardTheme.accentHex }}>WILD</small>}
+                              </div>
+                              <span className="pc-corner-br">
+                                <strong>{isJoker ? '★' : rankRaw}</strong>
+                                <small>{isJoker ? 'W' : suit}</small>
+                              </span>
+                            </div>
+                          );
+                        })()
                       ) : (
                         <div className="catalog-art-fallback" style={{ borderColor: card.accentColor ?? 'var(--rule)' }}>
                           <span>{card.stats.rank ? String(card.stats.rank) : card.name.slice(0, 2).toUpperCase()}</span>
@@ -2291,7 +2534,7 @@ export function LibraryWorkspace({
                       {ownedCard && (
                         <NfcOwnedBadge count={ownedCard.nfcUids.length} size="md" />
                       )}
-                    </div>
+                    </button>
 
                     <div className="catalog-card-body">
                       <strong className="catalog-card-name" title={card.name}>
@@ -2301,44 +2544,45 @@ export function LibraryWorkspace({
                         {card.type ?? card.setLabel ?? catalogGame.name}
                       </span>
                       <div className="catalog-card-actions">
-                        {qtyInDeck > 0 && activeCatalogDeck ? (
-                          <div className="copy-stepper">
+                        {!isPlayingCardsCatalog &&
+                          (qtyInDeck > 0 && activeCatalogDeck ? (
+                            <div className="copy-stepper">
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                aria-label={`Remove one ${card.name} from deck`}
+                                onClick={() =>
+                                  void handleAdjustDeckCard(card.gameId, card, -1, imgSrc, activeCatalogDeck)
+                                }
+                              >
+                                −
+                              </button>
+                              <span className="copy-qty">×{qtyInDeck}</span>
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                aria-label={`Add another ${card.name} to deck`}
+                                onClick={() =>
+                                  void handleAdjustDeckCard(card.gameId, card, 1, imgSrc, activeCatalogDeck)
+                                }
+                              >
+                                +
+                              </button>
+                            </div>
+                          ) : (
                             <button
                               type="button"
-                              className="btn btn-sm"
-                              aria-label={`Remove one ${card.name} from deck`}
-                              onClick={() =>
-                                void handleAdjustDeckCard(card.gameId, card, -1, imgSrc, activeCatalogDeck)
-                              }
-                            >
-                              −
-                            </button>
-                            <span className="copy-qty">×{qtyInDeck}</span>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              aria-label={`Add another ${card.name} to deck`}
+                              className="btn btn-sm btn-primary"
                               onClick={() =>
                                 void handleAdjustDeckCard(card.gameId, card, 1, imgSrc, activeCatalogDeck)
                               }
                             >
-                              +
+                              + Deck
                             </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-primary"
-                            onClick={() =>
-                              void handleAdjustDeckCard(card.gameId, card, 1, imgSrc, activeCatalogDeck)
-                            }
-                          >
-                            + Deck
-                          </button>
-                        )}
+                          ))}
                         <button
                           type="button"
-                          className="btn btn-sm"
+                          className={isPlayingCardsCatalog ? 'btn btn-sm btn-primary' : 'btn btn-sm'}
                           title={isSaved ? 'Already in My Collection' : 'Save card to local collection'}
                           onClick={() => void handleSaveCatalogCard(card)}
                         >
@@ -2384,6 +2628,94 @@ export function LibraryWorkspace({
       {/* ===================== TAB 3: VIRTUAL DECKS ===================== */}
       <div role="tabpanel" aria-labelledby="lib-tab-decks" hidden={subTab !== 'decks'}>
         <div className="stack" style={{ gap: 14 }}>
+          {/* 1-Click Starter Pre-Con Decks */}
+          <section className="precon-section stack" aria-label="1-Click Starter Pre-Con Decks">
+            <div className="row-between wrap" style={{ gap: 8 }}>
+              <div className="stack" style={{ gap: 2 }}>
+                <span className="rack-index">1-CLICK STARTER PRE-CON DECKS (PLAY INSTANTLY)</span>
+                <span className="muted-note">
+                  Ready-made starter decks across Yu-Gi-Oh!, MTG, Pokémon &amp; Homebrew — zero API wait or physical cards needed.
+                </span>
+              </div>
+              <div className="chip-row">
+                {[
+                  { id: 'all', label: `All (${STARTER_PRECON_DECKS.length})` },
+                  { id: 'yugioh', label: 'Yu-Gi-Oh!' },
+                  { id: 'mtg', label: 'MTG' },
+                  { id: 'pokemon', label: 'Pokémon' },
+                  { id: 'custom-template', label: 'Homebrew' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={preconFilter === opt.id ? 'chip chip-active' : 'chip'}
+                    onClick={() => setPreconFilter(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="precon-grid">
+              {STARTER_PRECON_DECKS.filter((d) => preconFilter === 'all' || d.gameId === preconFilter).map((precon) => {
+                const summary = getDeckSummary(precon, ownedLookup);
+                const validation = validateVirtualDeck(precon);
+                const cover = precon.entries[0];
+                return (
+                  <article key={precon.id} className="precon-card">
+                    <div className="row-gap" style={{ alignItems: 'flex-start' }}>
+                      <div className="lib-thumb-wrap">
+                        {cover?.thumbUrl || cover?.imageUrl ? (
+                          <img
+                            src={cover.thumbUrl ?? cover.imageUrl}
+                            alt=""
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            className="lib-thumb"
+                          />
+                        ) : (
+                          <div className="lib-thumb lib-thumb-empty">{precon.name.slice(0, 2).toUpperCase()}</div>
+                        )}
+                      </div>
+                      <div className="stack grow" style={{ gap: 4 }}>
+                        <strong className="lib-name">{precon.name}</strong>
+                        <div className="chip-row">
+                          <span className="badge">{gameName(precon.gameId)}</span>
+                          <span className="badge badge-ok" title={validation.detail}>
+                            {validation.label}
+                          </span>
+                          {summary.ownedCopies > 0 && (
+                            <NfcOwnedPill count={summary.ownedCopies} />
+                          )}
+                        </div>
+                        {precon.description && <p className="muted-note" style={{ fontSize: '0.72rem' }}>{precon.description}</p>}
+                      </div>
+                    </div>
+                    <div className="row-gap wrap" style={{ gap: 6 }}>
+                      {onPlayVirtualDeck && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={() => onPlayVirtualDeck(precon)}
+                        >
+                          Play Now →
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void handleSavePreconCopy(precon)}
+                      >
+                        + Save Copy
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+
           <details className="fx-details nfc-station-drawer" open={decks.length === 0}>
             <summary className="fx-summary">+ Create New Virtual Deck (Play Without Physical Cards)</summary>
             <form className="fx-body stack" onSubmit={(e) => void handleCreateDeck(e)}>
@@ -2394,7 +2726,7 @@ export function LibraryWorkspace({
                   value={newDeckGameId}
                   onChange={(e) => setNewDeckGameId(e.target.value)}
                 >
-                  {allGames.map((g) => (
+                  {deckBuildableGames.map((g) => (
                     <option key={g.id} value={g.id}>
                       {g.name}
                     </option>
@@ -2443,6 +2775,7 @@ export function LibraryWorkspace({
             <div className="deck-grid">
               {decks.map((deck) => {
                 const summary = getDeckSummary(deck, ownedLookup);
+                const validation = validateVirtualDeck(deck);
                 const cover = deck.entries.find((e) => e.thumbUrl || e.imageUrl);
                 const ownedPct = summary.totalCards > 0
                   ? Math.round((summary.ownedCopies / summary.totalCards) * 100)
@@ -2471,7 +2804,21 @@ export function LibraryWorkspace({
                       <div className="stack grow" style={{ gap: 4 }}>
                         <div className="row-between wrap">
                           <strong className="lib-name">{deck.name}</strong>
-                          <span className="badge">{gameName(deck.gameId)}</span>
+                          <div className="row-gap" style={{ gap: 4 }}>
+                            <span
+                              className={
+                                validation.status === 'ready'
+                                  ? 'badge badge-ok'
+                                  : validation.status === 'warn'
+                                    ? 'badge badge-warn'
+                                    : 'badge'
+                              }
+                              title={validation.detail}
+                            >
+                              {validation.label}
+                            </span>
+                            <span className="badge">{gameName(deck.gameId)}</span>
+                          </div>
                         </div>
                         <div className="lib-meta">
                           <span>{summary.totalCards} cards ({summary.uniqueCards} unique)</span>
@@ -2548,6 +2895,7 @@ export function LibraryWorkspace({
           {/* Active Deck Contents Editor */}
           {builderDeck && (() => {
             const summary = getDeckSummary(builderDeck, ownedLookup);
+            const validation = validateVirtualDeck(builderDeck);
             return (
               <section className="deck-editor-panel stack" aria-label={`Edit ${builderDeck.name}`}>
                 <div className="row-between wrap" style={{ gap: 8 }}>
@@ -2567,6 +2915,18 @@ export function LibraryWorkspace({
                     >
                       Rename
                     </button>
+                    <span
+                      className={
+                        validation.status === 'ready'
+                          ? 'badge badge-ok'
+                          : validation.status === 'warn'
+                            ? 'badge badge-warn'
+                            : 'badge'
+                      }
+                      title={validation.detail}
+                    >
+                      {validation.label}
+                    </span>
                     <span className="rack-meta">
                       {summary.totalCards} TOTAL · {summary.ownedCopies} OWNED · {summary.virtualCopies} VIRTUAL
                     </span>
@@ -2611,7 +2971,26 @@ export function LibraryWorkspace({
                       const img = entry.thumbUrl ?? entry.imageUrl;
                       return (
                         <article key={entry.cardId} className="catalog-card">
-                          <div className="catalog-art-wrap">
+                          <button
+                            type="button"
+                            className="catalog-art-wrap catalog-art-btn"
+                            aria-label={`Inspect ${entry.name}`}
+                            onClick={() =>
+                              setInspectedCard({
+                                id: entry.externalCardId ?? entry.cardId,
+                                gameId: builderDeck.gameId,
+                                name: entry.name,
+                                type: entry.type,
+                                imageUrl: entry.imageUrl,
+                                thumbUrl: entry.thumbUrl,
+                                stats: { ...entry.stats },
+                                effect: entry.effect,
+                                accentColor: entry.accentColor,
+                                nfcUid: owned?.nfcUids[0],
+                                source: owned ? owned.source : 'api',
+                              })
+                            }
+                          >
                             {img ? (
                               <img
                                 src={img}
@@ -2634,7 +3013,7 @@ export function LibraryWorkspace({
                                 VIRTUAL
                               </span>
                             )}
-                          </div>
+                          </button>
                           <div className="catalog-card-body">
                             <strong className="catalog-card-name" title={entry.name}>
                               {entry.name}
@@ -2676,6 +3055,82 @@ export function LibraryWorkspace({
           })()}
         </div>
       </div>
+
+      <CardDetailDialog
+        card={inspectedCard}
+        gameName={inspectedCard ? gameName(inspectedCard.gameId) : ''}
+        ownedCount={
+          inspectedCard
+            ? (findOwnedLibraryCard(
+                ownedLookup,
+                inspectedCard.gameId,
+                inspectedCard.id,
+                inspectedCard.name,
+              )?.nfcUids.length ?? 0)
+            : 0
+        }
+        isSaved={
+          inspectedCard
+            ? savedCardIds.has(`${inspectedCard.gameId}:${inspectedCard.id}`)
+            : false
+        }
+        hideDeckControls={
+          inspectedCard ? getGameById(inspectedCard.gameId).cardSource.type === 'playing-cards' : false
+        }
+        playingCardTheme={playingCardTheme}
+        activeDeckName={
+          inspectedCard
+            ? (
+                (builderDeck?.gameId === inspectedCard.gameId
+                  ? builderDeck
+                  : decks.find((d) => d.gameId === inspectedCard.gameId))?.name ?? null
+              )
+            : null
+        }
+        qtyInDeck={
+          inspectedCard
+            ? deckEntryCounts(
+                builderDeck?.gameId === inspectedCard.gameId
+                  ? builderDeck
+                  : decks.find((d) => d.gameId === inspectedCard.gameId) ?? null,
+                inspectedCard.gameId,
+                inspectedCard.id,
+                inspectedCard.name,
+              )
+            : 0
+        }
+        onClose={() => setInspectedCard(null)}
+        onAdjustDeck={(delta) => {
+          if (!inspectedCard) return;
+          void handleAdjustDeckCard(
+            inspectedCard.gameId,
+            inspectedCard,
+            delta,
+            inspectedCard.thumbUrl ?? inspectedCard.imageUrl,
+          );
+        }}
+        onSaveToCollection={() => {
+          if (!inspectedCard) return;
+          void handleSaveCatalogCard({
+            ...inspectedCard,
+            thumbUrl: inspectedCard.thumbUrl ?? inspectedCard.imageUrl,
+          });
+        }}
+        onSummon={() => {
+          if (!inspectedCard) return;
+          const owned = findOwnedLibraryCard(
+            ownedLookup,
+            inspectedCard.gameId,
+            inspectedCard.id,
+            inspectedCard.name,
+          );
+          onSummonCard(
+            inspectedCard.gameId,
+            owned ? { ...inspectedCard, nfcUid: owned.nfcUids[0] } : inspectedCard,
+          );
+          onAfterSummon?.();
+        }}
+      />
     </div>
   );
 }
