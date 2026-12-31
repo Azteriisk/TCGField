@@ -78,6 +78,60 @@ export interface FieldPipSpec {
   tapped?: boolean;
 }
 
+export interface HoloGalleryItem {
+  id: string;
+  card: ActiveCard;
+  ownedNfc?: boolean;
+  deckCount?: number;
+}
+
+export interface HoloGallerySpec {
+  items: HoloGalleryItem[];
+  activeIndex: number;
+  loading?: boolean;
+}
+
+function resolveWebglCardImageUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      (host === 'images.ygoprodeck.com' || host === 'images.pokemontcg.io') &&
+      (window.location.protocol === 'http:' || window.location.protocol === 'https:')
+    ) {
+      return `/api/card-img?url=${encodeURIComponent(url)}`;
+    }
+  } catch {
+    // ignore malformed url
+  }
+  return url;
+}
+
+function makeDeckCountPillTexture(count: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 96;
+  canvas.height = 44;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, 96, 44);
+    ctx.fillStyle = 'rgba(17, 17, 16, 0.92)';
+    ctx.strokeStyle = '#a855f7';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.roundRect(4, 4, 88, 36, 18);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#f3e8ff';
+    ctx.font = '700 22px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`×${count}`, 48, 23);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 interface HologramStageProps {
   game: GameConfig;
   player: PlayerId;
@@ -99,6 +153,7 @@ interface HologramStageProps {
   scopeTintHex?: string;
   statMods?: { atkMod?: number; defMod?: number } | null;
   menuVisual?: HoloMenuVisual | null;
+  gallery?: HoloGallerySpec | null;
   showScoreHud?: boolean;
   playingCardTheme?: PlayingCardTheme;
   onVisualTierChange?: (tier: CardVisualTier, corsFallbackImageUrl?: string) => void;
@@ -1486,6 +1541,7 @@ export function HologramStage({
   scopeTintHex,
   statMods = null,
   menuVisual = null,
+  gallery = null,
   showScoreHud = true,
   playingCardTheme,
   onVisualTierChange,
@@ -1510,6 +1566,7 @@ export function HologramStage({
     scopeTintHex,
     statMods,
     menuVisual,
+    gallery,
     showScoreHud,
     playingCardTheme,
     onVisualTierChange,
@@ -1533,6 +1590,7 @@ export function HologramStage({
     scopeTintHex,
     statMods,
     menuVisual,
+    gallery,
     showScoreHud,
     playingCardTheme,
     onVisualTierChange,
@@ -1597,8 +1655,8 @@ export function HologramStage({
       // True parallel-plane Kooima off-axis frustum: zero pitch/yaw tilt so the
       // Z=0 window plane stays locked to the 45° glass while foreground/background
       // planes shift authentically with the viewer's head position (calmed vertical gain).
-      const eyeX = offset.x * 1.65 * dirSign;
-      const eyeY = 0.34 + offset.y * 0.48;
+      const eyeX = offset.x * 2.05 * dirSign;
+      const eyeY = 0.34 + offset.y * 0.68;
       const eyeZ = dirSign * baseZ;
       const dist = baseZ;
       const near = 0.1;
@@ -1803,6 +1861,195 @@ export function HologramStage({
     cardGroup.add(modelGroup);
     cardGroup.position.y = 0.2;
     scene.add(cardGroup);
+
+    // 7-Slot 3D Floating Bobbing Card Gallery Ribbon (in-game card library & deck browser)
+    const GALLERY_SLOTS = 7;
+    const GALLERY_CENTER = 3;
+    const galleryGroup = new THREE.Group();
+    galleryGroup.visible = false;
+    scene.add(galleryGroup);
+
+    const gallerySlotGeo = new THREE.BoxGeometry(1.72, 2.4, 0.05);
+    const galleryDeckPillGeo = new THREE.PlaneGeometry(0.5, 0.23);
+    const deckPillTexCache = new Map<number, THREE.CanvasTexture>();
+    const getDeckPillTex = (count: number) => {
+      let tex = deckPillTexCache.get(count);
+      if (!tex) {
+        tex = makeDeckCountPillTexture(count);
+        deckPillTexCache.set(count, tex);
+      }
+      return tex;
+    };
+
+    const galleryTexCache = new Map<
+      string,
+      { tex: THREE.Texture; loadedArt: boolean; loading: boolean }
+    >();
+    const GALLERY_CACHE_MAX = 48;
+
+    const getOrCreateGalleryTex = (
+      item: HoloGalleryItem,
+      g: GameConfig,
+      tintHex: string,
+    ): { key: string; tex: THREE.Texture } => {
+      const themeId = stateRef.current.playingCardTheme?.id ?? '';
+      const key = `${item.card.id}|${item.card.imageUrl ?? ''}|${g.id}|${themeId}`;
+      const existing = galleryTexCache.get(key);
+      if (existing) {
+        // Touch for simple LRU ordering
+        galleryTexCache.delete(key);
+        galleryTexCache.set(key, existing);
+        return { key, tex: existing.tex };
+      }
+
+      if (galleryTexCache.size >= GALLERY_CACHE_MAX) {
+        const oldestKey = galleryTexCache.keys().next().value;
+        if (oldestKey) {
+          const oldEntry = galleryTexCache.get(oldestKey);
+          oldEntry?.tex.dispose();
+          galleryTexCache.delete(oldestKey);
+        }
+      }
+
+      const initialTex =
+        g.cardSource.type === 'playing-cards' && !item.card.imageUrl
+          ? makePlayingCardTexture(item.card, stateRef.current.playingCardTheme)
+          : makeReconstructedCardTexture(item.card, g, tintHex);
+
+      const entry = { tex: initialTex, loadedArt: false, loading: false };
+      galleryTexCache.set(key, entry);
+
+      if (item.card.imageUrl && !entry.loading) {
+        entry.loading = true;
+        const url = resolveWebglCardImageUrl(item.card.imageUrl);
+        textureLoader.load(
+          url,
+          (loaded) => {
+            if (!galleryTexCache.has(key)) {
+              loaded.dispose();
+              return;
+            }
+            loaded.colorSpace = THREE.SRGBColorSpace;
+            const prevEntry = galleryTexCache.get(key)!;
+            const old = prevEntry.tex;
+            prevEntry.tex = loaded;
+            prevEntry.loadedArt = true;
+            prevEntry.loading = false;
+            old.dispose();
+            for (const sl of gallerySlots) {
+              if (sl.boundKey === key) {
+                sl.frontMat.uniforms.uMap.value = loaded;
+                sl.frontMat.needsUpdate = true;
+              }
+            }
+          },
+          undefined,
+          () => {
+            const cur = galleryTexCache.get(key);
+            if (cur) cur.loading = false;
+          },
+        );
+      }
+
+      return { key, tex: initialTex };
+    };
+
+    const galleryFallbackTex = makeReconstructedCardTexture(null, stateRef.current.game, defaultTint);
+    const galleryFallbackBackTex = makeCardBackSealedTexture(
+      stateRef.current.game,
+      '#a855f7',
+      stateRef.current.playingCardTheme,
+    );
+    let galleryCenterBackTex: THREE.Texture = makeCardBackInspectTexture(
+      null,
+      stateRef.current.game,
+      '#a855f7',
+      0,
+    );
+    let galleryCenterBackKey = '';
+
+    interface GallerySlotRef {
+      group: THREE.Group;
+      frontMat: THREE.ShaderMaterial;
+      backMat: THREE.ShaderMaterial;
+      edgeMat: THREE.MeshBasicMaterial;
+      nfcMesh: THREE.Mesh;
+      deckPillMesh: THREE.Mesh;
+      deckPillMat: THREE.MeshBasicMaterial;
+      boundKey: string;
+    }
+
+    const gallerySlots: GallerySlotRef[] = Array.from({ length: GALLERY_SLOTS }, () => {
+      const group = new THREE.Group();
+      group.rotation.order = 'YXZ';
+      group.visible = false;
+      const edgeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#a855f7') });
+      const frontMat = new THREE.ShaderMaterial({
+        uniforms: {
+          uMap: { value: galleryFallbackTex },
+          uTint: { value: new THREE.Color('#a855f7') },
+          uTime: { value: 0 },
+          uPulse: { value: 0 },
+        },
+        vertexShader: HOLO_CARD_VERT,
+        fragmentShader: SLAB_FACE_FRAG,
+        transparent: false,
+        blending: THREE.NormalBlending,
+      });
+      const backMat = new THREE.ShaderMaterial({
+        uniforms: {
+          uMap: { value: galleryFallbackBackTex },
+          uTint: { value: new THREE.Color('#a855f7') },
+          uTime: { value: 0 },
+          uPulse: { value: 0 },
+        },
+        vertexShader: HOLO_CARD_VERT,
+        fragmentShader: SLAB_FACE_FRAG,
+        transparent: false,
+        blending: THREE.NormalBlending,
+      });
+      const mesh = new THREE.Mesh(gallerySlotGeo, [
+        edgeMat,
+        edgeMat,
+        edgeMat,
+        edgeMat,
+        frontMat,
+        backMat,
+      ]);
+      group.add(mesh);
+
+      const nfcMesh = new THREE.Mesh(nfcBadgeGeo, nfcBadgeMat);
+      nfcMesh.position.set(0.62, 0.96, 0.032);
+      nfcMesh.scale.setScalar(0.86);
+      nfcMesh.renderOrder = 2;
+      nfcMesh.visible = false;
+      mesh.add(nfcMesh);
+
+      const deckPillMat = new THREE.MeshBasicMaterial({
+        map: getDeckPillTex(1),
+        transparent: true,
+        depthWrite: false,
+        side: THREE.FrontSide,
+      });
+      const deckPillMesh = new THREE.Mesh(galleryDeckPillGeo, deckPillMat);
+      deckPillMesh.position.set(-0.56, 0.99, 0.034);
+      deckPillMesh.renderOrder = 2;
+      deckPillMesh.visible = false;
+      mesh.add(deckPillMesh);
+
+      galleryGroup.add(group);
+      return {
+        group,
+        frontMat,
+        backMat,
+        edgeMat,
+        nfcMesh,
+        deckPillMesh,
+        deckPillMat,
+        boundKey: '',
+      };
+    });
+    let galleryScrollPos = 0;
 
     // Second 3D Card Slab for Side-by-Side "Duel Clash" Combat Preview
     const clashOppGroup = new THREE.Group();
@@ -2184,19 +2431,7 @@ export function HologramStage({
 
       // Tier 3: Real API card graphic on 3D slab (proxy CORS-blocked hosts via /api/card-img for WebGL)
       if (card?.imageUrl) {
-        let webglImageUrl = card.imageUrl;
-        try {
-          const parsed = new URL(card.imageUrl);
-          const host = parsed.hostname.toLowerCase();
-          if (
-            host === 'images.ygoprodeck.com' &&
-            (window.location.protocol === 'http:' || window.location.protocol === 'https:')
-          ) {
-            webglImageUrl = `/api/card-img?url=${encodeURIComponent(card.imageUrl)}`;
-          }
-        } catch {
-          webglImageUrl = card.imageUrl;
-        }
+        const webglImageUrl = resolveWebglCardImageUrl(card.imageUrl);
 
         textureLoader.load(
           webglImageUrl,
@@ -2674,7 +2909,10 @@ export function HologramStage({
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      applyCameraSide(stateRef.current.player, stateRef.current.headOffset);
+      applyCameraSide(
+        stateRef.current.player,
+        stateRef.current.headOffset ? { x: smoothHeadX, y: smoothHeadY } : null,
+      );
     };
     syncViewportSize(true);
 
@@ -2749,7 +2987,10 @@ export function HologramStage({
       currentFlipY += ((flipped ? Math.PI : 0) - currentFlipY) * Math.min(1, dt * 9);
       currentInspectZ += ((flipped ? 0.34 : 0) - currentInspectZ) * Math.min(1, dt * 9);
 
-      applyCameraSide(stateRef.current.player, stateRef.current.headOffset);
+      applyCameraSide(
+        stateRef.current.player,
+        stateRef.current.headOffset ? { x: smoothHeadX, y: smoothHeadY } : null,
+      );
       if (mixer) mixer.update(dt);
 
       slabFaceMat.uniforms.uTime.value = t;
@@ -2941,9 +3182,9 @@ export function HologramStage({
         lungeZ + dirSign * currentInspectZ,
       );
       const cardTrackY = stateRef.current.headOffset
-        ? smoothHeadX * 0.14
+        ? smoothHeadX * 0.22
         : Math.sin(t * 0.85) * 0.08;
-      const cardTrackX = stateRef.current.headOffset ? -smoothHeadY * 0.08 : 0;
+      const cardTrackX = stateRef.current.headOffset ? -smoothHeadY * 0.14 : 0;
       cardGroup.rotation.set(
         cardTrackX,
         baseRotY + currentFlipY + cardTrackY + 0.18 * currentClashMix * dirSign,
@@ -3015,11 +3256,103 @@ export function HologramStage({
         0,
       );
 
-      const showMenu = Boolean(stateRef.current.menuVisual);
-      const showScores = stateRef.current.showScoreHud !== false;
+      const activeGallery = stateRef.current.gallery;
+      const showMenu = Boolean(stateRef.current.menuVisual) && !activeGallery;
+      const showScores = stateRef.current.showScoreHud !== false && !activeGallery;
       hudScoreYou.visible = showScores;
       hudScoreOpp.visible = showScores;
-      if (showMenu) {
+      if (activeGallery) {
+        cardGroup.visible = false;
+        clashOppGroup.visible = false;
+        menuPanelMesh.visible = false;
+        galleryGroup.visible = true;
+
+        const items = activeGallery.items;
+        const maxIdx = Math.max(0, items.length - 1);
+        const targetIdx = Math.max(0, Math.min(maxIdx, activeGallery.activeIndex));
+        if (Math.abs(targetIdx - galleryScrollPos) > 8) {
+          galleryScrollPos = targetIdx;
+        } else {
+          galleryScrollPos += (targetIdx - galleryScrollPos) * Math.min(1, dt * 10);
+        }
+        const anchorIdx = Math.round(galleryScrollPos);
+        const g = stateRef.current.game;
+        const fallbackTint = g.vfxTheme.primary || '#a855f7';
+
+        for (let s = 0; s < GALLERY_SLOTS; s++) {
+          const offset = s - GALLERY_CENTER;
+          const itemIdx = anchorIdx + offset;
+          const sl = gallerySlots[s];
+          if (itemIdx < 0 || itemIdx >= items.length) {
+            sl.group.visible = false;
+            continue;
+          }
+          const item = items[itemIdx];
+          const rel = itemIdx - galleryScrollPos;
+          const absRel = Math.abs(rel);
+          const isCenter = offset === 0;
+          const cardTint = item.card.accentColor ?? fallbackTint;
+
+          const { key, tex } = getOrCreateGalleryTex(item, g, cardTint);
+          if (sl.boundKey !== key || sl.frontMat.uniforms.uMap.value !== tex) {
+            sl.boundKey = key;
+            sl.frontMat.uniforms.uMap.value = tex;
+            sl.frontMat.needsUpdate = true;
+          }
+          sl.frontMat.uniforms.uTint.value.set(isCenter ? cardTint : '#a855f7');
+          sl.frontMat.uniforms.uTime.value = t;
+          sl.frontMat.uniforms.uPulse.value = isCenter ? 0.35 : 0.05;
+          sl.edgeMat.color.set(isCenter ? cardTint : '#6d28d9');
+          sl.nfcMesh.visible = Boolean(item.ownedNfc || item.card.nfcUid);
+
+          if ((item.deckCount ?? 0) > 0) {
+            const pTex = getDeckPillTex(item.deckCount!);
+            if (sl.deckPillMat.map !== pTex) {
+              sl.deckPillMat.map = pTex;
+              sl.deckPillMat.needsUpdate = true;
+            }
+            sl.deckPillMesh.visible = true;
+          } else {
+            sl.deckPillMesh.visible = false;
+          }
+
+          if (isCenter) {
+            const scrollNorm = stateRef.current.inspectScroll ?? 0;
+            const statsSig = `${item.card.stats?.hp ?? ''}|${item.card.effect?.length ?? 0}`;
+            const backKey = `${item.card.id}|${statsSig}|${Math.round(scrollNorm * 40)}|${g.id}`;
+            if (backKey !== galleryCenterBackKey) {
+              galleryCenterBackKey = backKey;
+              const nextBack = makeCardBackInspectTexture(item.card, g, cardTint, scrollNorm);
+              galleryCenterBackTex.dispose();
+              galleryCenterBackTex = nextBack;
+              sl.backMat.uniforms.uMap.value = nextBack;
+              sl.backMat.needsUpdate = true;
+            }
+            sl.backMat.uniforms.uTint.value.set(cardTint);
+            sl.backMat.uniforms.uTime.value = t;
+            sl.backMat.uniforms.uPulse.value = 0.2;
+          } else if (sl.backMat.uniforms.uMap.value !== galleryFallbackBackTex) {
+            sl.backMat.uniforms.uMap.value = galleryFallbackBackTex;
+            sl.backMat.needsUpdate = true;
+          }
+
+          const bobAmp = isCenter ? 0.068 : 0.052;
+          const x = rel * 2.02 * dirSign;
+          const y = 0.04 + Math.sin(t * 1.9 + itemIdx * 0.95) * bobAmp - absRel * 0.04;
+          const z = -absRel * 0.56 * dirSign + (isCenter ? dirSign * currentInspectZ : 0);
+          const sc = isCenter ? 1.06 : Math.max(0.66, 0.89 - absRel * 0.085);
+
+          sl.group.position.set(x, y, z);
+          sl.group.scale.setScalar(sc);
+          sl.group.rotation.set(
+            cardTrackX,
+            baseRotY - rel * 0.22 * dirSign + cardTrackY + (isCenter ? currentFlipY : 0),
+            0,
+          );
+          sl.group.visible = true;
+        }
+      } else if (showMenu) {
+        galleryGroup.visible = false;
         cardGroup.visible = false;
         clashOppGroup.visible = false;
         menuPanelMesh.visible = true;
@@ -3045,6 +3378,7 @@ export function HologramStage({
           0,
         );
       } else {
+        galleryGroup.visible = false;
         menuPanelMesh.visible = false;
         cardGroup.visible = true;
       }
@@ -3177,6 +3511,21 @@ export function HologramStage({
       nfcBadgeTex.dispose();
       nfcBadgeGeo.dispose();
       nfcBadgeMat.dispose();
+      gallerySlotGeo.dispose();
+      galleryDeckPillGeo.dispose();
+      galleryFallbackTex.dispose();
+      galleryFallbackBackTex.dispose();
+      galleryCenterBackTex.dispose();
+      gallerySlots.forEach((sl) => {
+        sl.frontMat.dispose();
+        sl.backMat.dispose();
+        sl.edgeMat.dispose();
+        sl.deckPillMat.dispose();
+      });
+      galleryTexCache.forEach((entry) => entry.tex.dispose());
+      galleryTexCache.clear();
+      deckPillTexCache.forEach((tex) => tex.dispose());
+      deckPillTexCache.clear();
       pGeo.dispose();
       particleSpriteTex.dispose();
       pMat.dispose();

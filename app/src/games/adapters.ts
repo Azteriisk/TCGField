@@ -375,64 +375,73 @@ export async function lookupCard(game: GameConfig, query: string): Promise<Activ
   }
 
   if (game.cardSource.type === 'pokemontcg') {
-    const base = game.cardSource.apiBaseUrl ?? 'https://api.pokemontcg.io/v2/cards';
     try {
-      const res = await fetch(`${base}?q=${encodeURIComponent(`name:"${trimmed}"`)}&pageSize=1`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = (await res.json()) as {
-        data?: Array<{
-          id: string;
-          name: string;
-          supertype?: string;
-          subtypes?: string[];
-          hp?: string;
-          types?: string[];
-          abilities?: Array<{ name: string; text?: string }>;
-          attacks?: Array<{ name: string; damage?: string; text?: string }>;
-          weaknesses?: Array<{ type: string; value?: string }>;
-          resistances?: Array<{ type: string; value?: string }>;
-          images?: { large?: string; small?: string };
-        }>;
-      };
-      const c = json.data?.[0];
-      if (c) {
-        const atk = c.attacks?.[0];
-        const atkText = atk ? `${atk.name}${atk.damage ? ` (${atk.damage})` : ''}` : '-';
-        const descParts: string[] = [];
-        for (const ab of c.abilities ?? []) {
-          descParts.push(`[Ability] ${ab.name}${ab.text ? `: ${ab.text}` : ''}`);
+      const listRes = await fetch(
+        `https://api.tcgdex.net/v2/en/cards?name=${encodeURIComponent(trimmed)}&image=notnull:&pagination:page=1&pagination:itemsPerPage=1`,
+      );
+      if (!listRes.ok) throw new Error(`TCGdex HTTP ${listRes.status}`);
+      const list = (await listRes.json()) as Array<{ id?: string; name?: string; image?: string }>;
+      const brief = Array.isArray(list) ? list[0] : undefined;
+      if (brief?.id) {
+        const detailRes = await fetch(
+          `https://api.tcgdex.net/v2/en/cards/${encodeURIComponent(brief.id)}`,
+        );
+        if (detailRes.ok) {
+          const c = (await detailRes.json()) as {
+            id?: string;
+            name?: string;
+            category?: string;
+            stage?: string;
+            hp?: number;
+            types?: string[];
+            image?: string;
+            description?: string;
+            abilities?: Array<{ name?: string; effect?: string }>;
+            attacks?: Array<{ name?: string; damage?: string | number; effect?: string }>;
+            weaknesses?: Array<{ type?: string; value?: string }>;
+            resistances?: Array<{ type?: string; value?: string }>;
+          };
+          const atk0 = c.attacks?.[0];
+          const atkText = atk0
+            ? `${atk0.name ?? 'Attack'}${atk0.damage !== undefined && atk0.damage !== '' ? ` (${atk0.damage})` : ''}`
+            : '-';
+          const descParts: string[] = [];
+          for (const ab of c.abilities ?? []) {
+            descParts.push(`[Ability] ${ab.name ?? ''}${ab.effect ? `: ${ab.effect}` : ''}`.trim());
+          }
+          for (const a of c.attacks ?? []) {
+            const dmg = a.damage !== undefined && a.damage !== '' ? ` (${a.damage})` : '';
+            descParts.push(`${a.name ?? ''}${dmg}${a.effect ? `: ${a.effect}` : ''}`.trim());
+          }
+          if (c.weaknesses && c.weaknesses.length > 0) {
+            descParts.push(
+              `Weakness: ${c.weaknesses.map((w) => `${w.type ?? ''} ${w.value ?? ''}`.trim()).join(', ')}`,
+            );
+          }
+          if (descParts.length === 0 && c.description) descParts.push(c.description);
+          const imgBase = (c.image ?? brief.image)?.replace(/\/+$/, '');
+          return {
+            id: c.id ?? brief.id,
+            name: c.name ?? brief.name ?? trimmed,
+            type: [c.category === 'Pokemon' ? 'Pokémon' : c.category, c.stage].filter(Boolean).join(' · '),
+            imageUrl: imgBase ? `${imgBase}/high.webp` : undefined,
+            stats: {
+              hp: typeof c.hp === 'number' ? c.hp : '-',
+              types: c.types?.join('/') ?? '-',
+              stage: c.stage ?? c.category ?? '-',
+              attack: atkText,
+              ...(c.weaknesses?.[0]?.type
+                ? { weakness: `${c.weaknesses[0].type}${c.weaknesses[0].value ? ` ${c.weaknesses[0].value}` : ''}` }
+                : {}),
+              ...(c.resistances?.[0]?.type
+                ? { resistance: `${c.resistances[0].type}${c.resistances[0].value ? ` ${c.resistances[0].value}` : ''}` }
+                : {}),
+            },
+            effect: descParts.join(' | ') || undefined,
+            accentColor: game.vfxTheme.primary,
+            source: 'api',
+          };
         }
-        for (const a of c.attacks ?? []) {
-          descParts.push(
-            `${a.name}${a.damage ? ` (${a.damage})` : ''}${a.text ? `: ${a.text}` : ''}`,
-          );
-        }
-        if (c.weaknesses && c.weaknesses.length > 0) {
-          descParts.push(
-            `Weakness: ${c.weaknesses.map((w) => `${w.type} ${w.value ?? ''}`.trim()).join(', ')}`,
-          );
-        }
-        return {
-          id: c.id,
-          name: c.name,
-          type: [c.supertype, ...(c.subtypes ?? [])].filter(Boolean).join(' · '),
-          imageUrl: c.images?.large ?? c.images?.small,
-          stats: {
-            hp: c.hp ? Number(c.hp) || c.hp : '-',
-            types: c.types?.join('/') ?? '-',
-            stage: c.subtypes?.[0] ?? c.supertype ?? '-',
-            attack: atkText,
-            ...(c.weaknesses?.[0]?.type
-              ? { weakness: `${c.weaknesses[0].type}${c.weaknesses[0].value ? ` ${c.weaknesses[0].value}` : ''}` }
-              : {}),
-            ...(c.resistances?.[0]?.type
-              ? { resistance: `${c.resistances[0].type}${c.resistances[0].value ? ` ${c.resistances[0].value}` : ''}` }
-              : {}),
-          },
-          effect: descParts.join(' | ') || undefined,
-          accentColor: game.vfxTheme.primary,
-          source: 'api',
-        };
       }
     } catch {
       const libMatches = await listLibraryCards({ gameId: game.id, query: trimmed });

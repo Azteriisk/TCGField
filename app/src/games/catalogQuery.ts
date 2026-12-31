@@ -78,3 +78,63 @@ export function buildPokemonQuery(filters: CatalogFilters): string {
   }
   return parts.join(' ');
 }
+
+export function buildTcgdexCatalogUrl(
+  filters: CatalogFilters,
+  page: number,
+  pageSize = CATALOG_PAGE_SIZE,
+): string {
+  const safePage = Math.max(1, Math.floor(page));
+  const safeSize = Math.max(1, Math.min(48, Math.floor(pageSize)));
+  const url = new URL('https://api.tcgdex.net/v2/en/cards');
+  url.searchParams.set('image', 'notnull:');
+  url.searchParams.set('pagination:page', String(safePage));
+  url.searchParams.set('pagination:itemsPerPage', String(safeSize));
+
+  const q = filters.query.trim();
+  if (q) url.searchParams.set('name', q);
+
+  let category = '';
+  if (filters.pkmnSupertype) {
+    category = filters.pkmnSupertype === 'Pokémon' ? 'Pokemon' : filters.pkmnSupertype;
+    url.searchParams.set('category', category);
+  }
+
+  if (filters.pkmnSubtype) {
+    const sub = filters.pkmnSubtype;
+    if (sub === 'Basic' || sub === 'VMAX' || sub === 'VSTAR' || sub === 'V') {
+      url.searchParams.set('stage', sub);
+    } else if (sub === 'Stage 1') {
+      url.searchParams.set('stage', 'Stage1');
+    } else if (sub === 'Stage 2') {
+      url.searchParams.set('stage', 'Stage2');
+    } else if (sub === 'Supporter' || sub === 'Item' || sub === 'Stadium') {
+      category = 'Trainer';
+      url.searchParams.set('category', 'Trainer');
+      url.searchParams.set('trainerType', sub);
+    } else if (sub === 'Special') {
+      category = 'Energy';
+      url.searchParams.set('category', 'Energy');
+      url.searchParams.set('energyType', 'Special');
+    } else if (sub === 'ex' && !q) {
+      url.searchParams.set('name', 'ex');
+    }
+  }
+
+  if (filters.pkmnType && category !== 'Trainer' && category !== 'Energy') {
+    url.searchParams.set('types', filters.pkmnType);
+  }
+
+  if (filters.sort === 'name') {
+    url.searchParams.set('sort:field', 'name');
+    url.searchParams.set('sort:order', 'ASC');
+  } else if (filters.sort === '-hp') {
+    url.searchParams.set('sort:field', 'hp');
+    url.searchParams.set('sort:order', 'DESC');
+  } else {
+    url.searchParams.set('sort:field', 'id');
+    url.searchParams.set('sort:order', 'DESC');
+  }
+
+  return url.toString();
+}

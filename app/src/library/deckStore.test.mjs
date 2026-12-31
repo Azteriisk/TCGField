@@ -12,6 +12,7 @@ import {
   CATALOG_PAGE_SIZE,
   buildPokemonQuery,
   buildScryfallQuery,
+  buildTcgdexCatalogUrl,
   buildYgoCatalogUrl,
 } from '../games/catalogQuery.ts';
 import {
@@ -247,4 +248,30 @@ test('validateVirtualDeck enforces format sizes and copy limits while allowing b
     ],
   };
   assert.equal(validateVirtualDeck(pkmnBuild).status, 'build');
+});
+
+test('buildTcgdexCatalogUrl maps filters, stage, sort, and pagination cleanly', () => {
+  const url = new URL(
+    buildTcgdexCatalogUrl(
+      {
+        query: 'Charizard',
+        sort: '-hp',
+        pkmnSupertype: 'Pokémon',
+        pkmnType: 'Fire',
+        pkmnSubtype: 'Stage 2',
+      },
+      2,
+      24,
+    ),
+  );
+  assert.equal(url.origin + url.pathname, 'https://api.tcgdex.net/v2/en/cards');
+  assert.equal(url.searchParams.get('image'), 'notnull:');
+  assert.equal(url.searchParams.get('category'), 'Pokemon');
+  assert.equal(url.searchParams.get('types'), 'Fire');
+  assert.equal(url.searchParams.get('stage'), 'Stage2');
+  assert.equal(url.searchParams.get('name'), 'Charizard');
+  assert.equal(url.searchParams.get('sort:field'), 'hp');
+  assert.equal(url.searchParams.get('sort:order'), 'DESC');
+  assert.equal(url.searchParams.get('pagination:page'), '2');
+  assert.equal(url.searchParams.get('pagination:itemsPerPage'), '24');
 });

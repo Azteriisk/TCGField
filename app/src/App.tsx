@@ -29,6 +29,23 @@ import { captureBurstScan, type ScanFrameAnalysis } from './scanner/cardScanner'
 import { StatsView } from './components/StatsView';
 import { lookupCard } from './games/adapters';
 import {
+  MTG_COLORS,
+  MTG_SORTS,
+  MTG_TYPES,
+  PC_SUITS,
+  PKMN_SORTS,
+  PKMN_SUBTYPES,
+  PKMN_SUPERTYPES,
+  PKMN_TYPES,
+  YGO_ATTRIBUTES,
+  YGO_SORTS,
+  YGO_TYPES,
+  createDefaultCatalogFilters,
+  fetchCatalogPage,
+  hydratePokemonCardDetail,
+  type CatalogFilters,
+} from './games/catalog';
+import {
   PLAYING_CARD_THEMES,
   loadPlayingCardTheme,
   savePlayingCardTheme,
@@ -36,7 +53,15 @@ import {
 } from './games/playingCardTheme';
 import { BUILT_IN_GAMES, getAllGames, getGameById, isCustomGameId } from './games/registry';
 import { getSignatureEffect } from './games/signatureEffects';
-import { HologramStage, type ClashVisualSpec, type HoloHudData, type HoloMenuVisual, type HudParallaxMode } from './hologram/HologramStage';
+import {
+  HologramStage,
+  type ClashVisualSpec,
+  type HoloGalleryItem,
+  type HoloGallerySpec,
+  type HoloHudData,
+  type HoloMenuVisual,
+  type HudParallaxMode,
+} from './hologram/HologramStage';
 import {
   bindOrRemapNfcUid,
   findLibraryCardByNfcUid,
@@ -50,9 +75,14 @@ import {
 import {
   buildOwnedLookup,
   buildShuffledVirtualPile,
+  createVirtualDeck,
+  defaultMaxCopiesForGame,
   findOwnedLibraryCard,
   getOpeningHandSize,
   listVirtualDecks,
+  saveVirtualDeck,
+  toVirtualDeckEntry,
+  upsertDeckEntryCount,
 } from './library/deckStore';
 import { getStarterDeckById, getStarterDecksForGame } from './library/starterDecks';
 import { ParallaxTracker, type HeadPose } from './parallax/parallaxTracker';
@@ -106,6 +136,7 @@ import type {
   ActiveCard,
   AppTab,
   CardInputMethod,
+  CatalogCard,
   DuelState,
   GameConfig,
   HoloScreen,
@@ -281,7 +312,7 @@ export function App() {
   const [menuIndex, setMenuIndex] = useState(0);
   const [lobbyReady, setLobbyReady] = useState<Record<PlayerId, boolean>>({ p1: false, p2: false });
   const [libGalleryIndex, setLibGalleryIndex] = useState(0);
-  const [libFilterIdx, setLibFilterIdx] = useState(0);
+  const [libFilterIdx] = useState(0);
   const [libActionIndex, setLibActionIndex] = useState(0);
   const [startingRollActive, setStartingRollActive] = useState(false);
   const holoScreenRef = useRef(holoScreen);
@@ -398,10 +429,36 @@ export function App() {
   viewRef.current = view;
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [dialogLibraryTab, setDialogLibraryTab] = useState<'collection' | 'catalog' | 'decks'>('catalog');
-  const openInGameLibrary = useCallback((tab: 'collection' | 'catalog' | 'decks') => {
+  const [gallerySource, setGallerySource] = useState<'catalog' | 'collection' | 'decks'>('catalog');
+  const [galleryFilters, setGalleryFilters] = useState<CatalogFilters>(() =>
+    createDefaultCatalogFilters(getGameById(initialParams.game ?? BUILT_IN_GAMES[0].id).cardSource.type),
+  );
+  const [galleryCatalogCards, setGalleryCatalogCards] = useState<CatalogCard[]>([]);
+  const [galleryPage, setGalleryPage] = useState(1);
+  const [galleryHasMore, setGalleryHasMore] = useState(false);
+  const [galleryLoading, setGalleryLoading] = useState(false);
+  const [galleryNote, setGalleryNote] = useState<string | null>(null);
+  const [galleryFilterOpen, setGalleryFilterOpen] = useState(false);
+  const [galleryDeckId, setGalleryDeckId] = useState<string>('');
+  const galleryReturnScreenRef = useRef<HoloScreen>('start-menu');
+  const galleryWheelLastMsRef = useRef(0);
+  const openAdvancedLibrary = useCallback((tab: 'collection' | 'catalog' | 'decks') => {
     playKeyClick();
     setDialogLibraryTab(tab);
     setLibraryOpen(true);
+  }, []);
+  const openInGameLibrary = useCallback((tab: 'collection' | 'catalog' | 'decks') => {
+    playKeyClick();
+    if (holoScreenRef.current !== 'holo-library') {
+      galleryReturnScreenRef.current =
+        holoScreenRef.current === 'holo-library-action' ? 'start-menu' : holoScreenRef.current;
+    }
+    setGallerySource(tab);
+    setLibGalleryIndex(0);
+    setCardFlipped(false);
+    setInspectScroll(0);
+    setGalleryFilterOpen(false);
+    setHoloScreen('holo-library');
   }, []);
   const [exitOpen, setExitOpen] = useState(false);
   const [gameBuilderOpen, setGameBuilderOpen] = useState(false);
@@ -522,7 +579,9 @@ export function App() {
   const [lastNfcNotice, setLastNfcNotice] = useState('');
   const [peerScanResult, setPeerScanResult] = useState<PeerScanNotice | null>(null);
 
-  const [parallaxOn, setParallaxOn] = useState(false);
+  const [parallaxMode, setParallaxMode] = useState<'off' | 'tilt' | 'camera'>('off');
+  const [parallaxSensorLabel, setParallaxSensorLabel] = useState('');
+  const parallaxOn = parallaxMode !== 'off';
   const [headOffset, setHeadOffset] = useState<{ x: number; y: number } | null>(null);
   const [hudParallaxMode, setHudParallaxMode] = useState<HudParallaxMode>('track');
   const [cardFlipped, setCardFlipped] = useState(false);
@@ -1842,7 +1901,8 @@ export function App() {
       void wake.disable();
       voiceRef.current?.stop();
       parallaxRef.current?.stop();
-      setParallaxOn(false);
+      setParallaxMode('off');
+      setParallaxSensorLabel('');
       setHeadOffset(null);
     }
     return () => {
@@ -1850,30 +1910,69 @@ export function App() {
     };
   }, [connectLocal, connectWs, inputMethod, syncMode, view, wsUrl]);
 
-  const toggleParallax = useCallback(async () => {
+  const toggleParallax = useCallback(async (explicitNext?: 'off' | 'tilt' | 'camera') => {
     playKeyClick();
-    if (parallaxOn) {
+    const targetMode: 'off' | 'tilt' | 'camera' =
+      explicitNext ??
+      (parallaxMode === 'off'
+        ? mirrorMode === 'none'
+          ? 'tilt'
+          : 'camera'
+        : parallaxMode === 'tilt'
+          ? 'camera'
+          : 'off');
+
+    if (targetMode === 'off') {
       parallaxRef.current?.stop();
-      setParallaxOn(false);
+      setParallaxMode('off');
+      setParallaxSensorLabel('');
       setHeadOffset(null);
+      flashHoloCallout('PARALLAX: OFF', '#94A3B8', 950);
       return;
     }
+
     const tracker =
       parallaxRef.current ??
       new ParallaxTracker(
         (pose: HeadPose) => {
-          setHeadOffset(pose.detected ? { x: pose.x, y: pose.y } : { x: 0, y: 0 });
+          setHeadOffset({ x: pose.x, y: pose.y });
+          const nextLabel =
+            pose.mode === 'gyro'
+              ? 'GYRO TILT'
+              : pose.mode === 'pointer'
+                ? 'MOUSE TILT'
+                : pose.mode === 'facedetector'
+                  ? 'FACE TRACK'
+                  : 'LOW-LIGHT HEAD';
+          setParallaxSensorLabel((prev) => {
+            if (prev !== nextLabel) return nextLabel;
+            return prev;
+          });
         },
         (msg) => {
           setDuel((prev) => ({ ...prev, lastEvent: msg }));
-          setParallaxOn(false);
+          flashHoloCallout(msg.slice(0, 26).toUpperCase(), '#FF5422', 1600);
+          setParallaxMode('off');
+          setParallaxSensorLabel('');
           setHeadOffset(null);
         },
       );
     parallaxRef.current = tracker;
-    const ok = await tracker.start();
-    setParallaxOn(ok);
-  }, [parallaxOn]);
+    const ok = await tracker.start(targetMode);
+    if (ok) {
+      setParallaxMode(targetMode);
+      setParallaxSensorLabel(targetMode === 'tilt' ? 'GYRO / MOUSE TILT' : 'CAMERA HEAD');
+      flashHoloCallout(
+        targetMode === 'tilt' ? 'PARALLAX: TILT ON' : 'PARALLAX: CAMERA ON',
+        '#2FC27B',
+        1200,
+      );
+    } else {
+      setParallaxMode('off');
+      setParallaxSensorLabel('');
+      setHeadOffset(null);
+    }
+  }, [flashHoloCallout, mirrorMode, parallaxMode]);
 
   const handleSummonRef = useRef(handleSummon);
   handleSummonRef.current = handleSummon;
@@ -1886,10 +1985,12 @@ export function App() {
         ev as CustomEvent<{ x: number; y: number; hudMode?: HudParallaxMode } | null>
       ).detail;
       if (!detail) {
-        setParallaxOn(false);
+        setParallaxMode('off');
+        setParallaxSensorLabel('');
         setHeadOffset(null);
       } else {
-        setParallaxOn(true);
+        setParallaxMode('camera');
+        setParallaxSensorLabel('EXTERNAL POSE');
         setHeadOffset({ x: detail.x, y: detail.y });
         if (detail.hudMode) setHudParallaxMode(detail.hudMode);
       }
@@ -2347,7 +2448,7 @@ export function App() {
   }, []);
 
   // -------------------------------------------------------------------------
-  // Hologram Console OS: Full Menu / Lobby / Library / Settings State Machine
+  // In-Game 3D Floating Bobbing Card Gallery (Catalog / Collection / Decks)
   // -------------------------------------------------------------------------
   const LIB_FILTERS = useMemo(() => ['all', 'yugioh', 'mtg', 'pokemon', 'nfc'] as const, []);
   const libFilterKey = LIB_FILTERS[libFilterIdx % LIB_FILTERS.length];
@@ -2358,13 +2459,334 @@ export function App() {
         : libFilterKey === 'nfc'
           ? libraryCards.filter((c) => c.nfcUids.length > 0)
           : libraryCards.filter((c) => c.gameId === libFilterKey);
-    if (base.length > 0) return base;
-    // Always show game quick cards in 3D gallery even on a brand-new empty device
-    return [];
+    return base;
   }, [libFilterKey, libraryCards]);
-  const activeHoloLibCard = holoLibCards.length > 0
-    ? holoLibCards[Math.min(libGalleryIndex, holoLibCards.length - 1)]
-    : null;
+
+  // Reset gallery filters & pagination cleanly when switching game cartridges
+  const prevGalleryGameIdRef = useRef(game.id);
+  useEffect(() => {
+    if (prevGalleryGameIdRef.current !== game.id) {
+      prevGalleryGameIdRef.current = game.id;
+      setGalleryFilters(createDefaultCatalogFilters(game.cardSource.type));
+      setGalleryCatalogCards([]);
+      setGalleryPage(1);
+      setGalleryHasMore(false);
+      setGalleryNote(null);
+      setLibGalleryIndex(0);
+      setCardFlipped(false);
+      setInspectScroll(0);
+      setGalleryDeckId('');
+    }
+  }, [game.cardSource.type, game.id]);
+
+  // Debounced live API fetch for the in-game 3D Catalog
+  useEffect(() => {
+    if (holoScreen !== 'holo-library' || gallerySource !== 'catalog') return;
+    const ac = new AbortController();
+    const timer = window.setTimeout(() => {
+      setGalleryLoading(true);
+      setGalleryNote(null);
+      void fetchCatalogPage(game, galleryFilters, galleryPage, ac.signal)
+        .then((res) => {
+          if (ac.signal.aborted) return;
+          setGalleryCatalogCards((prev) => {
+            if (galleryPage === 1) return res.cards;
+            const seen = new Set(prev.map((c) => c.id));
+            return [...prev, ...res.cards.filter((c) => !seen.has(c.id))];
+          });
+          setGalleryHasMore(res.hasMore);
+          setGalleryNote(res.note ?? null);
+        })
+        .catch((err) => {
+          if (ac.signal.aborted || (err as Error)?.name === 'AbortError') return;
+          setGalleryNote('Catalog unreachable — retry or check connection.');
+        })
+        .finally(() => {
+          if (!ac.signal.aborted) setGalleryLoading(false);
+        });
+    }, galleryPage === 1 ? 240 : 60);
+    return () => {
+      window.clearTimeout(timer);
+      ac.abort();
+    };
+  }, [galleryFilters, galleryPage, gallerySource, game, holoScreen]);
+
+  const activeGalleryDeck = useMemo(() => {
+    if (galleryDeckId) {
+      const hit =
+        virtualDecks.find((d) => d.id === galleryDeckId && d.gameId === game.id) ??
+        getStarterDeckById(galleryDeckId);
+      if (hit && hit.gameId === game.id) return hit;
+    }
+    return (
+      (activeDeck?.gameId === game.id ? activeDeck : null) ??
+      decksForSelectedGame[0] ??
+      starterDecksForSelectedGame[0] ??
+      null
+    );
+  }, [activeDeck, decksForSelectedGame, galleryDeckId, game.id, starterDecksForSelectedGame, virtualDecks]);
+
+  const galleryDeckCountMap = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!activeGalleryDeck) return map;
+    for (const e of activeGalleryDeck.entries) {
+      map.set(e.cardId, e.count);
+      if (e.externalCardId) map.set(e.externalCardId, e.count);
+      map.set(e.name.toLowerCase(), e.count);
+    }
+    return map;
+  }, [activeGalleryDeck]);
+
+  const galleryItems = useMemo<HoloGalleryItem[]>(() => {
+    const q = galleryFilters.query.trim().toLowerCase();
+    if (gallerySource === 'catalog') {
+      return galleryCatalogCards.map((c) => {
+        const ownedHit = findOwnedLibraryCard(ownedLookup, game.id, c.id, c.name);
+        const cnt =
+          galleryDeckCountMap.get(`${game.id}:${c.id}`) ??
+          galleryDeckCountMap.get(c.id) ??
+          galleryDeckCountMap.get(c.name.toLowerCase()) ??
+          0;
+        const card: ActiveCard = {
+          id: c.id,
+          name: c.name,
+          type: c.type,
+          imageUrl: c.imageUrl,
+          stats: c.stats,
+          effect: c.effect,
+          accentColor: c.accentColor ?? game.vfxTheme.primary,
+          nfcUid: ownedHit?.nfcUids[0] ?? c.nfcUid,
+          model3d: c.model3d,
+          effects: c.effects,
+          source: c.source,
+        };
+        return { id: c.id, card, ownedNfc: Boolean(ownedHit || c.nfcUid), deckCount: cnt };
+      });
+    }
+
+    if (gallerySource === 'collection') {
+      return libraryCards
+        .filter((c) => c.gameId === game.id)
+        .filter(
+          (c) =>
+            !q ||
+            c.name.toLowerCase().includes(q) ||
+            (c.effect?.toLowerCase().includes(q) ?? false),
+        )
+        .map((c) => {
+          const card = toActiveCard(c);
+          const cnt =
+            galleryDeckCountMap.get(c.id) ??
+            galleryDeckCountMap.get(c.externalCardId ?? '') ??
+            galleryDeckCountMap.get(c.name.toLowerCase()) ??
+            0;
+          return {
+            id: c.id,
+            card,
+            ownedNfc: c.nfcUids.length > 0,
+            deckCount: cnt,
+          };
+        });
+    }
+
+    // 'decks'
+    if (!activeGalleryDeck) return [];
+    return activeGalleryDeck.entries
+      .filter((e) => !q || e.name.toLowerCase().includes(q))
+      .map((e) => {
+        const ownedHit = findOwnedLibraryCard(ownedLookup, game.id, e.cardId, e.name);
+        const card: ActiveCard = {
+          id: e.externalCardId ?? e.cardId,
+          name: e.name,
+          type: e.type,
+          imageUrl: e.imageUrl ?? ownedHit?.imageUrl,
+          scanThumbUrl: ownedHit?.scanThumbUrl,
+          stats: e.stats,
+          effect: e.effect ?? ownedHit?.effect,
+          accentColor: e.accentColor ?? ownedHit?.accentColor ?? game.vfxTheme.primary,
+          nfcUid: ownedHit?.nfcUids[0],
+          model3d: ownedHit?.model3d,
+          effects: ownedHit?.effects,
+          source: ownedHit ? ownedHit.source : 'api',
+        };
+        return {
+          id: e.cardId,
+          card,
+          ownedNfc: Boolean(ownedHit),
+          deckCount: e.count,
+        };
+      });
+  }, [
+    activeGalleryDeck,
+    galleryCatalogCards,
+    galleryDeckCountMap,
+    galleryFilters.query,
+    gallerySource,
+    game.id,
+    game.vfxTheme.primary,
+    libraryCards,
+    ownedLookup,
+  ]);
+
+  const safeGalleryIdx =
+    galleryItems.length > 0 ? Math.max(0, Math.min(galleryItems.length - 1, libGalleryIndex)) : 0;
+  const activeGalleryItem = galleryItems.length > 0 ? galleryItems[safeGalleryIdx] : null;
+  const activeHoloLibCard = useMemo<LibraryCard | null>(() => {
+    if (!activeGalleryItem) {
+      return holoLibCards.length > 0
+        ? holoLibCards[Math.min(libGalleryIndex, holoLibCards.length - 1)]
+        : null;
+    }
+    const existing = libraryCards.find(
+      (c) =>
+        c.gameId === game.id &&
+        (c.externalCardId === activeGalleryItem.card.id ||
+          c.id === activeGalleryItem.id ||
+          c.name.toLowerCase() === activeGalleryItem.card.name.toLowerCase()),
+    );
+    if (existing) return existing;
+    return {
+      id: `${game.id}:${activeGalleryItem.card.id}`,
+      gameId: game.id,
+      apiSource: game.cardSource.type,
+      externalCardId: activeGalleryItem.card.id,
+      name: activeGalleryItem.card.name,
+      type: activeGalleryItem.card.type,
+      imageUrl: activeGalleryItem.card.imageUrl,
+      stats: activeGalleryItem.card.stats,
+      effect: activeGalleryItem.card.effect,
+      accentColor: activeGalleryItem.card.accentColor,
+      categories: [],
+      nfcUids: activeGalleryItem.card.nfcUid ? [activeGalleryItem.card.nfcUid] : [],
+      scanCount: 0,
+      firstScannedAt: Date.now(),
+      lastScannedAt: Date.now(),
+      updatedAt: Date.now(),
+      source: activeGalleryItem.card.source,
+    };
+  }, [activeGalleryItem, game.cardSource.type, game.id, holoLibCards, libGalleryIndex, libraryCards]);
+
+  // Auto-prefetch next catalog page when approaching the end of the floating 3D ribbon
+  useEffect(() => {
+    if (
+      holoScreen === 'holo-library' &&
+      gallerySource === 'catalog' &&
+      galleryHasMore &&
+      !galleryLoading &&
+      galleryCatalogCards.length > 0 &&
+      safeGalleryIdx >= galleryCatalogCards.length - 5
+    ) {
+      setGalleryPage((p) => p + 1);
+    }
+  }, [galleryCatalogCards.length, galleryHasMore, galleryLoading, gallerySource, holoScreen, safeGalleryIdx]);
+
+  // On-demand TCGdex stat hydration for the centered Pokémon 3D card (each card hydrated at most once)
+  const hydratedPokemonIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (
+      holoScreen !== 'holo-library' ||
+      gallerySource !== 'catalog' ||
+      game.cardSource.type !== 'pokemontcg' ||
+      !activeGalleryItem
+    ) {
+      return;
+    }
+    const c = activeGalleryItem.card;
+    if (c.source !== 'api' || c.stats?.hp !== '-' || hydratedPokemonIdsRef.current.has(c.id)) return;
+    hydratedPokemonIdsRef.current.add(c.id);
+    let cancelled = false;
+    void hydratePokemonCardDetail(c).then((hydrated) => {
+      if (cancelled || hydrated === c) return;
+      setGalleryCatalogCards((prev) =>
+        prev.map((item) =>
+          item.id === c.id
+            ? {
+                ...item,
+                type: hydrated.type,
+                stats: hydrated.stats,
+                effect: hydrated.effect,
+              }
+            : item,
+        ),
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeGalleryItem, gallerySource, game.cardSource.type, holoScreen]);
+
+  const handleGalleryDeckDelta = useCallback(
+    async (delta: 1 | -1) => {
+      if (!activeGalleryItem || game.cardSource.type === 'playing-cards') return;
+      playKeyClick();
+      let target = virtualDecks.find((d) => d.id === activeGalleryDeck?.id);
+      if (!target) {
+        if (delta < 0) return;
+        const baseName = activeGalleryDeck
+          ? `${activeGalleryDeck.name} (Custom)`
+          : `${game.name} Deck`;
+        if (activeGalleryDeck) {
+          target = await createVirtualDeck(game.id, baseName, activeGalleryDeck.description);
+          target = await saveVirtualDeck({
+            ...target,
+            entries: activeGalleryDeck.entries.map((e) => ({ ...e, stats: { ...e.stats } })),
+          });
+        } else {
+          target = await createVirtualDeck(game.id, baseName);
+        }
+        setGalleryDeckId(target.id);
+        setActiveDeckId(target.id);
+      }
+      const entry = toVirtualDeckEntry(game.id, activeGalleryItem.card);
+      const nextEntries = upsertDeckEntryCount(
+        target.entries,
+        entry,
+        delta,
+        defaultMaxCopiesForGame(game.id),
+      );
+      const saved = await saveVirtualDeck({ ...target, entries: nextEntries });
+      await refreshVirtualDecks();
+      setActiveDeckId(saved.id);
+      setGalleryDeckId(saved.id);
+      const total = nextEntries.reduce((s, e) => s + e.count, 0);
+      flashHoloCallout(
+        delta > 0 ? `+1 DECK (${total})` : `-1 DECK (${total})`,
+        delta > 0 ? '#A855F7' : '#FF5422',
+        950,
+      );
+    },
+    [activeGalleryDeck, activeGalleryItem, flashHoloCallout, game.cardSource.type, game.id, game.name, refreshVirtualDecks, virtualDecks],
+  );
+
+  const handleGallerySummonActive = useCallback(async () => {
+    if (!activeGalleryItem) return;
+    playSummon();
+    let card = activeGalleryItem.card;
+    if (game.cardSource.type === 'pokemontcg' && card.source === 'api' && card.stats?.hp === '-') {
+      card = await hydratePokemonCardDetail(card);
+    }
+    setCardFlipped(false);
+    setInspectScroll(0);
+    setHoloScreen('duel');
+    handleSummon(player, card);
+  }, [activeGalleryItem, game.cardSource.type, handleSummon, player]);
+
+  const updateGalleryFilters = useCallback((patch: Partial<CatalogFilters>) => {
+    setGalleryFilters((prev) => ({ ...prev, ...patch }));
+    setGalleryPage(1);
+    setLibGalleryIndex(0);
+    setCardFlipped(false);
+    setInspectScroll(0);
+  }, []);
+
+  const gallerySpec = useMemo<HoloGallerySpec | null>(() => {
+    if (holoScreen !== 'holo-library') return null;
+    return {
+      items: galleryItems,
+      activeIndex: safeGalleryIdx,
+      loading: galleryLoading,
+    };
+  }, [galleryItems, galleryLoading, holoScreen, safeGalleryIdx]);
 
   const formatOptions = useMemo(() => {
     const variants = Object.entries(game.lifeVariants ?? {});
@@ -2680,8 +3102,8 @@ export function App() {
       } else if (holoScreen === 'holo-library') {
         if (cardFlipped) {
           setInspectScroll((s) => Math.max(0, Math.min(1, s + d * 0.18)));
-        } else if (holoLibCards.length > 0) {
-          setLibGalleryIndex((i) => (i + d + holoLibCards.length) % holoLibCards.length);
+        } else if (galleryItems.length > 0) {
+          setLibGalleryIndex((i) => Math.max(0, Math.min(galleryItems.length - 1, i + d)));
         }
       } else if (holoScreen === 'holo-library-action') {
         setLibActionIndex((i) => (i + d + 5) % 5);
@@ -2689,7 +3111,7 @@ export function App() {
         setMenuIndex((i) => (i + d + 10) % 10);
       }
     },
-    [allGames, cardFlipped, formatOptions.length, holoLibCards.length, holoScreen, selectedGameId],
+    [allGames, cardFlipped, formatOptions.length, galleryItems.length, holoScreen, selectedGameId],
   );
 
   const handleHoloBack = useCallback(() => {
@@ -2711,16 +3133,15 @@ export function App() {
       setMenuIndex(0);
       setHoloScreen('select-format');
     } else if (holoScreen === 'holo-library') {
-      // Cycle filter quickly or return home if already at end
-      setLibGalleryIndex(0);
-      setLibFilterIdx((f) => (f + 1) % LIB_FILTERS.length);
+      setGalleryFilterOpen(false);
+      setHoloScreen(galleryReturnScreenRef.current || 'start-menu');
     } else if (holoScreen === 'holo-library-action') {
       setHoloScreen('holo-library');
     } else if (holoScreen === 'holo-settings' || holoScreen === 'post-match') {
       setMenuIndex(0);
       setHoloScreen('start-menu');
     }
-  }, [LIB_FILTERS.length, holoScreen, playScope]);
+  }, [holoScreen, playScope]);
 
   const handleHoloFlip = useCallback(() => {
     if (holoScreen === 'holo-library') {
@@ -2824,12 +3245,16 @@ export function App() {
         setView('lobby');
       }
     } else if (holoScreen === 'holo-library') {
-      if (activeHoloLibCard) {
-        setLibActionIndex(0);
-        setCardFlipped(false);
-        setHoloScreen('holo-library-action');
+      if (activeGalleryItem) {
+        if (!cardFlipped) {
+          playCardFlip();
+          setCardFlipped(true);
+          setInspectScroll(0);
+        } else {
+          void handleGallerySummonActive();
+        }
       } else {
-        openInGameLibrary('catalog');
+        openAdvancedLibrary('catalog');
       }
     } else if (holoScreen === 'holo-library-action') {
       if (!activeHoloLibCard) {
@@ -2881,15 +3306,19 @@ export function App() {
     }
   }, [
     attachTransport,
+    activeGalleryItem,
     activeHoloLibCard,
+    cardFlipped,
     cycleInputMethod,
     fireVfx,
     formatOptions,
     game.cardSource.type,
+    handleGallerySummonActive,
     holoScreen,
     libActionIndex,
     lobbyReady,
     menuIndex,
+    openAdvancedLibrary,
     openInGameLibrary,
     openQuickInvite,
     playScope,
@@ -3108,7 +3537,18 @@ export function App() {
         { title: `SEAT: ${player.toUpperCase()}`, sub: 'SWITCH BETWEEN PLAYER 1 & PLAYER 2' },
         { title: `INPUT: ${inputMethod.toUpperCase()}`, sub: 'CYCLE NFC / VOICE / GLASS SCAN / TOUCH' },
         { title: 'PAIR / ESP32 SETUP', sub: 'CLOUD WSS · QR LINK · USB FIRMWARE FLASHER' },
-        { title: parallaxOn ? 'PARALLAX: ON' : 'PARALLAX: OFF', sub: 'SELFIE-CAMERA KOOIMA HEAD TRACK' },
+        {
+          title:
+            parallaxMode === 'off'
+              ? 'PARALLAX: OFF'
+              : parallaxMode === 'tilt'
+                ? 'PARALLAX: TILT'
+                : 'PARALLAX: CAMERA',
+          sub:
+            parallaxMode === 'off'
+              ? 'TAP FOR GYRO / MOUSE / CAMERA DEPTH'
+              : parallaxSensorLabel || 'ACTIVE 3D WINDOW DEPTH',
+        },
         { title: calOverlayOn ? 'CAL GRID: ON' : 'CAL GRID: OFF', sub: '202×252 MM 45° ALIGNMENT GUIDE' },
         { title: sfxOn ? 'AUDIO SFX: ON' : 'AUDIO SFX: MUTE', sub: 'SUMMON, ATTACK & CHIME CUES' },
         { title: `TIMER: ${timerLabel}`, sub: 'OPTIONAL 40M MATCH OR 60S TURN CLOCK' },
@@ -3130,7 +3570,7 @@ export function App() {
     }
 
     return null;
-  }, [activeHoloLibCard, allGames, calOverlayOn, connectionStatus, duel.biggestHit, duel.life.p1, duel.life.p2, duel.turnNumber, duel.winner, formatOptions, game.lifeLabel, game.name, holoScreen, inputMethod, libActionIndex, libraryCount, lobbyReady, menuIndex, mirrorMode, parallaxOn, playScope, player, roomCode, selectedGameId, sfxOn, timerMode]);
+  }, [activeHoloLibCard, allGames, calOverlayOn, connectionStatus, duel.biggestHit, duel.life.p1, duel.life.p2, duel.turnNumber, duel.winner, formatOptions, game.lifeLabel, game.name, holoScreen, inputMethod, libActionIndex, libraryCount, lobbyReady, menuIndex, mirrorMode, parallaxMode, parallaxSensorLabel, playScope, player, roomCode, selectedGameId, sfxOn, timerMode]);
 
   const launchArena = (startScreen: HoloScreen = 'start-menu') => {
     playKeyClick();
@@ -3811,6 +4251,9 @@ export function App() {
           target?.closest('.handheld-popover') ||
           target?.closest('.handheld-reaction-bar') ||
           target?.closest('.handheld-gesture-hint') ||
+          target?.closest('.holo-gallery-topbar') ||
+          target?.closest('.holo-gallery-filters') ||
+          target?.closest('.holo-gallery-rail') ||
           target?.closest('dialog')
         ) {
           arenaPointerStartRef.current = null;
@@ -3866,7 +4309,19 @@ export function App() {
           arenaLastTapRef.current = null;
           return;
         }
-        // Direct tap on 3D Console Menus (left=prev, center=select, right=next)
+        // Direct tap on 3D Console Menus or 3D Gallery (left=prev, center=select/flip, right=next)
+        if (holoScreen === 'holo-library' && Math.hypot(dx, dy) < 18) {
+          const ratio = e.clientX / Math.max(1, window.innerWidth);
+          if (ratio < 0.28) handleHoloDial(-1);
+          else if (ratio > 0.72) handleHoloDial(1);
+          else {
+            playCardFlip();
+            setCardFlipped((f) => !f);
+            setInspectScroll(0);
+          }
+          arenaLastTapRef.current = null;
+          return;
+        }
         if (holoScreen !== 'duel' && Math.hypot(dx, dy) < 18) {
           const ratio = e.clientX / Math.max(1, window.innerWidth);
           if (ratio < 0.28) handleHoloDial(-1);
@@ -3927,6 +4382,17 @@ export function App() {
         }
       }}
       onWheel={(e) => {
+        if (holoScreen === 'holo-library' && !cardFlipped) {
+          const now = performance.now();
+          if (now - galleryWheelLastMsRef.current > 140) {
+            const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+            if (Math.abs(delta) > 6) {
+              galleryWheelLastMsRef.current = now;
+              handleHoloDial(delta > 0 ? 1 : -1);
+            }
+          }
+          return;
+        }
         if (!cardFlipped) return;
         setInspectScroll((s) => Math.max(0, Math.min(1, s + Math.sign(e.deltaY) * 0.14)));
       }}
@@ -3969,6 +4435,7 @@ export function App() {
           scopeTintHex={holoScreen === 'holo-library' ? '#A855F7' : stageScopeTint}
           statMods={holoScreen === 'duel' ? stageStatMods : null}
           menuVisual={activeMenuVisual}
+          gallery={gallerySpec}
           showScoreHud={holoScreen === 'duel'}
           playingCardTheme={playingCardTheme}
           onVisualTierChange={(_, corsUrl) => {
@@ -5032,9 +5499,9 @@ export function App() {
             type="button"
             className={parallaxOn ? 'dock-btn active' : 'dock-btn'}
             onClick={() => void toggleParallax()}
-            title="Experimental selfie-camera head-tracked window parallax"
+            title="Cycle 3D Window Parallax (Off / Gyro & Mouse Tilt / Camera Head Track)"
           >
-            {parallaxOn ? 'PRLX ON' : 'PRLX'}
+            {parallaxMode === 'off' ? 'PRLX' : parallaxMode === 'tilt' ? 'PRLX TILT' : 'PRLX CAM'}
           </button>
           <button
             type="button"
@@ -5225,6 +5692,435 @@ export function App() {
             HAND ({virtualHand.length}) · DECK ({virtualPile.length})
           </button>
         )}
+
+      {/* In-Game 3D Floating Card Library Controls (diegetic translucent glass over WebGL ribbon) */}
+      {holoScreen === 'holo-library' && !controlsVisible && mirrorMode === 'none' && (
+        <>
+          <div className="holo-gallery-topbar" role="toolbar" aria-label="In-game 3D card library controls">
+            <div className="rail-group" role="group" aria-label="Library source">
+              <button
+                type="button"
+                className="rail-btn"
+                aria-pressed={gallerySource === 'catalog'}
+                onClick={() => {
+                  playKeyClick();
+                  setGallerySource('catalog');
+                  setLibGalleryIndex(0);
+                  setCardFlipped(false);
+                }}
+              >
+                ALL
+              </button>
+              <button
+                type="button"
+                className="rail-btn"
+                aria-pressed={gallerySource === 'collection'}
+                onClick={() => {
+                  playKeyClick();
+                  setGallerySource('collection');
+                  setLibGalleryIndex(0);
+                  setCardFlipped(false);
+                }}
+              >
+                MY CARDS
+              </button>
+              {game.cardSource.type !== 'playing-cards' && (
+                <button
+                  type="button"
+                  className="rail-btn"
+                  aria-pressed={gallerySource === 'decks'}
+                  onClick={() => {
+                    playKeyClick();
+                    setGallerySource('decks');
+                    setLibGalleryIndex(0);
+                    setCardFlipped(false);
+                  }}
+                >
+                  DECKS
+                </button>
+              )}
+            </div>
+
+            <select
+              className="select-input gallery-compact-select"
+              aria-label="Select game"
+              value={game.id}
+              onChange={(e) => {
+                playKeyClick();
+                setSelectedGameId(e.target.value);
+                setSelectedVariant(getDefaultVariant(e.target.value));
+              }}
+            >
+              {allGames.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+
+            <input
+              type="search"
+              className="select-input gallery-compact-search"
+              aria-label="Search cards"
+              placeholder="Search cards…"
+              value={galleryFilters.query}
+              onChange={(e) => updateGalleryFilters({ query: e.target.value })}
+            />
+
+            {gallerySource === 'decks' && game.cardSource.type !== 'playing-cards' && (
+              <>
+                <select
+                  className="select-input gallery-compact-select"
+                  aria-label="Select deck"
+                  value={activeGalleryDeck?.id ?? ''}
+                  onChange={(e) => {
+                    playKeyClick();
+                    setGalleryDeckId(e.target.value);
+                    setActiveDeckId(e.target.value);
+                    setLibGalleryIndex(0);
+                  }}
+                >
+                  {decksForSelectedGame.length > 0 && (
+                    <optgroup label="Your Decks">
+                      {decksForSelectedGame.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {starterDecksForSelectedGame.length > 0 && (
+                    <optgroup label="Starter Pre-Cons">
+                      {starterDecksForSelectedGame.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+                <button
+                  type="button"
+                  className="rail-btn"
+                  onClick={() => {
+                    void createVirtualDeck(game.id, `${game.name} Deck ${decksForSelectedGame.length + 1}`).then(
+                      async (created) => {
+                        await refreshVirtualDecks();
+                        setGalleryDeckId(created.id);
+                        setActiveDeckId(created.id);
+                        flashHoloCallout('NEW DECK READY', '#A855F7', 950);
+                      },
+                    );
+                  }}
+                >
+                  + NEW
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              className="rail-btn"
+              aria-expanded={galleryFilterOpen}
+              onClick={() => {
+                playKeyClick();
+                setGalleryFilterOpen((v) => !v);
+              }}
+            >
+              {game.cardSource.type === 'playing-cards' ? 'THEMES ▾' : 'FILTER ▾'}
+            </button>
+          </div>
+
+          {galleryFilterOpen && (
+            <div className="holo-gallery-filters" role="group" aria-label="Card filters">
+              {game.cardSource.type === 'ygoprodeck' && (
+                <>
+                  <select
+                    className="select-input gallery-chip-select"
+                    aria-label="Filter by Yu-Gi-Oh type"
+                    value={galleryFilters.ygoType ?? ''}
+                    onChange={(e) => updateGalleryFilters({ ygoType: e.target.value || undefined })}
+                  >
+                    <option value="">All Types</option>
+                    {YGO_TYPES.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </select>
+                  <select
+                    className="select-input gallery-chip-select"
+                    aria-label="Filter by Yu-Gi-Oh attribute"
+                    value={galleryFilters.ygoAttribute ?? ''}
+                    onChange={(e) => updateGalleryFilters({ ygoAttribute: e.target.value || undefined })}
+                  >
+                    <option value="">All Attrs</option>
+                    {YGO_ATTRIBUTES.map((a) => (
+                      <option key={a} value={a}>{a}</option>
+                    ))}
+                  </select>
+                  <select
+                    className="select-input gallery-chip-select"
+                    aria-label="Sort Yu-Gi-Oh cards"
+                    value={galleryFilters.sort}
+                    onChange={(e) => updateGalleryFilters({ sort: e.target.value })}
+                  >
+                    {YGO_SORTS.map((s) => (
+                      <option key={s.id} value={s.id}>{s.label}</option>
+                    ))}
+                  </select>
+                </>
+              )}
+
+              {game.cardSource.type === 'scryfall' && (
+                <>
+                  {MTG_COLORS.map((c) => {
+                    const active = galleryFilters.mtgColors?.includes(c.id) ?? false;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className="rail-btn"
+                        aria-pressed={active}
+                        onClick={() => {
+                          const prev = galleryFilters.mtgColors ?? [];
+                          const next = active ? prev.filter((x) => x !== c.id) : [...prev, c.id];
+                          updateGalleryFilters({ mtgColors: next });
+                        }}
+                      >
+                        {c.label}
+                      </button>
+                    );
+                  })}
+                  <select
+                    className="select-input gallery-chip-select"
+                    aria-label="Filter by MTG type"
+                    value={galleryFilters.mtgType ?? ''}
+                    onChange={(e) => updateGalleryFilters({ mtgType: e.target.value || undefined })}
+                  >
+                    <option value="">All Types</option>
+                    {MTG_TYPES.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </select>
+                  <select
+                    className="select-input gallery-chip-select"
+                    aria-label="Sort MTG cards"
+                    value={galleryFilters.sort}
+                    onChange={(e) => updateGalleryFilters({ sort: e.target.value })}
+                  >
+                    {MTG_SORTS.map((s) => (
+                      <option key={s.id} value={s.id}>{s.label}</option>
+                    ))}
+                  </select>
+                </>
+              )}
+
+              {game.cardSource.type === 'pokemontcg' && (
+                <>
+                  <select
+                    className="select-input gallery-chip-select"
+                    aria-label="Filter by Pokémon supertype"
+                    value={galleryFilters.pkmnSupertype ?? ''}
+                    onChange={(e) => updateGalleryFilters({ pkmnSupertype: e.target.value || undefined })}
+                  >
+                    <option value="">All Categories</option>
+                    {PKMN_SUPERTYPES.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </select>
+                  <select
+                    className="select-input gallery-chip-select"
+                    aria-label="Filter by Pokémon energy type"
+                    value={galleryFilters.pkmnType ?? ''}
+                    onChange={(e) => updateGalleryFilters({ pkmnType: e.target.value || undefined })}
+                  >
+                    <option value="">All Types</option>
+                    {PKMN_TYPES.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </select>
+                  <select
+                    className="select-input gallery-chip-select"
+                    aria-label="Filter by Pokémon stage"
+                    value={galleryFilters.pkmnSubtype ?? ''}
+                    onChange={(e) => updateGalleryFilters({ pkmnSubtype: e.target.value || undefined })}
+                  >
+                    <option value="">All Stages</option>
+                    {PKMN_SUBTYPES.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </select>
+                  <select
+                    className="select-input gallery-chip-select"
+                    aria-label="Sort Pokémon cards"
+                    value={galleryFilters.sort}
+                    onChange={(e) => updateGalleryFilters({ sort: e.target.value })}
+                  >
+                    {PKMN_SORTS.map((s) => (
+                      <option key={s.id} value={s.id}>{s.label}</option>
+                    ))}
+                  </select>
+                </>
+              )}
+
+              {game.cardSource.type === 'playing-cards' && (
+                <>
+                  <select
+                    className="select-input gallery-chip-select"
+                    aria-label="Filter by suit"
+                    value={galleryFilters.pcSuit ?? ''}
+                    onChange={(e) => updateGalleryFilters({ pcSuit: e.target.value || undefined })}
+                  >
+                    <option value="">All Suits</option>
+                    {PC_SUITS.map((s) => (
+                      <option key={s} value={s}>{s}</option>
+                    ))}
+                  </select>
+                  {PLAYING_CARD_THEMES.map((th) => (
+                    <button
+                      key={th.id}
+                      type="button"
+                      className="rail-btn"
+                      aria-pressed={playingCardTheme.id === th.id}
+                      onClick={() => {
+                        playKeyClick();
+                        updatePlayingCardTheme(th);
+                      }}
+                    >
+                      {th.name}
+                    </button>
+                  ))}
+                </>
+              )}
+
+              <button
+                type="button"
+                className="rail-btn"
+                onClick={() => updateGalleryFilters(createDefaultCatalogFilters(game.cardSource.type))}
+              >
+                CLEAR
+              </button>
+            </div>
+          )}
+
+          <div className="holo-gallery-status" role="status">
+            {galleryLoading
+              ? 'Loading 3D cards…'
+              : galleryNote
+                ? galleryNote
+                : activeGalleryItem
+                  ? `${activeGalleryItem.card.name}${activeGalleryItem.ownedNfc ? ' · NFC OWNED' : ''}${(activeGalleryItem.deckCount ?? 0) > 0 ? ` · ×${activeGalleryItem.deckCount} IN DECK` : ''}`
+                  : gallerySource === 'collection'
+                    ? 'No saved cards yet — browse ALL or tag an NFC card'
+                    : gallerySource === 'decks'
+                      ? 'Deck empty — switch to ALL and tap + DECK'
+                      : 'No matching cards found'}
+          </div>
+
+          <div className="holo-gallery-rail" role="toolbar" aria-label="3D card library actions">
+            <div className="rail-group" role="group" aria-label="Browse cards">
+              <button
+                type="button"
+                className="rail-btn"
+                aria-label="Previous card"
+                onClick={() => handleHoloDial(-1)}
+              >
+                ◀
+              </button>
+              <span className="gallery-count-label">
+                {galleryItems.length > 0 ? `${safeGalleryIdx + 1}/${galleryItems.length}` : '0/0'}
+              </span>
+              <button
+                type="button"
+                className="rail-btn"
+                aria-label="Next card"
+                onClick={() => handleHoloDial(1)}
+              >
+                ▶
+              </button>
+            </div>
+
+            <span className="rail-sep" role="separator" aria-orientation="vertical" />
+
+            <div className="rail-group" role="group" aria-label="Card actions">
+              <button
+                type="button"
+                className="rail-btn"
+                aria-pressed={cardFlipped}
+                onClick={() => {
+                  playCardFlip();
+                  setCardFlipped((f) => !f);
+                  setInspectScroll(0);
+                }}
+              >
+                {cardFlipped ? 'FRONT' : 'FLIP'}
+              </button>
+              <button
+                type="button"
+                className="rail-btn primary"
+                aria-disabled={!activeGalleryItem}
+                onClick={() => void handleGallerySummonActive()}
+              >
+                SUMMON
+              </button>
+              {game.cardSource.type !== 'playing-cards' && (
+                <>
+                  {(activeGalleryItem?.deckCount ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      className="rail-btn"
+                      onClick={() => void handleGalleryDeckDelta(-1)}
+                    >
+                      − DECK
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="rail-btn hand-accent"
+                    aria-disabled={!activeGalleryItem}
+                    onClick={() => void handleGalleryDeckDelta(1)}
+                  >
+                    + DECK{(activeGalleryItem?.deckCount ?? 0) > 0 ? ` (${activeGalleryItem!.deckCount})` : ''}
+                  </button>
+                  {activeGalleryDeck && activeGalleryDeck.entries.length > 0 && (
+                    <button
+                      type="button"
+                      className="rail-btn"
+                      onClick={() => {
+                        dealVirtualDeck(activeGalleryDeck);
+                        setVirtualHandOpen(true);
+                        setHoloScreen('duel');
+                      }}
+                    >
+                      PLAY DECK
+                    </button>
+                  )}
+                </>
+              )}
+              <button
+                type="button"
+                className="rail-btn"
+                aria-disabled={!activeHoloLibCard}
+                onClick={() => {
+                  if (!activeHoloLibCard) return;
+                  playKeyClick();
+                  setPendingNfcAssign(null);
+                  setNfcAssignOpen(true);
+                }}
+              >
+                TAG NFC
+              </button>
+              <button
+                type="button"
+                className="rail-btn"
+                title="Open advanced bulk deck import & card studio"
+                onClick={() => openAdvancedLibrary(gallerySource)}
+              >
+                ADV
+              </button>
+            </div>
+          </div>
+        </>
+      )}
 
       {/* Integrated Handheld Touch Mode (only when upright mirrorMode === 'none'; vanishes in 45° GLASS rig mode) */}
       {holoScreen === 'duel' && mirrorMode === 'none' && !virtualHandOpen && !controlsVisible && (
@@ -5914,6 +6810,19 @@ export function App() {
                   onClick={openQuickInvite}
                 >
                   INVITE QR
+                </button>
+                <button
+                  type="button"
+                  className={parallaxOn ? 'dock-btn active' : 'dock-btn'}
+                  onClick={() => {
+                    void toggleParallax();
+                  }}
+                >
+                  {parallaxMode === 'off'
+                    ? 'PARALLAX: OFF'
+                    : parallaxMode === 'tilt'
+                      ? 'PARALLAX: TILT'
+                      : 'PARALLAX: CAM'}
                 </button>
                 <button
                   type="button"

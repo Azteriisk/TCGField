@@ -9,6 +9,7 @@ const ALLOWED_HOSTS = new Set([
   'images.ygoprodeck.com',
   'cards.scryfall.io',
   'images.pokemontcg.io',
+  'assets.tcgdex.net',
 ]);
 
 module.exports = async function handler(req, res) {

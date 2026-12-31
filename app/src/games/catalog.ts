@@ -4,12 +4,13 @@ import {
   CATALOG_PAGE_SIZE,
   buildPokemonQuery,
   buildScryfallQuery,
+  buildTcgdexCatalogUrl,
   buildYgoCatalogUrl,
   type CatalogFilters,
 } from './catalogQuery';
 import { getCustomCardsForGame } from './registry';
 
-export { CATALOG_PAGE_SIZE, buildPokemonQuery, buildScryfallQuery, buildYgoCatalogUrl };
+export { CATALOG_PAGE_SIZE, buildPokemonQuery, buildScryfallQuery, buildTcgdexCatalogUrl, buildYgoCatalogUrl };
 export type { CatalogFilters };
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -554,85 +555,49 @@ export async function fetchCatalogPage(
     return result;
   }
 
-  // ---- Pokémon TCG (pokemontcg.io v2 page/pageSize) ----
-  const base = game.cardSource.apiBaseUrl ?? 'https://api.pokemontcg.io/v2/cards';
-  const url = new URL(base);
-  const qStr = buildPokemonQuery(filters);
-  if (qStr) url.searchParams.set('q', qStr);
-  url.searchParams.set('page', String(safePage));
-  url.searchParams.set('pageSize', String(CATALOG_PAGE_SIZE));
-  if (filters.sort) url.searchParams.set('orderBy', filters.sort);
+  // ---- Pokémon TCG (TCGdex v2 — free, fast, CORS=*, zero API key) ----
+  const url = buildTcgdexCatalogUrl(filters, safePage, CATALOG_PAGE_SIZE);
 
-  await waitForHostSlot(url.toString(), callerSignal);
+  await waitForHostSlot(url, callerSignal);
   const { signal, cleanup } = combineSignals(callerSignal, 12000);
   try {
-    const res = await fetch(url.toString(), { signal });
-    if (!res.ok) throw new Error(`Pokémon TCG HTTP ${res.status}`);
-    const json = (await res.json()) as {
-      totalCount?: number;
-      data?: Array<{
-        id: string;
-        name: string;
-        supertype?: string;
-        subtypes?: string[];
-        hp?: string;
-        types?: string[];
-        rarity?: string;
-        set?: { name?: string };
-        abilities?: Array<{ name: string; text?: string }>;
-        attacks?: Array<{ name: string; damage?: string; text?: string }>;
-        weaknesses?: Array<{ type: string; value?: string }>;
-        resistances?: Array<{ type: string; value?: string }>;
-        images?: { large?: string; small?: string };
-      }>;
-    };
-    const cards: CatalogCard[] = (json.data ?? []).map((c) => {
-      const atk = c.attacks?.[0];
-      const atkText = atk ? `${atk.name}${atk.damage ? ` (${atk.damage})` : ''}` : '-';
-      const descParts: string[] = [];
-      for (const ab of c.abilities ?? []) {
-        descParts.push(`[Ability] ${ab.name}${ab.text ? `: ${ab.text}` : ''}`);
-      }
-      for (const a of c.attacks ?? []) {
-        descParts.push(`${a.name}${a.damage ? ` (${a.damage})` : ''}${a.text ? `: ${a.text}` : ''}`);
-      }
-      if (c.weaknesses && c.weaknesses.length > 0) {
-        descParts.push(
-          `Weakness: ${c.weaknesses.map((w) => `${w.type} ${w.value ?? ''}`.trim()).join(', ')}`,
-        );
-      }
-      return {
-        id: c.id,
-        gameId: game.id,
-        name: c.name,
-        type: [c.supertype, ...(c.subtypes ?? [])].filter(Boolean).join(' · '),
-        imageUrl: c.images?.large ?? c.images?.small,
-        thumbUrl: c.images?.small ?? c.images?.large,
-        stats: {
-          hp: c.hp ? Number(c.hp) || c.hp : '-',
-          types: c.types?.join('/') ?? '-',
-          stage: c.subtypes?.[0] ?? c.supertype ?? '-',
-          attack: atkText,
-          ...(c.weaknesses?.[0]?.type
-            ? { weakness: `${c.weaknesses[0].type}${c.weaknesses[0].value ? ` ${c.weaknesses[0].value}` : ''}` }
-            : {}),
-          ...(c.resistances?.[0]?.type
-            ? { resistance: `${c.resistances[0].type}${c.resistances[0].value ? ` ${c.resistances[0].value}` : ''}` }
-            : {}),
-        },
-        effect: descParts.join(' | ') || undefined,
-        rarity: c.rarity,
-        setLabel: c.set?.name,
-        accentColor: game.vfxTheme.primary,
-        source: 'api',
-      };
-    });
-    const total = typeof json.totalCount === 'number' ? json.totalCount : null;
-    const hasMore =
-      total !== null
-        ? safePage * CATALOG_PAGE_SIZE < total
-        : cards.length === CATALOG_PAGE_SIZE;
-    const result: CatalogPageResult = { cards, total, hasMore, fromCache: false };
+    const res = await fetch(url, { signal });
+    if (res.status === 404) {
+      const empty: CatalogPageResult = { cards: [], total: 0, hasMore: false, fromCache: false };
+      pageCache.set(cacheKey, { expiresAt: Date.now() + CACHE_TTL_MS, result: empty });
+      return empty;
+    }
+    if (!res.ok) throw new Error(`TCGdex HTTP ${res.status}`);
+    const json = (await res.json()) as Array<{
+      id: string;
+      localId?: string;
+      name: string;
+      image?: string;
+    }>;
+    const raw = Array.isArray(json) ? json : [];
+    const cards: CatalogCard[] = raw
+      .filter((c) => c && c.id && c.name)
+      .map((c) => {
+        const imgBase = c.image?.replace(/\/+$/, '');
+        return {
+          id: c.id,
+          gameId: game.id,
+          name: c.name,
+          type: [filters.pkmnSupertype ?? 'Pokémon', filters.pkmnSubtype].filter(Boolean).join(' · '),
+          imageUrl: imgBase ? `${imgBase}/high.webp` : undefined,
+          thumbUrl: imgBase ? `${imgBase}/low.webp` : undefined,
+          stats: {
+            hp: '-',
+            types: filters.pkmnType ?? '-',
+            stage: filters.pkmnSubtype ?? '-',
+            attack: '-',
+          },
+          accentColor: game.vfxTheme.primary,
+          source: 'api',
+        };
+      });
+    const hasMore = raw.length === CATALOG_PAGE_SIZE;
+    const result: CatalogPageResult = { cards, total: null, hasMore, fromCache: false };
     pageCache.set(cacheKey, { expiresAt: Date.now() + CACHE_TTL_MS, result });
     return result;
   } catch (err) {
@@ -647,10 +612,131 @@ export async function fetchCatalogPage(
         total: fb.length,
         hasMore: false,
         fromCache: false,
-        note: 'Pokémon TCG API timed out or unreachable — showing starter cards.',
+        note: 'TCGdex timed out or unreachable — showing starter cards.',
       };
     }
     throw err;
+  } finally {
+    cleanup();
+  }
+}
+
+const tcgdexDetailCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    patch: Partial<CatalogCard>;
+  }
+>();
+
+interface TcgdexCardDetailResponse {
+  id?: string;
+  name?: string;
+  category?: string;
+  hp?: number;
+  types?: string[];
+  stage?: string;
+  rarity?: string;
+  image?: string;
+  description?: string;
+  set?: { name?: string };
+  abilities?: Array<{ name?: string; effect?: string }>;
+  attacks?: Array<{ name?: string; damage?: string | number; effect?: string }>;
+  weaknesses?: Array<{ type?: string; value?: string }>;
+  resistances?: Array<{ type?: string; value?: string }>;
+}
+
+/** Hydrates full HP, types, attacks, abilities & weakness for a TCGdex card on demand. */
+export async function hydratePokemonCardDetail<
+  T extends {
+    id: string;
+    name: string;
+    type?: string;
+    stats: Record<string, string | number>;
+    effect?: string;
+    imageUrl?: string;
+    rarity?: string;
+    setLabel?: string;
+  },
+>(card: T): Promise<T> {
+  if (
+    !card.id ||
+    card.id.startsWith('pkmn-') ||
+    card.id.startsWith('local-') ||
+    (card.stats?.hp !== undefined && card.stats.hp !== '-' && card.effect)
+  ) {
+    return card;
+  }
+
+  const cached = tcgdexDetailCache.get(card.id);
+  if (cached && cached.expiresAt > Date.now()) {
+    return {
+      ...card,
+      type: cached.patch.type ?? card.type,
+      stats: cached.patch.stats ? { ...card.stats, ...cached.patch.stats } : card.stats,
+      effect: cached.patch.effect ?? card.effect,
+      rarity: cached.patch.rarity ?? card.rarity,
+      setLabel: cached.patch.setLabel ?? card.setLabel,
+    };
+  }
+
+  const { signal, cleanup } = combineSignals(undefined, 8000);
+  try {
+    const res = await fetch(`https://api.tcgdex.net/v2/en/cards/${encodeURIComponent(card.id)}`, {
+      signal,
+    });
+    if (!res.ok) return card;
+    const d = (await res.json()) as TcgdexCardDetailResponse;
+    const atk0 = d.attacks?.[0];
+    const atkText = atk0
+      ? `${atk0.name ?? 'Attack'}${atk0.damage !== undefined && atk0.damage !== '' ? ` (${atk0.damage})` : ''}`
+      : '-';
+    const descParts: string[] = [];
+    for (const ab of d.abilities ?? []) {
+      descParts.push(`[Ability] ${ab.name ?? ''}${ab.effect ? `: ${ab.effect}` : ''}`.trim());
+    }
+    for (const a of d.attacks ?? []) {
+      const dmg = a.damage !== undefined && a.damage !== '' ? ` (${a.damage})` : '';
+      descParts.push(`${a.name ?? ''}${dmg}${a.effect ? `: ${a.effect}` : ''}`.trim());
+    }
+    if (d.weaknesses && d.weaknesses.length > 0) {
+      descParts.push(
+        `Weakness: ${d.weaknesses.map((w) => `${w.type ?? ''} ${w.value ?? ''}`.trim()).join(', ')}`,
+      );
+    }
+    if (descParts.length === 0 && d.description) {
+      descParts.push(d.description);
+    }
+
+    const patch: Partial<CatalogCard> = {
+      type: [d.category === 'Pokemon' ? 'Pokémon' : d.category, d.stage].filter(Boolean).join(' · ') || card.type,
+      stats: {
+        hp: typeof d.hp === 'number' ? d.hp : '-',
+        types: d.types?.join('/') ?? '-',
+        stage: d.stage ?? d.category ?? '-',
+        attack: atkText,
+        ...(d.weaknesses?.[0]?.type
+          ? { weakness: `${d.weaknesses[0].type}${d.weaknesses[0].value ? ` ${d.weaknesses[0].value}` : ''}` }
+          : {}),
+        ...(d.resistances?.[0]?.type
+          ? { resistance: `${d.resistances[0].type}${d.resistances[0].value ? ` ${d.resistances[0].value}` : ''}` }
+          : {}),
+      },
+      effect: descParts.join(' | ') || undefined,
+      rarity: d.rarity,
+      setLabel: d.set?.name,
+    };
+    tcgdexDetailCache.set(card.id, { expiresAt: Date.now() + CACHE_TTL_MS, patch });
+    return {
+      ...card,
+      type: patch.type ?? card.type,
+      stats: patch.stats ? { ...card.stats, ...patch.stats } : card.stats,
+      effect: patch.effect ?? card.effect,
+      rarity: patch.rarity ?? card.rarity,
+      setLabel: patch.setLabel ?? card.setLabel,
+    };
+  } catch {
+    return card;
   } finally {
     cleanup();
   }
