@@ -2706,9 +2706,16 @@ export function App() {
     setView('lobby');
   };
 
-  const cycleMirror = () => {
+  const lastGlassMirrorRef = useRef<'flip-y' | 'flip-x'>('flip-y');
+  useEffect(() => {
+    if (mirrorMode === 'flip-y' || mirrorMode === 'flip-x') {
+      lastGlassMirrorRef.current = mirrorMode;
+    }
+  }, [mirrorMode]);
+
+  const toggleReadableMirror = () => {
     playKeyClick();
-    setMirrorMode((m) => (m === 'flip-y' ? 'flip-x' : m === 'flip-x' ? 'none' : 'flip-y'));
+    setMirrorMode((m) => (m === 'none' ? lastGlassMirrorRef.current : 'none'));
   };
 
   const pairingDialogEl = (
@@ -3514,6 +3521,19 @@ export function App() {
             </button>
             <button
               type="button"
+              className={mirrorMode === 'none' ? 'dock-btn active' : 'dock-btn'}
+              onClick={toggleReadableMirror}
+              aria-pressed={mirrorMode === 'none'}
+              title={
+                mirrorMode === 'none'
+                  ? "Switch back to 45° Pepper's Ghost glass projection"
+                  : "Flip screen upright so it's readable without the 45° glass"
+              }
+            >
+              {mirrorMode === 'none' ? '45° GLASS' : 'READABLE'}
+            </button>
+            <button
+              type="button"
               className="dock-btn"
               onClick={(e) => {
                 e.stopPropagation();
@@ -4281,8 +4301,18 @@ export function App() {
             <span className={`dot dot-${connectionStatus}`} />
             <span>PAIR</span>
           </button>
-          <button type="button" className="dock-btn" onClick={cycleMirror}>
-            {mirrorMode === 'flip-y' ? 'FLIP Y' : mirrorMode === 'flip-x' ? 'FLIP X' : 'FLAT'}
+          <button
+            type="button"
+            className={mirrorMode === 'none' ? 'dock-btn active' : 'dock-btn'}
+            onClick={toggleReadableMirror}
+            aria-pressed={mirrorMode === 'none'}
+            title={
+              mirrorMode === 'none'
+                ? "Switch back to 45° Pepper's Ghost glass projection"
+                : "Flip screen upright so it's readable without the 45° glass"
+            }
+          >
+            {mirrorMode === 'none' ? '45° GLASS' : 'READABLE'}
           </button>
           <button
             type="button"

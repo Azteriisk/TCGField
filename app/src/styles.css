@@ -1239,6 +1239,20 @@ dialog.tcg-dialog::backdrop {
   color: #041b11;
 }
 
+.dock-btn.primary:hover:not(:disabled) {
+  background: var(--hud-signal);
+  border-color: var(--hud-bone);
+  color: #000000;
+  filter: brightness(1.08);
+}
+
+.dock-btn.active:hover:not(:disabled) {
+  background: var(--hud-live);
+  border-color: var(--hud-bone);
+  color: #041b11;
+  filter: brightness(1.08);
+}
+
 .dock-btn.ghost {
   background: transparent;
   color: var(--hud-muted);
