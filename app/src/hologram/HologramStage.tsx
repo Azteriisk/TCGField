@@ -1017,12 +1017,28 @@ function makeCardBackInspectTexture(
           : 0;
     const numBase = typeof rawVal === 'number' ? rawVal : Number(String(rawVal ?? '').match(/-?\d+/)?.[0]);
     const hasMod = modDelta !== 0 && Number.isFinite(numBase);
+    const rawStr = String(rawVal ?? '—').trim();
+    const cleanedStr =
+      !hasMod && /\([^)]*\)\s*$/.test(rawStr)
+        ? rawStr.replace(/\s*\([^)]*\)\s*$/, '').trim() || rawStr
+        : rawStr;
     const displayVal = hasMod
       ? `${Math.max(0, numBase + modDelta)} (${modDelta > 0 ? '+' : ''}${modDelta})`
-      : String(rawVal ?? '—');
+      : cleanedStr;
     ctx.fillStyle = hasMod ? (modDelta > 0 ? '#2FC27B' : '#FF5422') : '#F5F2EA';
-    ctx.font = `700 ${hasMod ? 26 : 34}px "IBM Plex Mono", ui-monospace, monospace`;
-    ctx.fillText(displayVal.slice(0, 14), x + 14, y + (hasMod ? 38 : 34));
+    let valFontSize = hasMod ? 26 : 34;
+    const maxValW = cellW - 24;
+    ctx.font = `700 ${valFontSize}px "IBM Plex Mono", ui-monospace, monospace`;
+    while (valFontSize > 17 && ctx.measureText(displayVal).width > maxValW) {
+      valFontSize -= 2;
+      ctx.font = `700 ${valFontSize}px "IBM Plex Mono", ui-monospace, monospace`;
+    }
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x + 10, y + 30, cellW - 20, cellH - 34);
+    ctx.clip();
+    ctx.fillText(displayVal, x + 14, y + (valFontSize <= 24 ? 42 : 34));
+    ctx.restore();
   });
 
   // Scrollable rules / description viewport
@@ -1048,20 +1064,15 @@ function makeCardBackInspectTexture(
         `RANK ${rank}  ${suit}\n` +
         `VALUE ${val}${color ? ` (${color})` : ''}\n\n` +
         `High-card & battle rules compare numeric rank value directly. Aces score highest in War (14).\n\n` +
-        `In Blackjack, number cards score face value, court cards score 10, and Aces score 1 or 11.\n\n` +
-        `Turn the EC11 rotary wheel to scroll this card dossier smoothly in 3D space. Press the wheel again to flip back to the front projection.`;
+        `In Blackjack, number cards score face value, court cards score 10, and Aces score 1 or 11.`;
     } else {
       bodyText =
         `${card.type ? `${card.type.toUpperCase()}\n\n` : ''}` +
-        `No custom effect text linked for this card yet.\n\n` +
-        `Open the Card Library on your phone to attach full rules text, attack triggers, or custom 3D animations.\n\n` +
-        `Turn the EC11 wheel to scroll and press to flip back.`;
+        `No card description recorded yet.`;
     }
   } else if (!bodyText) {
     bodyText =
-      'No active card summoned.\n\nScan a card on the glass or draw from the deck to inspect its full stats and rules text on the back face.\n\nTurn the EC11 wheel to scroll.';
-  } else {
-    bodyText = `${bodyText}\n\nTurn the EC11 rotary wheel to scroll. Press the wheel again to flip back.`;
+      'No active card summoned.\n\nSummon or draw a card to view its stats and full text here.';
   }
 
   ctx.font = '500 32px "Space Grotesk", sans-serif';
@@ -1100,12 +1111,12 @@ function makeCardBackInspectTexture(
   ctx.fillStyle = tintHex;
   ctx.fillRect(sbX - 1, thumbY, 10, thumbH);
 
-  // Footer control legend
-  ctx.fillStyle = '#A8A296';
+  // Footer control legend (bright, legible at projection distance)
+  ctx.fillStyle = 'rgba(245, 242, 234, 0.84)';
   ctx.font = '600 22px "IBM Plex Mono", ui-monospace, monospace';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('DIAL ↻ SCROLL · PRESS TO FLIP', w / 2, 826);
+  ctx.fillText('SCROLL · TAP OR PRESS TO FLIP', w / 2, 826);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;

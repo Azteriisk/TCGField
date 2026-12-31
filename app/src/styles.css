@@ -4032,6 +4032,20 @@ dialog.tcg-dialog::backdrop {
   -webkit-user-select: auto;
 }
 
+.gallery-hold-menu.stage-mirror-y {
+  transform: translateX(-50%) scaleY(-1);
+}
+
+.gallery-hold-menu.stage-mirror-x {
+  transform: translateX(-50%) scaleX(-1);
+}
+
+.gallery-hold-menu .dock-btn.hw-focus {
+  outline: 2px solid var(--hud-signal);
+  outline-offset: 2px;
+  box-shadow: 0 0 14px rgba(255, 84, 34, 0.45);
+}
+
 .gallery-menu-section {
   display: flex;
   flex-direction: column;
