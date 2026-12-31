@@ -4,8 +4,8 @@
   "name": "Homebrew NFC Card Game (Template)",
   "startingLife": 100,
   "lifeVariants": {
-    "quick": 50,
-    "standard": 100
+    "standard": 100,
+    "quick": 50
   },
   "lifeLabel": "HP",
   "zones": [

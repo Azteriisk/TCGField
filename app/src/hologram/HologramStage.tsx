@@ -66,9 +66,15 @@ export interface HoloHudData {
   oppTurn: boolean;
   lifeLabel?: string;
   maxLife?: number;
+  lowerIsBetter?: boolean;
   bannerText?: string;
   bannerColor?: string;
   accentHex: string;
+}
+
+export interface HeroDragFeedback {
+  dy: number;
+  mode: 'none' | 'attack' | 'blocked' | 'utility';
 }
 
 export interface FieldPipSpec {
@@ -218,6 +224,7 @@ interface HologramStageProps {
   galleryMotionRef?: MutableRefObject<HoloGalleryMotion>;
   onGalleryIndexChange?: (index: number) => void;
   showScoreHud?: boolean;
+  heroDragFeedback?: HeroDragFeedback | null;
   playingCardTheme?: PlayingCardTheme;
   onVisualTierChange?: (tier: CardVisualTier, corsFallbackImageUrl?: string) => void;
 }
@@ -1183,6 +1190,7 @@ function makeHudScoreTexture(
   align: 'right' | 'left',
   primary: boolean,
   tagColorOverride?: string,
+  lowerIsBetter = false,
 ): THREE.CanvasTexture {
   const w = 640;
   const h = 440;
@@ -1195,28 +1203,26 @@ function makeHudScoreTexture(
   const padX = 34;
   const x = align === 'right' ? w - padX : padX;
 
-  // Clear unit eyebrow ("LP" / "LIFE" / "PRIZES") + active turn badge + optional delta pop
+  // Clear unit eyebrow ("LP" / "LIFE" / "PRIZES") + active turn badge
   const unitLabel = (lifeLabel || 'LP').toUpperCase();
   const turnBadgeColor = primary ? '#22D3EE' : '#FF5422';
   const turnLabel = primary ? '▶ YOUR TURN' : 'OPP TURN ◀';
+  const eyebrowText = isActiveTurn
+    ? `${turnLabel} · ${unitLabel}`
+    : `${primary ? 'YOU' : 'OPP'} · ${unitLabel}`;
 
-  ctx.font = '700 32px "IBM Plex Mono", ui-monospace, monospace';
+  let eyebrowFont = 30;
+  ctx.font = `700 ${eyebrowFont}px "IBM Plex Mono", ui-monospace, monospace`;
+  while (eyebrowFont > 20 && ctx.measureText(eyebrowText).width > w - padX * 2) {
+    eyebrowFont -= 2;
+    ctx.font = `700 ${eyebrowFont}px "IBM Plex Mono", ui-monospace, monospace`;
+  }
   ctx.textBaseline = 'middle';
   ctx.textAlign = align;
   ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
   ctx.shadowBlur = 10;
   ctx.fillStyle = isActiveTurn ? turnBadgeColor : '#8A857B';
-  ctx.fillText(isActiveTurn ? `${turnLabel} · ${unitLabel}` : `${primary ? 'YOU' : 'OPP'} · ${unitLabel}`, x, 62);
-
-  if (typeof delta === 'number' && delta !== 0) {
-    const dStr = `${delta >= 0 ? '+' : ''}${delta}`;
-    ctx.shadowBlur = 18;
-    ctx.shadowColor = delta >= 0 ? '#34D399' : '#FF5422';
-    ctx.fillStyle = delta >= 0 ? '#34D399' : '#FF5422';
-    ctx.font = '700 46px "IBM Plex Mono", ui-monospace, monospace';
-    ctx.textAlign = align === 'right' ? 'left' : 'right';
-    ctx.fillText(dStr, align === 'right' ? padX + 4 : w - padX - 4, 62);
-  }
+  ctx.fillText(eyebrowText, x, 62);
 
   // Giant bold numeral (bright & glowing on active turn, subtly dimmed while waiting)
   const lifeStr = String(life);
@@ -1243,9 +1249,14 @@ function makeHudScoreTexture(
   ctx.lineWidth = isActiveTurn ? 3 : 2;
   ctx.strokeRect(barX, barY, barW, barH);
 
-  // Color-coded health fill
-  const fillCol =
-    pct <= 0.25
+  // Color-coded health fill (for Pokémon Prizes, counting down toward 0 means winning!)
+  const fillCol = lowerIsBetter
+    ? pct <= 0.34
+      ? '#2FC27B'
+      : isActiveTurn
+        ? turnBadgeColor
+        : '#E5A93B'
+    : pct <= 0.25
       ? '#EF4444'
       : pct <= 0.55
         ? '#F59E0B'
@@ -1268,6 +1279,19 @@ function makeHudScoreTexture(
     ctx.fillRect(Math.round(barX + barW * frac) - 1, barY + 1, 2, barH - 2);
   }
 
+  // Inline delta badge tucked cleanly below the opposite end of the bar (never overlaps numerals or eyebrow)
+  if (typeof delta === 'number' && delta !== 0) {
+    const dStr = `${delta >= 0 ? '+' : ''}${delta}`;
+    const positiveColor = lowerIsBetter ? (delta < 0 ? '#34D399' : '#FF5422') : (delta >= 0 ? '#34D399' : '#FF5422');
+    ctx.shadowBlur = 14;
+    ctx.shadowColor = positiveColor;
+    ctx.fillStyle = positiveColor;
+    ctx.font = '700 36px "IBM Plex Mono", ui-monospace, monospace';
+    ctx.textAlign = align === 'right' ? 'left' : 'right';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(dStr, align === 'right' ? barX : barX + barW, 352);
+  }
+
   // Thin active-turn glow rail right above the card stat tag
   if (isActiveTurn) {
     ctx.shadowColor = activeColor;
@@ -1283,7 +1307,7 @@ function makeHudScoreTexture(
     ctx.shadowBlur = 14;
     ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
     ctx.fillStyle = tagColorOverride || (primary ? '#E5A93B' : '#F5F2EA');
-    ctx.font = '700 42px "Space Grotesk", sans-serif';
+    ctx.font = '700 40px "Space Grotesk", sans-serif';
     ctx.textAlign = align;
     ctx.textBaseline = 'middle';
     ctx.fillText(tag.trim().slice(0, 14), x, 352);
@@ -1537,20 +1561,32 @@ function makeHoloMenuTexture(spec: HoloMenuVisual): THREE.CanvasTexture {
   // Vector hologram crest
   drawHoloMenuCrest(ctx, spec.icon, w / 2, 198, accent);
 
-  // Giant bold title
+  // Giant bold title (auto-scaled so long names never clip)
   ctx.shadowColor = accent;
   ctx.shadowBlur = 22;
   ctx.fillStyle = '#F5F2EA';
-  ctx.font = '700 66px "Space Grotesk", sans-serif';
-  ctx.fillText(spec.title.toUpperCase().slice(0, 22), w / 2, 316);
+  const titleText = spec.title.toUpperCase();
+  let titleSize = 66;
+  ctx.font = `700 ${titleSize}px "Space Grotesk", sans-serif`;
+  while (titleSize > 38 && ctx.measureText(titleText).width > w - 220) {
+    titleSize -= 3;
+    ctx.font = `700 ${titleSize}px "Space Grotesk", sans-serif`;
+  }
+  ctx.fillText(titleText, w / 2, 316);
 
-  // Subtitle
+  // Subtitle (auto-scaled so descriptions never clip)
   if (spec.subtitle) {
     ctx.shadowBlur = 6;
     ctx.shadowColor = 'rgba(0,0,0,0.9)';
     ctx.fillStyle = '#C9C3B8';
-    ctx.font = '600 28px "IBM Plex Mono", ui-monospace, monospace';
-    ctx.fillText(spec.subtitle.toUpperCase().slice(0, 38), w / 2, 378);
+    const subText = spec.subtitle.toUpperCase();
+    let subSize = 26;
+    ctx.font = `600 ${subSize}px "IBM Plex Mono", ui-monospace, monospace`;
+    while (subSize > 17 && ctx.measureText(subText).width > w - 216) {
+      subSize -= 1;
+      ctx.font = `600 ${subSize}px "IBM Plex Mono", ui-monospace, monospace`;
+    }
+    ctx.fillText(subText, w / 2, 378);
   }
 
   // Optional status badges (1..3 bold pills)
@@ -1637,6 +1673,7 @@ export function HologramStage({
   galleryMotionRef,
   onGalleryIndexChange,
   showScoreHud = true,
+  heroDragFeedback = null,
   playingCardTheme,
   onVisualTierChange,
 }: HologramStageProps) {
@@ -1667,6 +1704,7 @@ export function HologramStage({
     galleryMotionRef,
     onGalleryIndexChange,
     showScoreHud,
+    heroDragFeedback,
     playingCardTheme,
     onVisualTierChange,
   });
@@ -1696,6 +1734,7 @@ export function HologramStage({
     galleryMotionRef,
     onGalleryIndexChange,
     showScoreHud,
+    heroDragFeedback,
     playingCardTheme,
     onVisualTierChange,
   };
@@ -2877,6 +2916,7 @@ export function HologramStage({
         'right',
         true,
         h.youTagColor,
+        Boolean(h.lowerIsBetter),
       );
       hudScoreYouTex.dispose();
       hudScoreYouTex = nextYou;
@@ -2894,6 +2934,7 @@ export function HologramStage({
         'left',
         false,
         h.oppTagColor,
+        Boolean(h.lowerIsBetter),
       );
       hudScoreOppTex.dispose();
       hudScoreOppTex = nextOpp;
@@ -3383,11 +3424,16 @@ export function HologramStage({
       }
       attr.needsUpdate = true;
 
-      // Low-LP Danger Heartbeat (<= 25% HP calm double-pulse crimson glow on depth ring)
+      // Low-LP Danger Heartbeat (<= 25% HP calm double-pulse crimson glow on depth ring; skipped for Pokémon Prizes)
       const hd = stateRef.current.hudData;
       const showScoresForPulse = stateRef.current.showScoreHud !== false;
       const maxLp = Math.max(1, hd?.maxLife ?? 1);
-      const isLowLp = showScoresForPulse && hd && hd.youLife > 0 && hd.youLife / maxLp <= 0.25;
+      const isLowLp =
+        showScoresForPulse &&
+        hd &&
+        !hd.lowerIsBetter &&
+        hd.youLife > 0 &&
+        hd.youLife / maxLp <= 0.25;
       if (isLowLp) {
         const beatPhase = (t * 0.92) % 1;
         const pulse1 = Math.exp(-Math.pow((beatPhase - 0.14) / 0.06, 2));
@@ -3401,24 +3447,31 @@ export function HologramStage({
         emitterMat.opacity = 0.92;
       }
 
-      slabFaceMat.uniforms.uPulse.value = pulse;
+      const dragFb = stateRef.current.heroDragFeedback;
+      const dragNorm = dragFb ? Math.max(-1, Math.min(1, -dragFb.dy / 96)) : 0;
+      const dragLiftY = dragNorm * 0.34;
+      const dragLungeZ = dragNorm > 0 ? -dirSign * dragNorm * 0.46 : dirSign * Math.abs(dragNorm) * 0.14;
+      const dragTiltX = -dragNorm * 0.24;
+      const dragPulse = dragFb && dragFb.mode !== 'none' ? Math.abs(dragNorm) * 0.55 : 0;
+
+      slabFaceMat.uniforms.uPulse.value = Math.max(pulse, dragPulse);
       slabBackMat.uniforms.uPulse.value = pulse * 0.35;
       clashOppFaceMat.uniforms.uTime.value = t;
       const clash = stateRef.current.clashPreview;
       currentClashMix += ((clash ? 1 : 0) - currentClashMix) * Math.min(1, dt * 9);
       const clashScale = 1 - currentClashMix * 0.16;
-      cardGroup.scale.setScalar(cardScale * clashScale);
+      cardGroup.scale.setScalar(cardScale * clashScale * (1 + Math.max(0, dragNorm) * 0.06));
       cardGroup.position.set(
         -dirSign * 1.18 * currentClashMix,
-        0.08 + Math.sin(t * 2.0) * (flipped ? 0.025 : 0.055),
-        lungeZ + dirSign * currentInspectZ,
+        0.08 + dragLiftY + Math.sin(t * 2.0) * (flipped ? 0.025 : 0.055),
+        lungeZ + dragLungeZ + dirSign * currentInspectZ,
       );
       const cardTrackY = stateRef.current.headOffset
         ? smoothHeadX * 0.22
         : Math.sin(t * 0.85) * 0.08;
       const cardTrackX = stateRef.current.headOffset ? -smoothHeadY * 0.14 : 0;
       cardGroup.rotation.set(
-        cardTrackX,
+        cardTrackX + dragTiltX,
         baseRotY + currentFlipY + cardTrackY + 0.18 * currentClashMix * dirSign,
         flipped ? 0 : currentRotZ,
       );
@@ -3464,8 +3517,8 @@ export function HologramStage({
       const floatYou = Math.sin(t * 1.45) * 0.048;
       const floatOpp = Math.sin(t * 1.45 + 1.4) * 0.048;
       const hasFieldBoard = Boolean(activeBoardCards && activeBoardCards.length > 0);
-      const scoreX = 2.56 + 0.58 * currentClashMix + (hasFieldBoard ? 0.34 : 0);
-      const scoreY = hasFieldBoard ? 0.68 : 0.08;
+      const scoreX = 2.56 + 0.58 * currentClashMix + (hasFieldBoard ? 0.36 : 0);
+      const scoreY = hasFieldBoard ? 0.92 : 0.08;
       const scoreZ = dirSign * (0.74 + (1 - Math.abs(smoothHeadX)) * 0.07 * posGain);
 
       hudScoreYou.position.set(
@@ -3741,16 +3794,16 @@ export function HologramStage({
             ...backList.map((spec, idxInRow) => ({ spec, row: 'back' as const, idxInRow })),
           ];
 
-          const frontXSlots = [-2.02, 2.02, -3.05, 3.05];
-          const frontYSlots = [-0.14, -0.14, -0.36, -0.36];
+          const frontXSlots = [-1.88, 1.88, -2.92, 2.92];
+          const frontYSlots = [-0.34, -0.34, -0.52, -0.52];
           const frontZSlots = [-0.56, -0.56, -1.04, -1.04];
-          const frontScales = [0.58, 0.58, 0.48, 0.48];
+          const frontScales = [0.54, 0.54, 0.45, 0.45];
 
           const hasFront = frontList.length > 0;
-          const backXSlots = hasFront ? [-1.72, 1.72, -2.68, 2.68, 0] : [-1.96, 1.96, -2.92, 2.92, 0];
-          const backY = hasFront ? -1.08 : -0.44;
+          const backXSlots = hasFront ? [-1.66, 1.66, -2.58, 2.58, 0] : [-1.88, 1.88, -2.84, 2.84, 0];
+          const backY = hasFront ? -1.12 : -0.54;
           const backZ = hasFront ? -0.92 : -0.76;
-          const backScale = hasFront ? 0.43 : 0.51;
+          const backScale = hasFront ? 0.42 : 0.49;
 
           const lerpK = enteringBoard ? 1 : Math.min(1, dt * 10);
 

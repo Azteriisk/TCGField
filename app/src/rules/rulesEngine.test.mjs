@@ -28,7 +28,10 @@ import {
   resolveSummonRule,
   resolveSummonToken,
   resolveToggleTap,
+  getAttackGuardReason,
+  extractCardMechanics,
 } from './rulesEngine.ts';
+import { computeTurnGuidance } from './turnHints.ts';
 
 const GAMES_DIR = path.resolve(import.meta.dirname, '..', '..', '..', 'games');
 const loadGame = (id) => JSON.parse(fs.readFileSync(path.join(GAMES_DIR, id, 'game.json'), 'utf8'));
@@ -438,4 +441,99 @@ test('resolveSendToGraveyard moves selected card to graveyard and updates active
 
   const empty = resolveSendToGraveyard(r2.next, 'p1');
   assert.match(empty.summary, /No active card/i);
+});
+
+test('5-game regression fixes: MTG Lands/Instants, Homebrew Power vs Shield, Blackjack Stand turn handoff, Turn Hints', () => {
+  // 1. MTG Land cannot attack, taps for +1 Mana, and is excluded from blockers; Instant by typeLine resolves to GY
+  let st = makeState(mtg, 'standard');
+  const land = {
+    id: 'wg',
+    name: 'Watery Grave',
+    type: 'Land — Island Swamp',
+    stats: { typeLine: 'Land — Island Swamp' },
+    source: 'api',
+  };
+  const abrade = {
+    id: 'abrade',
+    name: 'Abrade',
+    type: '',
+    stats: { typeLine: 'Instant', manaCost: '{1}{R}' },
+    effect: 'Abrade deals 3 damage to target creature.',
+    source: 'api',
+  };
+  st = resolveSummonRule(st, mtg, 'p1', land).next;
+  const landAtk = resolveAttackRule(st, mtg, 'p1');
+  assert.equal(landAtk.blocked, true);
+  assert.match(landAtk.blockReason ?? '', /LANDS TAP FOR MANA/i);
+  const tappedLand = resolveToggleTap(st, 'p1');
+  assert.equal(tappedLand.next.manaPool.p1, 1);
+
+  const castRes = resolveSummonRule(tappedLand.next, mtg, 'p2', abrade);
+  assert.equal(castRes.next.field.p2.length, 0);
+  assert.equal(castRes.next.graveyard.p2[0]?.name, 'Abrade');
+
+  // 2. Homebrew custom-template combat deals real Power vs Shield damage
+  const custom = loadGame('custom-template');
+  let hb = makeState(custom, 'standard');
+  assert.equal(hb.life.p1, 100);
+  const sparkCat = {
+    id: 'sc',
+    name: 'Spark Cat',
+    type: 'Creature',
+    stats: { power: 30, shield: 15, cost: 2 },
+    source: 'custom',
+  };
+  const gravityWell = {
+    id: 'gw',
+    name: 'Gravity Well',
+    type: 'Creature',
+    stats: { power: 10, shield: 30, cost: 3 },
+    source: 'custom',
+  };
+  hb = resolveSummonRule(hb, custom, 'p1', sparkCat).next;
+  hb = resolveSummonRule(hb, custom, 'p2', gravityWell).next;
+  const hbHit = resolveAttackRule(hb, custom, 'p1');
+  assert.equal(hbHit.blocked, undefined);
+  assert.ok(hbHit.lifeChanges.some((c) => c.player === 'p2' && c.delta < 0));
+
+  // 3. Blackjack Stand hands turn to opponent when only P1 has stood
+  let bj = makeState(cards, 'blackjack');
+  bj = resolveBlackjackStand(bj, 'p1').next;
+  assert.equal(bj.turn, 'p2');
+  assert.equal(bj.winner, null);
+
+  // 4. Turn guidance reminds new players of obvious legal Land play without prescribing strategy
+  const mtgFresh = makeState(mtg, 'standard');
+  mtgFresh.turnNumber = 1;
+  const hint = computeTurnGuidance({
+    duel: mtgFresh,
+    game: mtg,
+    player: 'p1',
+    myField: [],
+    focusedFieldCard: null,
+    hand: [land],
+    cardFlipped: false,
+    viewingOpponent: false,
+    isGlassConsole: false,
+  });
+  assert.match(hint.text, /PLAY A LAND/i);
+  assert.equal(hint.emphasis, 'hand');
+  assert.equal(hint.highlightLandsInHand, true);
+
+  // 5. Attack guard helper catches Turn-1 YGO cleanly
+  let y1 = makeState(ygo, 'standard');
+  y1.turnNumber = 1;
+  y1 = resolveSummonRule(y1, ygo, 'p1', CELTIC_GUARD).next;
+  assert.equal(getAttackGuardReason(y1, ygo, 'p1'), 'TURN 1: NO BATTLE PHASE');
+
+  // 6. Pokémon effect-only attack parses cleanly
+  const vulpixMech = extractCardMechanics('pokemon', {
+    id: 'vulpix',
+    name: 'Vulpix',
+    type: 'Pokémon · Basic',
+    stats: { hp: 60, attack: 'Confuse Ray' },
+    effect: 'Confuse Ray: Your opponent active Pokémon is now Confused.',
+    source: 'api',
+  });
+  assert.equal(vulpixMech.attacks[0]?.name, 'Confuse Ray');
 });

@@ -227,7 +227,17 @@ export interface ParsedAttackOption {
 }
 
 export interface CardMechanics {
-  cardClass: 'monster' | 'spell' | 'trap' | 'creature' | 'instant' | 'pokemon' | 'playing-card' | 'custom';
+  cardClass:
+    | 'monster'
+    | 'spell'
+    | 'trap'
+    | 'creature'
+    | 'land'
+    | 'permanent'
+    | 'instant'
+    | 'pokemon'
+    | 'playing-card'
+    | 'custom';
   keywords: string[];
   triggers: string[];          // Detected trigger hints (e.g. "On Summon", "Once Per Turn", "On Opponent Attack")
   attacks: ParsedAttackOption[];

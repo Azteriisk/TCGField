@@ -49,21 +49,21 @@ export const BOT_DIFFICULTY_META: Record<
   easy: {
     label: 'EASY',
     title: 'EASY · ROOKIE BOT',
-    subtitle: 'RELAXED PACE · GREAT FOR TESTING DECKS',
+    subtitle: 'RELAXED PACE · LEARN THE FLOW',
     color: '#2FC27B',
     paceMs: 1250,
   },
   medium: {
     label: 'MEDIUM',
     title: 'MEDIUM · DUELIST BOT',
-    subtitle: 'BALANCED CURVE · SMART BLOCKS & TRAPS',
+    subtitle: 'BALANCED PLAY · SMART BLOCKS',
     color: '#E5A93B',
     paceMs: 1050,
   },
   hard: {
     label: 'HARD',
     title: 'HARD · CHAMPION BOT',
-    subtitle: 'AGGRESSIVE TEMPO · SMART COMBAT & LETHAL',
+    subtitle: 'FAST TEMPO · SHARP COMBAT',
     color: '#FF5422',
     paceMs: 880,
   },
@@ -398,6 +398,9 @@ export function decideNextBotStep(
   // ---- Standard Playing Cards (War / Blackjack) ----
   if (game.id === 'playing-cards') {
     if (state.variant === 'blackjack') {
+      if (state.blackjackStanding?.[botPlayer]) {
+        return { type: 'end-turn', label: 'BOT WAITS' };
+      }
       const botCards = botField.map((fc) => fc.card);
       if (botCards.length < 2) {
         return { type: 'playing-card', action: 'hit', label: 'BOT DRAWS CARD' };

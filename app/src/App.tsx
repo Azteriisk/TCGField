@@ -56,6 +56,7 @@ import { getSignatureEffect } from './games/signatureEffects';
 import {
   HologramStage,
   type ClashVisualSpec,
+  type HeroDragFeedback,
   type HoloFieldCardSpec,
   type HoloGalleryItem,
   type HoloGalleryMotion,
@@ -100,8 +101,10 @@ import {
   evaluateBlackjackHand,
   extractCardMechanics,
   findPhaseReminders,
+  getAttackGuardReason,
   getEffectiveStats,
   previewCombatOutcome,
+  requiredYgoTributes,
   resolveActivateEffect,
   resolveAdjustCounter,
   resolveAdjustMana,
@@ -130,6 +133,11 @@ import {
   type ReactionChoice,
   type RuleResolution,
 } from './rules/rulesEngine';
+import {
+  computeTurnGuidance,
+  getHandCardHintBadge,
+  getHowToPlayGuide,
+} from './rules/turnHints';
 import {
   BOT_DIFFICULTY_META,
   chooseBotReaction,
@@ -265,6 +273,7 @@ function formatVariantLabel(key: string): string {
 function getDefaultVariant(gameId: string): string {
   const game = getGameById(gameId);
   const keys = Object.keys(game.lifeVariants ?? {});
+  if (keys.includes('standard')) return 'standard';
   return keys[0] ?? 'standard';
 }
 
@@ -405,10 +414,12 @@ export function App() {
       if (saved === 'nfc' || saved === 'voice' || saved === 'glass-scan' || saved === 'touch') {
         return saved;
       }
+      const savedMirror = window.localStorage.getItem('tcgfield.mirrorMode.v1');
+      if (!savedMirror || savedMirror === 'none') return 'touch';
     } catch {
       // ignore storage errors
     }
-    return 'nfc';
+    return 'touch';
   });
   useEffect(() => {
     try {
@@ -599,6 +610,26 @@ export function App() {
     moved: boolean;
     timer: number | null;
   } | null>(null);
+  const [handDragUi, setHandDragUi] = useState<{
+    idx: number;
+    dx: number;
+    dy: number;
+    zone: 'none' | 'play' | 'set' | 'evolve';
+  } | null>(null);
+  const duelDragRef = useRef<{
+    x: number;
+    y: number;
+    onHeroCard: boolean;
+    active: boolean;
+  } | null>(null);
+  const [heroDragUi, setHeroDragUi] = useState<{
+    dx: number;
+    dy: number;
+    mode: 'none' | 'attack' | 'blocked' | 'utility';
+    label: string;
+    attackChoiceIdx: number;
+  } | null>(null);
+  const warClashTimerRef = useRef<number | null>(null);
   const [deckSearchOpen, setDeckSearchOpen] = useState(false);
   const [deckSearchQuery, setDeckSearchQuery] = useState('');
   const [cardSheetOpen, setCardSheetOpen] = useState(false);
@@ -869,9 +900,12 @@ export function App() {
   const oppCard = duel.activeCard[enemyId];
   const myCard = seatDisplay.card;
   const viewingEnemyCard = seatDisplay.viewingOpponent;
+  const focusedOwnCard = seatDisplay.viewingOpponent
+    ? myOwnCard
+    : (seatDisplay.fieldCard?.card ?? myOwnCard);
   const cardMechanics = useMemo(
-    () => (myOwnCard ? extractCardMechanics(game.id, myOwnCard) : null),
-    [game.id, myOwnCard],
+    () => (focusedOwnCard ? extractCardMechanics(game.id, focusedOwnCard) : null),
+    [focusedOwnCard, game.id],
   );
   const myBlackjackScore = useMemo(
     () =>
@@ -981,7 +1015,31 @@ export function App() {
         setLocalInspectId(null);
         setCardFlipped(false);
         setInspectScroll(0);
-        flashHoloCallout(setFaceDownMode ? 'SET FACE-DOWN' : 'SUMMONING', setFaceDownMode ? '#E5A93B' : '#22FF99', 1250);
+        const mech = extractCardMechanics(game.id, card);
+        if (setFaceDownMode) {
+          flashHoloCallout('SET FACE-DOWN', '#E5A93B', 1250);
+        } else if (game.id === 'yugioh' && mech.cardClass === 'monster' && requiredYgoTributes(card) > 0) {
+          const req = requiredYgoTributes(card);
+          flashHoloCallout(`LV ${card.stats.level ?? ''} · ${req} TRIBUTE HINT`, '#E5A93B', 1700);
+        } else if (game.id === 'mtg' && mech.cardClass === 'instant') {
+          flashHoloCallout(`CAST ${card.name.slice(0, 14).toUpperCase()} → GY`, '#38BDF8', 1350);
+        } else if (game.id === 'mtg' && mech.cardClass !== 'land') {
+          const manaStr = String(card.stats.manaCost ?? '');
+          const cmc = (manaStr.match(/\{([^}]+)\}/g) ?? []).reduce((sum, tok) => {
+            const inner = tok.slice(1, -1).toUpperCase();
+            return sum + (/^\d+$/.test(inner) ? Number(inner) : inner === 'X' ? 1 : 1);
+          }, 0);
+          const myLands = (duelRef.current.field?.[player] ?? []).filter(
+            (fc) => extractCardMechanics('mtg', fc.card).cardClass === 'land',
+          ).length;
+          if (cmc > myLands && myLands === 0) {
+            flashHoloCallout(`COSTS ${cmc} MANA · PLAY LANDS`, '#E5A93B', 1650);
+          } else {
+            flashHoloCallout('SUMMONING', '#22FF99', 1150);
+          }
+        } else {
+          flashHoloCallout('SUMMONING', '#22FF99', 1150);
+        }
       } else {
         flashHoloCallout(card.name.toUpperCase().slice(0, 18), card.accentColor ?? '#38BDF8', 1100);
       }
@@ -998,6 +1056,35 @@ export function App() {
     [fireVfx, flashHoloCallout, game, ownedLookup, player, pushUndo, refreshLibraryCount, sendMsg, setFaceDownMode],
   );
 
+  const dealBlackjackOpeningHands = useCallback(
+    async (baseState: DuelState, gameCfg: GameConfig) => {
+      let cur = baseState;
+      for (let i = 0; i < 2; i++) {
+        const d1 = drawFromDeckShoe(cur);
+        const c1 = await lookupCard(gameCfg, d1.cardCode);
+        cur = resolveBlackjackHit({ ...cur, deckShoe: d1.nextShoe }, player, c1).next;
+
+        const d2 = drawFromDeckShoe(cur);
+        const c2 = await lookupCard(gameCfg, d2.cardCode);
+        cur = resolveBlackjackHit({ ...cur, deckShoe: d2.nextShoe }, enemyId, c2).next;
+      }
+      cur = {
+        ...cur,
+        turn: player,
+        lastEvent: 'OPENING HANDS DEALT — PUSH ↑ HIT · PULL ↓ STAND',
+      };
+      setDuel(cur);
+      sendMsg({ type: 'STATE_SYNC', state: cur });
+      const score = evaluateBlackjackHand((cur.field?.[player] ?? []).map((fc) => fc.card));
+      flashHoloCallout(
+        score.isBlackjack ? 'BLACKJACK · 21!' : `HAND: ${score.soft ? 'SOFT ' : ''}${score.total}`,
+        score.isBlackjack ? '#2FC27B' : '#38BDF8',
+        1500,
+      );
+    },
+    [enemyId, flashHoloCallout, player, sendMsg],
+  );
+
   const handleDrawRandomCard = useCallback(
     async (targetPlayer: PlayerId = player) => {
       const { cardCode, nextShoe } = drawFromDeckShoe(duelRef.current);
@@ -1009,12 +1096,76 @@ export function App() {
         setDuel(res.next);
         sendMsg({ type: 'STATE_SYNC', state: res.next });
         fireVfx('summon', targetPlayer, card.accentColor ?? '#10b981', false, card);
-      } else {
-        setDuel((prev) => ({ ...prev, deckShoe: nextShoe }));
-        handleSummon(targetPlayer, card);
+        if (res.score.isBust) {
+          flashHoloCallout(`BUST (${res.score.total})!`, '#FF5422', 1600);
+        } else if (res.score.total === 21) {
+          flashHoloCallout('21! PULL ↓ TO STAND', '#2FC27B', 1400);
+        } else {
+          flashHoloCallout(`HIT · ${res.score.soft ? 'SOFT ' : ''}${res.score.total}`, '#38BDF8', 1100);
+        }
+        return;
+      }
+      // War: flip card onto field and auto-resolve clash (with instant Bot flip when VS BOT is on!)
+      pushUndo(duelRef.current);
+      const placed = resolveSummonRule(withShoe, game, targetPlayer, card);
+      setDuel(placed.next);
+      setInspectSide('self');
+      setLocalInspectId(null);
+      fireVfx('summon', targetPlayer, card.accentColor ?? '#38BDF8', false, card);
+      flashHoloCallout(`FLIPPED ${card.name.toUpperCase()}`, '#38BDF8', 950);
+      sendMsg({ type: 'STATE_SYNC', state: placed.next });
+
+      if (game.id === 'playing-cards' && duelRef.current.variant !== 'blackjack') {
+        if (warClashTimerRef.current !== null) window.clearTimeout(warClashTimerRef.current);
+        const other: PlayerId = targetPlayer === 'p1' ? 'p2' : 'p1';
+        if (botActive && targetPlayer === player) {
+          warClashTimerRef.current = window.setTimeout(() => {
+            void (async () => {
+              const latest = duelRef.current;
+              if (latest.winner || latest.gameId !== 'playing-cards') return;
+              const botDraw = drawFromDeckShoe(latest);
+              const botCard = await lookupCard(game, botDraw.cardCode);
+              const botPlaced = resolveSummonRule(
+                { ...latest, deckShoe: botDraw.nextShoe },
+                game,
+                enemyId,
+                botCard,
+              );
+              setDuel(botPlaced.next);
+              fireVfx('summon', enemyId, botCard.accentColor ?? '#FF5422', false, botCard);
+              flashHoloCallout(`BOT FLIPS ${botCard.name.toUpperCase()}`, '#FF5422', 850);
+
+              warClashTimerRef.current = window.setTimeout(() => {
+                const preClash = duelRef.current;
+                if (preClash.winner || preClash.gameId !== 'playing-cards') return;
+                const clashRes = resolveAttackRule(preClash, game, player);
+                applyRuleResolution(clashRes, false);
+                flashHoloCallout(
+                  clashRes.summary.slice(0, 34).toUpperCase(),
+                  clashRes.next.warPot ? '#E5A93B' : '#2FC27B',
+                  1700,
+                );
+                fireVfx('attack', player);
+              }, 620);
+            })();
+          }, 480);
+        } else if ((placed.next.field?.[other]?.length ?? 0) > 0) {
+          warClashTimerRef.current = window.setTimeout(() => {
+            const preClash = duelRef.current;
+            if (preClash.winner || preClash.gameId !== 'playing-cards') return;
+            const clashRes = resolveAttackRule(preClash, game, targetPlayer);
+            applyRuleResolution(clashRes, true);
+            flashHoloCallout(
+              clashRes.summary.slice(0, 34).toUpperCase(),
+              clashRes.next.warPot ? '#E5A93B' : '#2FC27B',
+              1700,
+            );
+            fireVfx('attack', targetPlayer);
+          }, 520);
+        }
       }
     },
-    [fireVfx, game, handleSummon, player, pushUndo, sendMsg],
+    [applyRuleResolution, botActive, enemyId, fireVfx, flashHoloCallout, game, player, pushUndo, sendMsg],
   );
 
   const handleReaction = useCallback(
@@ -1066,17 +1217,109 @@ export function App() {
 
   const handleAttackAction = useCallback(
     (actor: PlayerId = player, attackIndex = 0, targetIdOverride?: string) => {
-      pushUndo(duelRef.current);
       const res = resolveAttackRule(duelRef.current, game, actor, attackIndex, {
         targetId: targetIdOverride,
       });
       setClashTargetId(null);
+      if (res.blocked) {
+        playKeyClick();
+        setDuel(res.next);
+        flashHoloCallout(res.blockReason ?? res.summary.slice(0, 32).toUpperCase(), '#E5A93B', 1750);
+        return;
+      }
+      pushUndo(duelRef.current);
       applyRuleResolution(res, true);
-      flashHoloCallout('ATTACK', '#FF5422', 1000);
+      if (res.next.pendingReaction) {
+        flashHoloCallout('WAITING FOR RESPONSE', '#E5A93B', 1200);
+      } else if (game.id === 'pokemon' || game.id === 'custom-template' || game.cardSource.type === 'custom') {
+        flashHoloCallout(res.summary.slice(0, 46).toUpperCase(), '#FF5422', 1650);
+      } else {
+        flashHoloCallout('ATTACK', '#FF5422', 1000);
+      }
       fireVfx('attack', actor);
     },
     [applyRuleResolution, fireVfx, flashHoloCallout, game, player, pushUndo],
   );
+
+  const handlePullHeroAction = useCallback(() => {
+    const d = duelRef.current;
+    if (d.turn !== player || d.winner) return;
+    if (game.id === 'playing-cards') {
+      if (d.variant === 'blackjack' && !d.blackjackStanding?.[player]) {
+        playKeyClick();
+        pushUndo(d);
+        const r = resolveBlackjackStand(d, player);
+        setDuel(r.next);
+        sendMsg({ type: 'STATE_SYNC', state: r.next });
+        flashHoloCallout('STAND · DEALER TURN', '#E5A93B', 1350);
+      }
+      return;
+    }
+    const fc =
+      (d.field?.[player] ?? []).find((x) => x.instanceId === d.selectedSlot?.[player]) ??
+      (d.field?.[player] ?? [])[0];
+    if (!fc) return;
+    if (game.id === 'yugioh') {
+      pushUndo(d);
+      if (fc.faceDown) {
+        const r = resolveFlipCard(d, game, player, fc.instanceId);
+        setDuel(r.next);
+        sendMsg({ type: 'STATE_SYNC', state: r.next });
+        flashHoloCallout('FLIP FACE-UP!', '#E5A93B', 1200);
+        fireVfx('activate', player);
+      } else {
+        const r = resolveDefendToggle(d, game, player);
+        setDuel(r.next);
+        sendMsg({ type: 'STATE_SYNC', state: r.next });
+        flashHoloCallout(
+          fc.position === 'attack' ? 'DEFENSE 90°' : 'ATTACK POSITION',
+          '#38BDF8',
+          1100,
+        );
+        fireVfx('defend', player);
+      }
+      return;
+    }
+    if (game.id === 'mtg') {
+      pushUndo(d);
+      playKeyClick();
+      const r = resolveToggleTap(d, player, fc.instanceId);
+      setDuel(r.next);
+      sendMsg({ type: 'STATE_SYNC', state: r.next });
+      const isLand = extractCardMechanics('mtg', fc.card).cardClass === 'land';
+      flashHoloCallout(
+        !fc.tapped ? (isLand ? 'TAP LAND · +1 MANA' : 'TAPPED 90°') : 'UNTAPPED',
+        isLand && !fc.tapped ? '#2FC27B' : '#E5A93B',
+        1150,
+      );
+      return;
+    }
+    if (game.id === 'pokemon') {
+      playKeyClick();
+      const r = resolveAttachEnergy(d, player, fc.instanceId);
+      setDuel(r.next);
+      sendMsg({ type: 'STATE_SYNC', state: r.next });
+      const blocked = /already attached/i.test(r.summary);
+      flashHoloCallout(
+        blocked ? '1 ENERGY / TURN LIMIT' : `+1 ENERGY ⚡ (${(fc.attachedEnergy ?? 0) + 1})`,
+        blocked ? '#E5A93B' : '#FACC15',
+        1300,
+      );
+      if (!blocked) fireVfx('activate', player, '#FACC15');
+      return;
+    }
+    // Homebrew / custom
+    pushUndo(d);
+    const r = resolveDefendToggle(d, game, player);
+    setDuel(r.next);
+    sendMsg({ type: 'STATE_SYNC', state: r.next });
+    flashHoloCallout(
+      fc.position === 'attack' ? 'SHIELD STANCE 90°' : 'ATTACK STANCE',
+      '#38BDF8',
+      1150,
+    );
+    fireVfx('defend', player);
+  }, [fireVfx, flashHoloCallout, game, player, pushUndo, sendMsg]);
 
   const handleUtilityRoll = useCallback(
     (kind: UtilityRollEvent['kind'], broadcast = true, incoming?: UtilityRollEvent) => {
@@ -1863,6 +2106,15 @@ export function App() {
             if (msg.player === player && opts.length > 0) {
               const picked = opts[Math.min(reactionChoiceIdx, opts.length - 1)];
               if (picked) handleReaction(picked.choice);
+            } else if (
+              msg.player === player &&
+              duelRef.current.turn === player &&
+              game.cardSource.type !== 'playing-cards' &&
+              (duelRef.current.field?.[player]?.length ?? 0) === 0
+            ) {
+              handleOpenVirtualHandRef.current?.();
+            } else if (msg.player === player && game.cardSource.type === 'playing-cards') {
+              void handleDrawRandomCard(player);
             } else if (msg.player === player) {
               handleSmartAttackOrClash(0);
             } else {
@@ -1945,10 +2197,15 @@ export function App() {
       if (rx.kind === 'declare-blocker') {
         return [
           ...mySlots
-            .filter((fc) => fc.zone === 'battlefield' && !fc.tapped)
+            .filter(
+              (fc) =>
+                fc.zone === 'battlefield' &&
+                !fc.tapped &&
+                extractCardMechanics('mtg', fc.card).cardClass === 'creature',
+            )
             .slice(0, 4)
             .map((fc) => ({
-              label: `BLK: ${fc.card.name.slice(0, 10)}`,
+              label: `BLK: ${fc.card.name.slice(0, 15)}`,
               choice: { action: 'block' as const, instanceId: fc.instanceId },
             })),
           { label: 'NO BLOCK', choice: { action: 'pass' } },
@@ -2851,9 +3108,9 @@ export function App() {
     const youTagObj =
       clashVisualSpec && activeMyFieldCard
         ? shortBigTag(activeMyFieldCard.card, activeMyFieldCard)
-        : seatDisplay.faceDown && !seatDisplay.viewingOpponent
+        : activeMyFieldCard?.faceDown
           ? { text: 'SET CARD' }
-          : shortBigTag(seatDisplay.viewingOpponent ? activeMyFieldCard?.card : myCard, seatDisplay.viewingOpponent ? activeMyFieldCard : seatDisplay.fieldCard);
+          : shortBigTag(activeMyFieldCard?.card, activeMyFieldCard);
 
     const oppTagObj =
       clashPreviewObj?.defenderFaceDown
@@ -2876,6 +3133,7 @@ export function App() {
       oppTurn: duel.turn === enemyId,
       lifeLabel: game.lifeLabel,
       maxLife,
+      lowerIsBetter: game.id === 'pokemon',
       bannerText,
       bannerColor,
       accentHex: stageScopeTint ?? (seatDisplay.faceDown ? '#E5A93B' : (stageActiveCard?.accentColor ?? game.vfxTheme.primary ?? '#FF5422')),
@@ -3583,6 +3841,9 @@ export function App() {
         setVirtualPile([]);
         setVirtualCommander(null);
         setVirtualHandOpen(false);
+        if (g.id === 'playing-cards' && selectedVariant === 'blackjack') {
+          void dealBlackjackOpeningHands(fresh, g);
+        }
       }
       flashHoloCallout(
         `VS ${BOT_DIFFICULTY_META[diff].label} BOT · YOUR TURN`,
@@ -3594,6 +3855,7 @@ export function App() {
     [
       activeDeck,
       botDifficulty,
+      dealBlackjackOpeningHands,
       dealVirtualDeck,
       decksForSelectedGame,
       flashHoloCallout,
@@ -4329,6 +4591,11 @@ export function App() {
   holoBackRef.current = handleHoloBack;
   holoFlipRef.current = handleHoloFlip;
 
+  const isGlassConsole = mirrorMode !== 'none';
+  const menuNavHint = isGlassConsole
+    ? 'DIAL ↻ CHOOSE · ACTION ↵ SELECT · PHASE ⌫ BACK'
+    : 'TAP SIDES / SWIPE ↔ · TAP CENTER TO SELECT';
+
   const activeMenuVisual = useMemo<HoloMenuVisual | null>(() => {
     if (holoScreen === 'duel' || holoScreen === 'holo-library') return null;
 
@@ -4345,7 +4612,7 @@ export function App() {
       const curIdx = menuIndex % 6;
       const cur = items[curIdx];
       return {
-        eyebrow: 'TCGFIELD CONSOLE // MAIN MENU',
+        eyebrow: 'TCGFIELD // MAIN MENU',
         title: cur.title,
         subtitle: cur.sub,
         icon: cur.icon,
@@ -4353,7 +4620,7 @@ export function App() {
         index: curIdx,
         total: 6,
         badges: cur.badges,
-        footerHint: 'TAP SIDES / DIAL ↻  ·  TAP CENTER / ACTION ↵',
+        footerHint: menuNavHint,
       };
     }
 
@@ -4373,7 +4640,7 @@ export function App() {
         index: menuIndex % 3,
         total: 3,
         badges: [{ label: connectionStatus === 'connected' ? 'ONLINE LINKED' : 'ROOM READY', color: cur.color }],
-        footerHint: 'DIAL ↻ CHOOSE  ·  ACTION ↵ SELECT  ·  PHASE ⌫ BACK',
+        footerHint: menuNavHint,
       };
     }
 
@@ -4389,7 +4656,7 @@ export function App() {
         index: gIdx,
         total: allGames.length,
         badges: [{ label: `${gIdx + 1} / ${allGames.length}`, color: g.vfxTheme.primary || '#E5A93B' }],
-        footerHint: 'DIAL ↻ GAME  ·  ACTION ↵ NEXT  ·  PHASE ⌫ BACK',
+        footerHint: menuNavHint,
       };
     }
 
@@ -4411,7 +4678,9 @@ export function App() {
           { label: 'MEDIUM', color: d === 'medium' ? '#E5A93B' : '#66625B' },
           { label: 'HARD', color: d === 'hard' ? '#FF5422' : '#66625B' },
         ],
-        footerHint: 'DIAL ↻ DIFFICULTY  ·  ACTION ↵ START MATCH  ·  PHASE ⌫ BACK',
+        footerHint: isGlassConsole
+          ? 'DIAL ↻ DIFFICULTY · ACTION ↵ START · PHASE ⌫ BACK'
+          : 'TAP SIDES FOR DIFFICULTY · TAP CENTER TO START',
       };
     }
 
@@ -4420,12 +4689,12 @@ export function App() {
       return {
         eyebrow: `${game.name.toUpperCase()} // FORMAT & INPUT`,
         title: isInputRow ? `INPUT: ${inputMethod.toUpperCase()}` : formatOptions[menuIndex].label,
-        subtitle: isInputRow ? 'PRESS ACTION TO CYCLE NFC / VOICE / SCAN / TOUCH' : formatOptions[menuIndex].sub,
+        subtitle: isInputRow ? 'CYCLE TOUCH / NFC / VOICE / GLASS SCAN' : formatOptions[menuIndex].sub,
         icon: isInputRow ? (inputMethod === 'nfc' ? 'nfc' : inputMethod === 'glass-scan' ? 'scan' : 'settings') : 'game',
         accentHex: isInputRow ? '#38BDF8' : '#E5A93B',
         index: menuIndex % (formatOptions.length + 1),
         total: formatOptions.length + 1,
-        footerHint: 'DIAL ↻ OPTION  ·  ACTION ↵ CONFIRM  ·  PHASE ⌫ BACK',
+        footerHint: menuNavHint,
       };
     }
 
@@ -4436,7 +4705,7 @@ export function App() {
         { title: 'START NOW', sub: '1-PHONE / INSTANT COIN FLIP → DUEL' },
         {
           title: `VS BOT (${BOT_DIFFICULTY_META[botDifficulty].label})`,
-          sub: 'SOLO MATCH VS AI · PICK EASY / MEDIUM / HARD',
+          sub: 'SOLO MATCH VS AI · EASY / MEDIUM / HARD',
         },
         {
           title: 'DEMO DUEL',
@@ -4493,7 +4762,7 @@ export function App() {
           { label: lobbyReady.p1 ? 'P1 READY' : 'P1 WAIT', color: lobbyReady.p1 ? '#2FC27B' : '#A8A296' },
           { label: lobbyReady.p2 ? 'P2 READY' : 'P2 WAIT', color: lobbyReady.p2 ? '#2FC27B' : '#A8A296' },
         ],
-        footerHint: 'DIAL ↻ OPTION  ·  ACTION ↵ SELECT  ·  PHASE ⌫ BACK',
+        footerHint: menuNavHint,
       };
     }
 
@@ -4519,7 +4788,7 @@ export function App() {
           { label: `TURNS ${duel.turnNumber}`, color: '#38BDF8' },
           ...(duel.biggestHit ? [{ label: `MAX ${duel.biggestHit.amount}`, color: '#FF5422' }] : []),
         ],
-        footerHint: 'DIAL ↻ OPTION  ·  ACTION ↵ SELECT  ·  PHASE ⌫ MENU',
+        footerHint: menuNavHint,
       };
     }
 
@@ -4543,7 +4812,7 @@ export function App() {
         badges: activeHoloLibCard?.nfcUids.length
           ? [{ label: `NFC: ${activeHoloLibCard.nfcUids[0].slice(0, 11)}`, color: '#2FC27B' }]
           : [{ label: 'NO NFC TAG', color: '#A8A296' }],
-        footerHint: 'DIAL ↻ ACTION  ·  ACTION ↵ RUN  ·  PHASE ⌫ CARD',
+        footerHint: menuNavHint,
       };
     }
 
@@ -4551,10 +4820,10 @@ export function App() {
       const timerLabel =
         timerMode === 'round-40m' ? '40M ROUND' : timerMode === 'turn-60s' ? '60S TURN' : 'OFF';
       const items = [
-        { title: `OPTICS: ${mirrorMode === 'none' ? 'READABLE' : '45° GLASS'}`, sub: 'PRESS ACTION TO FLIP UPRIGHT / 45° BRIDGE' },
-        { title: touchHintsOn ? 'TOUCH HINTS: ON' : 'TOUCH HINTS: OFF', sub: 'CONTEXTUAL GESTURE GUIDE FOR TOUCH PLAY' },
+        { title: `OPTICS: ${mirrorMode === 'none' ? 'READABLE' : '45° GLASS'}`, sub: 'SWITCH UPRIGHT HANDHELD ↔ 45° GLASS' },
+        { title: touchHintsOn ? 'GAME HINTS: ON' : 'GAME HINTS: OFF', sub: 'REMINDERS FOR LEGAL PLAYS & GESTURES' },
         { title: `SEAT: ${player.toUpperCase()}`, sub: 'SWITCH BETWEEN PLAYER 1 & PLAYER 2' },
-        { title: `INPUT: ${inputMethod.toUpperCase()}`, sub: 'CYCLE NFC / VOICE / GLASS SCAN / TOUCH' },
+        { title: `INPUT: ${inputMethod.toUpperCase()}`, sub: 'CYCLE TOUCH / NFC / VOICE / GLASS SCAN' },
         { title: 'PAIR / HARDWARE SETUP', sub: 'ROOM LINK · QR CODE · CONTROLLER SETUP' },
         {
           title:
@@ -4584,12 +4853,47 @@ export function App() {
         accentHex: '#2FC27B',
         index: curIdx,
         total: 11,
-        footerHint: 'DIAL ↻ SETTING  ·  ACTION ↵ TOGGLE  ·  PHASE ⌫ MENU',
+        footerHint: menuNavHint,
       };
     }
 
     return null;
-  }, [activeDeck?.gameId, activeDeck?.name, activeHoloLibCard, allGames, botDifficulty, calOverlayOn, connectionStatus, duel.biggestHit, duel.life.p1, duel.life.p2, duel.turnNumber, duel.winner, formatOptions, game.cardSource.type, game.lifeLabel, game.name, holoScreen, inputMethod, libActionIndex, libraryCount, lobbyReady, menuIndex, mirrorMode, parallaxMode, parallaxSensorLabel, playScope, player, playingCardTheme.name, roomCode, selectedGameId, sfxOn, timerMode, touchHintsOn, virtualDecks.length]);
+  }, [activeDeck?.gameId, activeDeck?.name, activeHoloLibCard, allGames, botDifficulty, calOverlayOn, connectionStatus, duel.biggestHit, duel.life.p1, duel.life.p2, duel.turnNumber, duel.winner, formatOptions, game.cardSource.type, game.lifeLabel, game.name, holoScreen, inputMethod, isGlassConsole, libActionIndex, libraryCount, lobbyReady, menuIndex, menuNavHint, mirrorMode, parallaxMode, parallaxSensorLabel, playScope, player, playingCardTheme.name, roomCode, selectedGameId, sfxOn, timerMode, touchHintsOn, virtualDecks.length]);
+
+  const turnGuidance = useMemo(
+    () =>
+      computeTurnGuidance({
+        duel,
+        game,
+        player,
+        myField,
+        focusedFieldCard: seatDisplay.viewingOpponent ? null : (seatDisplay.fieldCard ?? activeMyFieldCard),
+        hand: virtualHand,
+        cardFlipped,
+        viewingOpponent: seatDisplay.viewingOpponent,
+        isGlassConsole,
+      }),
+    [activeMyFieldCard, cardFlipped, duel, game, isGlassConsole, myField, player, seatDisplay.fieldCard, seatDisplay.viewingOpponent, virtualHand],
+  );
+
+  const howToPlayGuide = useMemo(
+    () => getHowToPlayGuide(game, duel.variant, isGlassConsole),
+    [duel.variant, game, isGlassConsole],
+  );
+
+  const commanderOnBoard = useMemo(
+    () =>
+      Boolean(
+        virtualCommander &&
+          myField.some((fc) => fc.card.name.toLowerCase() === virtualCommander.name.toLowerCase()),
+      ),
+    [myField, virtualCommander],
+  );
+
+  const heroDragFeedback = useMemo<HeroDragFeedback | null>(
+    () => (heroDragUi ? { dy: heroDragUi.dy, mode: heroDragUi.mode } : null),
+    [heroDragUi],
+  );
 
   const launchArena = (startScreen: HoloScreen = 'start-menu') => {
     playKeyClick();
@@ -5326,6 +5630,7 @@ export function App() {
           target?.closest('.holo-corner-pill') ||
           target?.closest('.dock-peek-btn') ||
           target?.closest('.floating-hand-pill') ||
+          target?.closest('.void-action-pill') ||
           target?.closest('.handheld-rail') ||
           target?.closest('.handheld-popover') ||
           target?.closest('.handheld-reaction-bar') ||
@@ -5337,6 +5642,7 @@ export function App() {
           arenaPointerStartRef.current = null;
           arenaScrollDragRef.current = null;
           galleryGestureRef.current = null;
+          duelDragRef.current = null;
           return;
         }
 
@@ -5404,21 +5710,43 @@ export function App() {
         }
         if (holoScreen === 'duel' && cardFlipped) {
           arenaScrollDragRef.current = { lastY: e.clientY, moved: false };
+          duelDragRef.current = null;
         } else {
           arenaScrollDragRef.current = null;
+          const rx = e.clientX / Math.max(1, window.innerWidth);
+          const ry = e.clientY / Math.max(1, window.innerHeight);
+          const onHeroCard =
+            holoScreen === 'duel' &&
+            !virtualHandOpen &&
+            !cardSheetOpen &&
+            !lifePadOpen &&
+            !toolsPopoverOpen &&
+            !touchGuideOpen &&
+            Boolean(stageActiveCard) &&
+            rx >= 0.24 &&
+            rx <= 0.76 &&
+            ry >= 0.12 &&
+            ry <= 0.84;
+          duelDragRef.current =
+            holoScreen === 'duel' && !virtualHandOpen
+              ? { x: e.clientX, y: e.clientY, onHeroCard, active: false }
+              : null;
         }
         if (
           holoScreen === 'duel' &&
           !virtualHandOpen &&
           !cardSheetOpen &&
           !lifePadOpen &&
-          !toolsPopoverOpen
+          !toolsPopoverOpen &&
+          !touchGuideOpen
         ) {
           const cx = e.clientX;
           const cy = e.clientY;
           duelHoldTimerRef.current = window.setTimeout(() => {
             duelHoldTimerRef.current = null;
             duelHoldFiredRef.current = true;
+            duelDragRef.current = null;
+            setHeroDragUi(null);
             playKeyClick();
             dismissTouchHint();
             const hitId = fieldHitTestRef.current?.(cx, cy);
@@ -5440,7 +5768,7 @@ export function App() {
               setCardSheetOpen(false);
               setToolsPopoverOpen(true);
             }
-          }, 360);
+          }, 420);
         }
       }}
       onPointerMove={(e) => {
@@ -5499,6 +5827,93 @@ export function App() {
             duelHoldTimerRef.current = null;
           }
         }
+        // Live push-UP-to-attack / pull-DOWN-for-utility drag feedback on the hero card
+        const dDrag = duelDragRef.current;
+        if (
+          dDrag &&
+          dDrag.onHeroCard &&
+          holoScreen === 'duel' &&
+          !cardFlipped &&
+          !virtualHandOpen &&
+          duel.turn === player &&
+          !duel.winner
+        ) {
+          const dx = e.clientX - dDrag.x;
+          const dy = e.clientY - dDrag.y;
+          if (Math.abs(dy) > 16 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+            dDrag.active = true;
+            if (dy < -16) {
+              if (seatDisplay.viewingOpponent) {
+                setHeroDragUi({
+                  dx,
+                  dy,
+                  mode: 'attack',
+                  label: dy < -54 ? 'RELEASE: TARGET ATTACK' : 'PUSH ↑ TO TARGET',
+                  attackChoiceIdx: 0,
+                });
+              } else if (game.id === 'playing-cards') {
+                setHeroDragUi({
+                  dx,
+                  dy,
+                  mode: 'attack',
+                  label:
+                    duel.variant === 'blackjack'
+                      ? dy < -54
+                        ? 'RELEASE: HIT (+1 CARD)'
+                        : 'PUSH ↑ TO HIT'
+                      : dy < -54
+                        ? 'RELEASE: FLIP & CLASH'
+                        : 'PUSH ↑ TO FLIP',
+                  attackChoiceIdx: 0,
+                });
+              } else {
+                const guard = getAttackGuardReason(duel, game, player);
+                if (guard) {
+                  setHeroDragUi({
+                    dx,
+                    dy,
+                    mode: 'blocked',
+                    label: guard,
+                    attackChoiceIdx: 0,
+                  });
+                } else {
+                  const multiAttacks = cardMechanics?.attacks ?? [];
+                  const pickIdx =
+                    multiAttacks.length > 1 && dx > 34
+                      ? 1
+                      : 0;
+                  const chosen = multiAttacks[pickIdx];
+                  const atkLabel =
+                    multiAttacks.length > 1 && chosen
+                      ? `${chosen.name.toUpperCase()} (${chosen.damage})`
+                      : 'ATTACK!';
+                  setHeroDragUi({
+                    dx,
+                    dy,
+                    mode: 'attack',
+                    label: dy < -54 ? `RELEASE: ${atkLabel}` : `PUSH ↑ ${atkLabel}`,
+                    attackChoiceIdx: pickIdx,
+                  });
+                }
+              }
+            } else if (dy > 16 && !seatDisplay.viewingOpponent && turnGuidance.pullActionLabel) {
+              setHeroDragUi({
+                dx,
+                dy,
+                mode: 'utility',
+                label:
+                  dy > 54
+                    ? `RELEASE: ${turnGuidance.pullActionLabel}`
+                    : `PULL ↓ ${turnGuidance.pullActionLabel}`,
+                attackChoiceIdx: 0,
+              });
+            } else {
+              setHeroDragUi(null);
+            }
+          } else if (dDrag.active && Math.abs(dy) <= 16) {
+            setHeroDragUi(null);
+          }
+        }
         const drag = arenaScrollDragRef.current;
         if (!drag || !cardFlipped) return;
         const dy = e.clientY - drag.lastY;
@@ -5518,6 +5933,8 @@ export function App() {
           duelHoldTimerRef.current = null;
         }
         duelHoldFiredRef.current = false;
+        duelDragRef.current = null;
+        setHeroDragUi(null);
         galleryGestureRef.current = null;
         galleryMotionRef.current.dragging = false;
         arenaPointerStartRef.current = null;
@@ -5582,6 +5999,10 @@ export function App() {
         arenaScrollDragRef.current = null;
         const start = arenaPointerStartRef.current;
         arenaPointerStartRef.current = null;
+        const dDrag = duelDragRef.current;
+        duelDragRef.current = null;
+        const curHeroDrag = heroDragUi;
+        if (curHeroDrag) setHeroDragUi(null);
         if (duelHoldFiredRef.current) {
           duelHoldFiredRef.current = false;
           return;
@@ -5593,13 +6014,45 @@ export function App() {
         const dx = e.clientX - start.x;
         const dy = e.clientY - start.y;
         const now = Date.now();
-        // Vertical swipe UP in Duel -> Open floating fanned hand (or draw War card)
+
+        // Direct manipulation on Hero Card in Duel: Push UP -> Attack / Hit / Target; Pull DOWN -> Defend / Tap / +Energy / Stand
+        if (
+          dDrag?.onHeroCard &&
+          holoScreen === 'duel' &&
+          !virtualHandOpen &&
+          !cardFlipped &&
+          duel.turn === player &&
+          !duel.winner &&
+          Math.abs(dy) > 54 &&
+          Math.abs(dy) > Math.abs(dx) * 1.15
+        ) {
+          dismissTouchHint();
+          if (dy < -54) {
+            if (seatDisplay.viewingOpponent && activeOppFieldCard) {
+              playClashLock();
+              setClashTargetId(activeOppFieldCard.instanceId);
+              setInspectSide('self');
+              setLocalInspectId(null);
+            } else if (game.cardSource.type === 'playing-cards') {
+              void handleDrawRandomCard(player);
+            } else {
+              handleSmartAttackOrClash(curHeroDrag?.attackChoiceIdx ?? 0);
+            }
+          } else if (dy > 54 && !seatDisplay.viewingOpponent) {
+            handlePullHeroAction();
+          }
+          arenaLastTapRef.current = null;
+          return;
+        }
+
+        // Vertical swipe UP from empty void / lower area -> Open floating fanned hand (or draw playing card)
         if (
           holoScreen === 'duel' &&
           !virtualHandOpen &&
           !cardFlipped &&
-          dy < -56 &&
-          Math.abs(dy) > Math.abs(dx) * 1.35
+          !dDrag?.onHeroCard &&
+          dy < -54 &&
+          Math.abs(dy) > Math.abs(dx) * 1.25
         ) {
           dismissTouchHint();
           if (game.cardSource.type === 'playing-cards') {
@@ -5706,7 +6159,9 @@ export function App() {
                   ...holoHudData,
                   bannerText:
                     galleryItems.length > 0
-                      ? `${game.name.toUpperCase()} · ${galleryCountLabel}${gallerySource === 'decks' ? ' · DECK' : gallerySource === 'collection' ? ' · MY CARDS' : ''}`
+                      ? gallerySource === 'decks' && activeGalleryDeck
+                        ? `${game.name.toUpperCase()} · ${safeGalleryIdx + 1}/${galleryItems.length} · ${activeGalleryDeck.entries.reduce((s, e) => s + e.count, 0)} CARDS`
+                        : `${game.name.toUpperCase()} · ${galleryCountLabel}${gallerySource === 'collection' ? ' · MY CARDS' : ''}`
                       : `${game.name.toUpperCase()} · HOLD FOR MENU`,
                   bannerColor: '#A855F7',
                   accentHex: '#A855F7',
@@ -5725,6 +6180,7 @@ export function App() {
           galleryMotionRef={galleryMotionRef}
           onGalleryIndexChange={handleGalleryIndexChange}
           showScoreHud={holoScreen === 'duel'}
+          heroDragFeedback={holoScreen === 'duel' ? heroDragFeedback : null}
           playingCardTheme={playingCardTheme}
           onVisualTierChange={(_, corsUrl) => {
             setCorsCardImageUrl(corsUrl ?? null);
@@ -6067,7 +6523,12 @@ export function App() {
                 )}
                 {duel.pendingReaction.kind === 'declare-blocker' &&
                   myField
-                    .filter((fc) => fc.zone === 'battlefield' && !fc.tapped)
+                    .filter(
+                      (fc) =>
+                        fc.zone === 'battlefield' &&
+                        !fc.tapped &&
+                        extractCardMechanics('mtg', fc.card).cardClass === 'creature',
+                    )
                     .slice(0, 3)
                     .map((fc) => (
                       <button
@@ -6076,7 +6537,7 @@ export function App() {
                         className="dock-btn active"
                         onClick={() => handleReaction({ action: 'block', instanceId: fc.instanceId })}
                       >
-                        BLK: {fc.card.name.slice(0, 10)}
+                        BLK: {fc.card.name.slice(0, 16)}
                       </button>
                     ))}
                 {duel.pendingReaction.kind === 'promote-bench' &&
@@ -7552,7 +8013,12 @@ export function App() {
                     )}
                     {duel.pendingReaction.kind === 'declare-blocker' &&
                       myField
-                        .filter((fc) => fc.zone === 'battlefield' && !fc.tapped)
+                        .filter(
+                          (fc) =>
+                            fc.zone === 'battlefield' &&
+                            !fc.tapped &&
+                            extractCardMechanics('mtg', fc.card).cardClass === 'creature',
+                        )
                         .slice(0, 3)
                         .map((fc) => (
                           <button
@@ -7561,7 +8027,7 @@ export function App() {
                             className="dock-btn active"
                             onClick={() => handleReaction({ action: 'block', instanceId: fc.instanceId })}
                           >
-                            BLK: {fc.card.name.slice(0, 10)}
+                            BLK: {fc.card.name.slice(0, 16)}
                           </button>
                         ))}
                     {duel.pendingReaction.kind === 'promote-bench' &&
@@ -7650,64 +8116,158 @@ export function App() {
             </div>
           )}
 
-          {/* Contextual Touch Coach for handheld/touch players (auto-hides in 45° GLASS; toggleable ON/OFF) */}
+          {/* Live Diegetic Push-UP / Pull-DOWN Indicator while grabbing the hero card */}
+          {heroDragUi && heroDragUi.mode !== 'none' && (
+            <div
+              className={`hero-drag-cue ${heroDragUi.dy < 0 ? 'top' : 'bottom'} tone-${heroDragUi.mode} ${Math.abs(heroDragUi.dy) > 54 ? 'armed' : ''}`}
+              role="status"
+            >
+              {heroDragUi.mode === 'attack' &&
+              heroDragUi.dy < 0 &&
+              !seatDisplay.viewingOpponent &&
+              (cardMechanics?.attacks.length ?? 0) > 1 ? (
+                <div className="hero-drag-split">
+                  {cardMechanics!.attacks.slice(0, 2).map((atk, idx) => (
+                    <span
+                      key={atk.name}
+                      className={heroDragUi.attackChoiceIdx === idx ? 'hero-drag-opt active' : 'hero-drag-opt'}
+                    >
+                      ▲ {atk.name.toUpperCase()} ({atk.damage})
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <span>
+                  {heroDragUi.dy < 0 ? (heroDragUi.mode === 'blocked' ? '✕ ' : '▲ ') : '▼ '}
+                  {heroDragUi.label}
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Subtle floating Push-Up shimmer above hero card when Hints are ON and card can legally attack */}
           {mirrorMode === 'none' &&
             touchHintsOn &&
+            turnGuidance.heroReadyToAttack &&
+            !heroDragUi &&
+            !cardFlipped &&
+            !cardSheetOpen &&
+            !lifePadOpen &&
+            !toolsPopoverOpen &&
+            !touchGuideOpen &&
+            !duel.pendingReaction &&
+            !clashTargetId &&
+            !duel.winner && (
+              <div className="hero-ready-shimmer" aria-hidden="true">
+                ▲ PUSH ↑ {turnGuidance.heroAttackLabel}
+              </div>
+            )}
+
+          {/* Minimal 1-tap Void Edge Triggers in Touch Mode (play full matches without opening any menu!) */}
+          {mirrorMode === 'none' &&
+            !cardSheetOpen &&
+            !lifePadOpen &&
+            !toolsPopoverOpen &&
+            !touchGuideOpen &&
+            !duel.winner && (
+              <>
+                <button
+                  type="button"
+                  className={[
+                    'void-action-pill',
+                    'void-hand-trigger',
+                    turnGuidance.emphasis === 'hand' ? 'pulse-hint' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  onClick={() => {
+                    dismissTouchHint();
+                    if (game.cardSource.type === 'playing-cards') {
+                      void handleDrawRandomCard(player);
+                    } else {
+                      handleOpenVirtualHand();
+                    }
+                  }}
+                >
+                  {game.cardSource.type === 'playing-cards'
+                    ? duel.variant === 'blackjack'
+                      ? `▲ HIT${myBlackjackScore ? ` (${myBlackjackScore.total})` : ''}`
+                      : '▲ FLIP'
+                    : `▲ HAND (${virtualHand.length})`}
+                </button>
+
+                {duel.turn === player && (
+                  <button
+                    type="button"
+                    className={[
+                      'void-action-pill',
+                      'void-turn-trigger',
+                      turnGuidance.emphasis === 'end-turn' ||
+                      (game.id === 'playing-cards' && duel.variant === 'blackjack' && turnGuidance.emphasis === 'pull-utility')
+                        ? 'pulse-hint'
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    onClick={() => {
+                      dismissTouchHint();
+                      if (game.id === 'playing-cards' && duel.variant === 'blackjack') {
+                        handlePullHeroAction();
+                      } else {
+                        handleStepOrTurn(true);
+                      }
+                    }}
+                  >
+                    {game.id === 'playing-cards' && duel.variant === 'blackjack'
+                      ? 'STAND ▸'
+                      : 'END TURN ▸'}
+                  </button>
+                )}
+              </>
+            )}
+
+          {/* Smart Obvious-Action Coach Pill (Master Duel / MTG Arena style legal-action reminder; toggleable ON/OFF) */}
+          {touchHintsOn &&
+            !heroDragUi &&
             !cardSheetOpen &&
             !lifePadOpen &&
             !toolsPopoverOpen &&
             !touchGuideOpen &&
             !duel.pendingReaction &&
             !duel.activePrompt &&
-            !clashTargetId && (() => {
-              const isMyTurn = duel.turn === player;
-              let coachTip = '';
-              if (!isMyTurn) {
-                coachTip = 'OPPONENT TURN · SWIPE ↔ TO INSPECT CARDS';
-              } else if (cardFlipped) {
-                coachTip = 'DRAG ↑↓ TO SCROLL · TAP CARD TO FLIP BACK';
-              } else if (seatDisplay.viewingOpponent) {
-                coachTip = 'HOLD OPP CARD TO TARGET ATK · SWIPE ↔ TO RETURN';
-              } else if (game.cardSource.type === 'playing-cards') {
-                coachTip = stageActiveCard
-                  ? 'SWIPE ↑ DRAW · TAP FLIP · HOLD VOID OR ⋯ FOR STAND / MENU'
-                  : 'SWIPE ↑ OR TAP CENTER TO DRAW · HOLD VOID OR ⋯ FOR MENU';
-              } else if (!stageActiveCard) {
-                coachTip = 'SWIPE ↑ OR TAP CENTER TO OPEN HAND & PLAY A CARD';
-              } else if ((duel.turnNumber ?? 1) <= 1) {
-                coachTip = 'TAP CARD FLIP · HOLD CARD FOR DEF/SET · HOLD VOID OR ⋯ TO END TURN';
-              } else {
-                coachTip = 'HOLD CARD TO ATTACK · SWIPE ↑ HAND · HOLD VOID OR ⋯ TO END TURN';
-              }
-              return (
-                <div className="handheld-gesture-hint" role="note">
-                  <span>{coachTip}</span>
-                  <button
-                    type="button"
-                    aria-label="How to play touch guide"
-                    title="Open How to Play gesture guide"
-                    onClick={() => {
-                      playKeyClick();
-                      setTouchGuideOpen(true);
-                    }}
-                  >
-                    ?
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Turn off touch hints"
-                    title="Turn off hints (re-enable anytime in Match Menu or Settings)"
-                    onClick={() => {
-                      playKeyClick();
-                      setTouchHintsEnabled(false);
-                      flashHoloCallout('HINTS OFF · RE-ENABLE IN MENU', '#A8A296', 1400);
-                    }}
-                  >
-                    ×
-                  </button>
-                </div>
-              );
-            })()}
+            !clashTargetId &&
+            !duel.winner && (
+              <div className={`handheld-gesture-hint ${mirrorClass}`} role="note">
+                <span>{turnGuidance.text}</span>
+                {mirrorMode === 'none' && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="How to play and quick rules"
+                      title="Open How to Play & Quick Rules"
+                      onClick={() => {
+                        playKeyClick();
+                        setTouchGuideOpen(true);
+                      }}
+                    >
+                      ?
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Turn off hints"
+                      title="Turn off hints (re-enable anytime in Match Menu or Settings)"
+                      onClick={() => {
+                        playKeyClick();
+                        setTouchHintsEnabled(false);
+                        flashHoloCallout('HINTS OFF · RE-ENABLE IN MENU', '#A8A296', 1400);
+                      }}
+                    >
+                      ×
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
 
           {/* Hold-on-Card Action Sheet */}
           {cardSheetOpen && stageActiveCard && (
@@ -8229,6 +8789,7 @@ export function App() {
                             setDuel(next);
                             sendMsg({ type: 'STATE_SYNC', state: next });
                             setToolsPopoverOpen(false);
+                            void dealBlackjackOpeningHands(next, game);
                           }}
                         >
                           NEW ROUND
@@ -8517,7 +9078,7 @@ export function App() {
             >
               + DRAW
             </button>
-            {virtualCommander && (
+            {virtualCommander && !commanderOnBoard && (
               <button
                 type="button"
                 className="hand-void-pill active"
@@ -8533,6 +9094,25 @@ export function App() {
               </button>
             )}
           </div>
+
+          {/* Glowing Void Drop Zones when dragging a card UP from Virtual Hand */}
+          {handDragUi && handDragUi.dy < -20 && (
+            <div className="hand-drop-zones" aria-live="polite">
+              <div className={`hand-drop-zone primary ${handDragUi.zone === 'play' ? 'armed' : ''}`}>
+                ▲ {game.id === 'yugioh' ? 'DROP TO SUMMON' : game.id === 'mtg' ? 'DROP TO PLAY / CAST' : 'DROP TO PLAY'}
+              </div>
+              {game.id === 'yugioh' && (
+                <div className={`hand-drop-zone set ${handDragUi.zone === 'set' ? 'armed' : ''}`}>
+                  ◆ DROP TO SET FACE-DOWN
+                </div>
+              )}
+              {game.id === 'pokemon' && myField.length > 0 && (
+                <div className={`hand-drop-zone evolve ${handDragUi.zone === 'evolve' ? 'armed' : ''}`}>
+                  ✦ DROP TO EVOLVE ACTIVE
+                </div>
+              )}
+            </div>
+          )}
 
           <div
             className="virtual-hand-fan"
@@ -8580,21 +9160,39 @@ export function App() {
                 const arcY = norm * norm * Math.min(34, n * 5);
                 const isSelected = selectedHandIdx === idx;
                 const isFlipped = isSelected && handCardFlipped;
+                const isDraggingThis = handDragUi?.idx === idx;
                 const statEntries = Object.entries(card.stats).filter(
                   ([, v]) => v !== undefined && v !== null && String(v).trim() !== '' && v !== '-',
                 );
+                const roleBadge = touchHintsOn
+                  ? getHandCardHintBadge(game.id, card, turnGuidance.highlightLandsInHand)
+                  : null;
+                const isPkmnEvoCard =
+                  game.id === 'pokemon' &&
+                  /\bstage\s*[12]\b/i.test(`${card.type ?? ''} ${card.stats?.stage ?? ''}`);
 
                 return (
                   <button
                     key={`${card.id}-h${idx}`}
                     type="button"
-                    data-dense={n >= 7 ? 'true' : undefined}
-                    className={isSelected ? 'fan-card-slot selected' : 'fan-card-slot'}
+                    data-dense={n >= 6 ? 'true' : undefined}
+                    className={[
+                      'fan-card-slot',
+                      isSelected ? 'selected' : '',
+                      isDraggingThis ? 'dragging-hand-card' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
                     style={
                       {
                         '--fan-angle': `${angleDeg.toFixed(2)}deg`,
                         '--fan-arc-y': `${arcY.toFixed(1)}px`,
-                        '--fan-z': String(isSelected ? 45 : 10 + idx),
+                        '--fan-z': String(isDraggingThis ? 80 : isSelected ? 45 : 10 + idx),
+                        ...(isDraggingThis
+                          ? {
+                              transform: `translate(${Math.max(-140, Math.min(140, handDragUi!.dx))}px, ${Math.max(-190, Math.min(60, handDragUi!.dy))}px) scale(1.12)`,
+                            }
+                          : {}),
                       } as React.CSSProperties
                     }
                     aria-pressed={isSelected}
@@ -8609,6 +9207,12 @@ export function App() {
                     }}
                     onPointerDown={(e) => {
                       e.stopPropagation();
+                      if (e.button !== 0) return;
+                      try {
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                      } catch {
+                        // ignore synthetic pointer capture errors
+                      }
                       const prev = handCardGestureRef.current;
                       if (prev?.timer) window.clearTimeout(prev.timer);
                       const g: {
@@ -8629,42 +9233,86 @@ export function App() {
                       g.timer = window.setTimeout(() => {
                         g.holdFired = true;
                         g.timer = null;
+                        setHandDragUi(null);
                         playKeyClick();
                         setSelectedHandIdx(idx);
                         setHandDeckMenuOpen(false);
                         setHandCardMenuOpen(true);
-                      }, 340);
+                      }, 400);
                       handCardGestureRef.current = g;
                     }}
                     onPointerMove={(e) => {
                       const g = handCardGestureRef.current;
                       if (!g || g.idx !== idx) return;
-                      if (Math.hypot(e.clientX - g.x, e.clientY - g.y) > 12) {
+                      const dx = e.clientX - g.x;
+                      const dy = e.clientY - g.y;
+                      if (Math.hypot(dx, dy) > 8) {
                         g.moved = true;
                         if (g.timer) {
                           window.clearTimeout(g.timer);
                           g.timer = null;
                         }
                       }
+                      if (dy < -14) {
+                        const zone: 'none' | 'play' | 'set' | 'evolve' =
+                          dy < -46
+                            ? game.id === 'yugioh' && dx > 52
+                              ? 'set'
+                              : game.id === 'pokemon' && myField.length > 0 && (dx > 52 || isPkmnEvoCard)
+                                ? 'evolve'
+                                : 'play'
+                            : 'none';
+                        setHandDragUi({ idx, dx, dy, zone });
+                      } else if (handDragUi?.idx === idx) {
+                        setHandDragUi(null);
+                      }
                     }}
                     onPointerCancel={() => {
                       const g = handCardGestureRef.current;
                       if (g?.timer) window.clearTimeout(g.timer);
                       handCardGestureRef.current = null;
+                      setHandDragUi(null);
+                    }}
+                    onLostPointerCapture={() => {
+                      setHandDragUi((cur) => (cur?.idx === idx ? null : cur));
                     }}
                     onPointerUp={(e) => {
                       e.stopPropagation();
+                      try {
+                        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                          e.currentTarget.releasePointerCapture(e.pointerId);
+                        }
+                      } catch {
+                        // ignore
+                      }
                       const g = handCardGestureRef.current;
                       if (g?.timer) window.clearTimeout(g.timer);
                       handCardGestureRef.current = null;
+                      const lastZone = handDragUi?.idx === idx ? handDragUi.zone : 'none';
+                      setHandDragUi(null);
                       if (!g || g.holdFired) return;
                       const dx = e.clientX - g.x;
                       const dy = e.clientY - g.y;
-                      // Swipe UP on card -> Summon straight onto the hologram field!
-                      if (dy < -48 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+                      // Drag UP into Drop Zone -> Summon / Set Face-Down / Evolve directly!
+                      if (dy < -46 && (Math.abs(dy) > Math.abs(dx) * 0.65 || lastZone !== 'none')) {
                         setHandCardMenuOpen(false);
                         setHandDeckMenuOpen(false);
-                        playFromVirtualHand(idx, 'summon');
+                        if (lastZone === 'set' && game.id === 'yugioh') {
+                          playFromVirtualHand(idx, 'set');
+                        } else if (lastZone === 'evolve' && game.id === 'pokemon' && myField.length > 0) {
+                          const targetSlot =
+                            myField.find((fc) => fc.zone === 'active') ?? myField[0];
+                          setVirtualHand((h) => h.filter((_, i) => i !== idx));
+                          pushUndo(duelRef.current);
+                          const evoRes = resolveEvolveCard(duelRef.current, game, player, targetSlot.instanceId, card);
+                          setDuel(evoRes.next);
+                          sendMsg({ type: 'STATE_SYNC', state: evoRes.next });
+                          fireVfx('summon', player, card.accentColor ?? '#A855F7', true, card);
+                          flashHoloCallout(`EVOLVED → ${card.name.slice(0, 14).toUpperCase()}`, '#A855F7', 1350);
+                          setVirtualHandOpen(false);
+                        } else {
+                          playFromVirtualHand(idx, 'summon');
+                        }
                         return;
                       }
                       // Swipe DOWN -> Close hand back to duel
@@ -8696,11 +9344,35 @@ export function App() {
                     <div className={isFlipped ? 'fan-card-inner flipped' : 'fan-card-inner'}>
                       <div className="fan-card-front">
                         {card.imageUrl ? (
-                          <img src={card.imageUrl} alt={card.name} referrerPolicy="no-referrer" />
+                          <img src={card.imageUrl} alt={card.name} draggable={false} referrerPolicy="no-referrer" />
                         ) : (
-                          <div className="fan-card-front-empty">
-                            {card.name.slice(0, 2).toUpperCase()}
+                          <div
+                            className="fan-card-front-empty"
+                            style={
+                              card.accentColor
+                                ? { borderColor: card.accentColor }
+                                : undefined
+                            }
+                          >
+                            <span className="fan-front-type">
+                              {(card.type ?? game.name).slice(0, 14).toUpperCase()}
+                            </span>
+                            <strong className="fan-front-title">{card.name}</strong>
+                            {statEntries.length > 0 && (
+                              <div className="fan-front-stat-pills">
+                                {statEntries.slice(0, 3).map(([k, v]) => (
+                                  <span key={k}>
+                                    {k.slice(0, 3).toUpperCase()} {String(v)}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </div>
+                        )}
+                        {roleBadge && (
+                          <span className={`fan-role-pill tone-${roleBadge.tone}`}>
+                            {roleBadge.label}
+                          </span>
                         )}
                         {card.nfcUid && <NfcOwnedBadge count={1} size="sm" />}
                         <span className="fan-card-front-label">{card.name}</span>
@@ -8750,19 +9422,21 @@ export function App() {
             )}
           </div>
 
-          {/* Contextual pure-text gesture caption inside Virtual Hand (respects Touch Hints setting) */}
-          {mirrorMode === 'none' &&
-            touchHintsOn &&
+          {/* Contextual pure-text gesture caption inside Virtual Hand (works for both Touch & 45° Console) */}
+          {touchHintsOn &&
+            !handDragUi &&
             !handCardMenuOpen &&
             !handDeckMenuOpen &&
             !deckSearchOpen &&
             virtualHand.length > 0 && (
               <p className="virtual-hand-whisper" aria-hidden="true">
-                {selectedHandIdx === null
-                  ? 'TAP A CARD TO RAISE IT · TAP OUTSIDE TO RETURN TO DUEL'
-                  : handCardFlipped
-                    ? 'TAP TO FLIP BACK · SWIPE CARD ↑ TO PLAY · HOLD FOR SET / GY'
-                    : 'SWIPE CARD ↑ TO PLAY · TAP AGAIN TO FLIP · HOLD FOR SET / GY'}
+                {isGlassConsole
+                  ? 'DIAL ↻ SCROLL · PRESS DIAL FLIP · ACTION PLAY · PHASE CLOSE'
+                  : game.id === 'yugioh'
+                    ? 'DRAG ↑ SUMMON · DRAG ↗ SET FACE-DOWN · TAP CARD TO FLIP · TAP OUTSIDE TO CLOSE'
+                    : game.id === 'mtg' && turnGuidance.highlightLandsInHand
+                      ? 'YOU CAN PLAY A LAND · DRAG ANY CARD ↑ TO PLAY · TAP CARD TO READ'
+                      : 'DRAG ANY CARD ↑ TO PLAY · TAP CARD TO FLIP & READ · TAP OUTSIDE TO CLOSE'}
               </p>
             )}
 
@@ -9041,41 +9715,44 @@ export function App() {
         </aside>
       )}
 
-      {/* Quick Scannable Touch Controls Guide (opened from ? on coach pill or HOW TO PLAY in menu) */}
+      {/* Game-Specific Controls & Quick Rules Guide (opened from ? on coach pill or HOW TO PLAY in menu) */}
       {touchGuideOpen && (
         <section
           className={`handheld-popover touch-guide-sheet ${mirrorClass}`}
-          aria-label="How to play touch controls"
+          aria-label="How to play and quick rules"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="handheld-popover-head">
-            <strong className="handheld-popover-title">HOW TO PLAY (TOUCH)</strong>
+            <strong className="handheld-popover-title">{howToPlayGuide.title}</strong>
             <button
               type="button"
               className="icon-btn"
-              aria-label="Close touch guide"
+              aria-label="Close guide"
               onClick={() => setTouchGuideOpen(false)}
             >
               ×
             </button>
           </div>
-          <div className="touch-guide-grid">
-            <div className="touch-guide-row">
-              <span className="touch-guide-key">SWIPE ↑</span>
-              <span>Open your Hand (and swipe a hand card ↑ to Summon / Play it)</span>
+          <div className="gallery-menu-section">
+            <span className="gallery-menu-label">
+              {isGlassConsole ? 'CONSOLE CONTROLS' : 'DIRECT TOUCH CONTROLS'}
+            </span>
+            <div className="touch-guide-grid">
+              {howToPlayGuide.controls.map((row) => (
+                <div key={row.key} className="touch-guide-row">
+                  <span className="touch-guide-key">{row.key}</span>
+                  <span>{row.desc}</span>
+                </div>
+              ))}
             </div>
-            <div className="touch-guide-row">
-              <span className="touch-guide-key">TAP CARD</span>
-              <span>Flip 3D card to read stats &amp; effects · Tap side cards to focus</span>
-            </div>
-            <div className="touch-guide-row">
-              <span className="touch-guide-key">HOLD CARD</span>
-              <span>Attack, Defense / Tap, Flip Up, Energy, or Send to Graveyard</span>
-            </div>
-            <div className="touch-guide-row">
-              <span className="touch-guide-key">HOLD VOID / ⋯</span>
-              <span>End Turn, Phases, Life Pad, Bot Difficulty, Decks &amp; Invite QR</span>
-            </div>
+          </div>
+          <div className="gallery-menu-section" style={{ marginBottom: 0 }}>
+            <span className="gallery-menu-label">QUICK RULES</span>
+            <ul className="guide-rules-list">
+              {howToPlayGuide.rules.map((rule) => (
+                <li key={rule}>{rule}</li>
+              ))}
+            </ul>
           </div>
           <div className="gallery-menu-footer" style={{ marginTop: 12 }}>
             <button
@@ -9083,7 +9760,7 @@ export function App() {
               className={touchHintsOn ? 'dock-btn active' : 'dock-btn'}
               onClick={toggleTouchHints}
             >
-              BOTTOM HINTS: {touchHintsOn ? 'ON' : 'OFF'}
+              TURN HINTS: {touchHintsOn ? 'ON' : 'OFF'}
             </button>
             <button
               type="button"

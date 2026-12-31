@@ -210,7 +210,7 @@ const KEYWORD_PATTERNS: Array<[string, RegExp]> = [
 ];
 
 export function extractCardMechanics(gameId: string, card: ActiveCard): CardMechanics {
-  const typeText = (card.type ?? '').toLowerCase();
+  const typeText = `${card.type ?? ''} ${card.stats.typeLine ?? ''} ${card.stats.attribute ?? ''}`.toLowerCase();
   const effectText = card.effect ?? '';
   const lowerEff = effectText.toLowerCase();
 
@@ -220,8 +220,10 @@ export function extractCardMechanics(gameId: string, card: ActiveCard): CardMech
     else if (/\bspell\b/.test(typeText)) cardClass = 'spell';
     else cardClass = 'monster';
   } else if (gameId === 'mtg') {
-    if (typeText.includes('instant') || typeText.includes('sorcery')) cardClass = 'instant';
-    else cardClass = 'creature';
+    if (/\binstant\b|\bsorcery\b/.test(typeText)) cardClass = 'instant';
+    else if (/\bland\b/.test(typeText) && !/\bcreature\b/.test(typeText)) cardClass = 'land';
+    else if (/\bcreature\b/.test(typeText) || toNumber(card.stats.power) !== null) cardClass = 'creature';
+    else cardClass = 'permanent';
   } else if (gameId === 'pokemon') {
     cardClass = 'pokemon';
   } else if (gameId === 'playing-cards') {
@@ -248,10 +250,12 @@ export function extractCardMechanics(gameId: string, card: ActiveCard): CardMech
 
   const attacks: ParsedAttackOption[] = [];
   if (gameId === 'pokemon') {
-    const atkStat = String(card.stats.attack ?? '');
-    const m = atkStat.match(/^(.+?)\s*\((\d+)\+?\)/);
-    if (m) attacks.push({ name: m[1].trim(), damage: Number(m[2]) });
-    const re = /([A-Z][A-Za-z0-9 '\-]{2,28})\s*\((\d+)\+?\)(?::\s*([^|]+))?/g;
+    const atkStat = String(card.stats.attack ?? '').trim();
+    const statMatch = atkStat.match(/^(.+?)\s*\((\d+)[+×x\-]?\)/);
+    if (statMatch) {
+      attacks.push({ name: statMatch[1].trim(), damage: Number(statMatch[2]) });
+    }
+    const re = /([A-Z][A-Za-z0-9 '\-]{2,28})\s*\((\d+)[+×x\-]?\)(?::\s*([^|]+))?/g;
     let found: RegExpExecArray | null;
     while ((found = re.exec(effectText)) !== null) {
       const nm = found[1].trim();
@@ -259,19 +263,35 @@ export function extractCardMechanics(gameId: string, card: ActiveCard): CardMech
         attacks.push({ name: nm, damage: Number(found[2]), text: found[3]?.trim() });
       }
     }
+    // Also capture 0-damage / effect-only Pokémon attacks (e.g. "Confuse Ray: Your opponent's Active...")
+    if (attacks.length === 0 && atkStat && atkStat !== '-') {
+      const cleanName = atkStat.replace(/\s*\([^)]*\)\s*$/, '').trim() || atkStat;
+      attacks.push({ name: cleanName, damage: toNumber(atkStat) ?? 0 });
+    }
+    if (attacks.length === 0 && effectText) {
+      const namedRe = /([A-Z][A-Za-z0-9 '\-]{2,26}):\s*([^|]+)/g;
+      let nmFound: RegExpExecArray | null;
+      while ((nmFound = namedRe.exec(effectText)) !== null) {
+        const nm = nmFound[1].trim();
+        if (/^(weakness|resistance|retreat|ability|poké-body|poké-power)/i.test(nm)) continue;
+        const body = nmFound[2].trim();
+        const dmgHit = body.match(/(\d+)\s+damage/i);
+        attacks.push({ name: nm, damage: dmgHit ? Number(dmgHit[1]) : 0, text: body });
+      }
+    }
   } else if (gameId === 'yugioh') {
     const atk = toNumber(card.stats.atk);
     if (atk !== null && cardClass === 'monster') attacks.push({ name: 'Attack', damage: atk });
   } else if (gameId === 'mtg') {
     const pwr = toNumber(card.stats.power);
-    if (pwr !== null) attacks.push({ name: 'Combat Strike', damage: pwr });
+    if (pwr !== null && cardClass === 'creature') attacks.push({ name: 'Combat Strike', damage: pwr });
     const dmgMatch = effectText.match(/deals?\s+(\d+)\s+damage/i);
     if (dmgMatch && !attacks.some((a) => a.damage === Number(dmgMatch[1]))) {
       attacks.push({ name: card.name, damage: Number(dmgMatch[1]), text: effectText });
     }
-  } else if (gameId === 'custom') {
+  } else if (gameId !== 'playing-cards') {
     const first = toNumber(card.stats.power ?? card.stats.atk ?? Object.values(card.stats)[0]);
-    if (first !== null) attacks.push({ name: 'Strike', damage: first });
+    if (first !== null && first > 0) attacks.push({ name: 'Strike', damage: first });
   }
 
   return { cardClass, keywords, triggers, attacks };
@@ -797,9 +817,28 @@ export function resolveToggleTap(
   const fc = field[actor].find((x) => x.instanceId === (instanceId ?? state.selectedSlot?.[actor]));
   if (!fc) return { next: state, summary: 'No card selected.' };
   fc.tapped = !fc.tapped;
-  const summary = `${fc.card.name} ${fc.tapped ? 'tapped' : 'untapped'}`;
+  const isLand =
+    state.gameId === 'mtg' &&
+    extractCardMechanics('mtg', fc.card).cardClass === 'land';
+  const manaPool = {
+    p1: state.manaPool?.p1 ?? 0,
+    p2: state.manaPool?.p2 ?? 0,
+  };
+  if (isLand && fc.tapped) {
+    manaPool[actor] += 1;
+  }
+  const summary =
+    isLand && fc.tapped
+      ? `${fc.card.name} tapped (+1 Mana)`
+      : `${fc.card.name} ${fc.tapped ? 'tapped' : 'untapped'}`;
   return {
-    next: syncActiveCards({ ...state, field, actionLog: pushLog(state, actor, summary), lastEvent: summary }),
+    next: syncActiveCards({
+      ...state,
+      field,
+      manaPool,
+      actionLog: pushLog(state, actor, summary),
+      lastEvent: summary,
+    }),
     summary,
   };
 }
@@ -1004,6 +1043,7 @@ export function resolveBlackjackStand(
   let winner = state.winner ?? null;
   let summary = `${actor.toUpperCase()} stands.`;
 
+  let nextTurn = state.turn;
   if (standing.p1 && standing.p2) {
     revealed = true;
     const s1 = evaluateBlackjackHand(field.p1.map((x) => x.card));
@@ -1021,11 +1061,14 @@ export function resolveBlackjackStand(
       winner = 'draw';
       summary = `SHOWDOWN: Push (${s1.total} vs ${s2.total})!`;
     }
+  } else {
+    nextTurn = opponentOf(actor);
   }
   return {
     next: syncActiveCards({
       ...state,
       field,
+      turn: nextTurn,
       blackjackStanding: standing,
       blackjackRevealed: revealed,
       winner,
@@ -1058,6 +1101,8 @@ export interface RuleResolution {
   next: DuelState;
   lifeChanges: Array<{ player: PlayerId; delta: number }>;
   summary: string;
+  blocked?: boolean;
+  blockReason?: string;
 }
 
 export interface AttackOptions {
@@ -1065,6 +1110,90 @@ export interface AttackOptions {
   targetId?: string;
   blockerId?: string | null;
   bypassReaction?: boolean;
+}
+
+/**
+ * Returns a short, player-friendly reason if the selected card cannot legally attack right now,
+ * or null if an attack is allowed. Used for live push-to-attack feedback and strict guards.
+ */
+export function getAttackGuardReason(
+  state: DuelState,
+  game: GameConfig,
+  attacker: PlayerId,
+  attackerId?: string,
+): string | null {
+  const field = ensureField(state);
+  const atkFc =
+    (attackerId ? field[attacker].find((x) => x.instanceId === attackerId) : undefined) ??
+    getSelectedFieldCard(field, state.selectedSlot, attacker);
+  if (!atkFc) return 'PLAY A CARD FIRST';
+  const atkMech = extractCardMechanics(game.id, atkFc.card);
+  const casual = Boolean(state.casualMode);
+
+  if (game.id === 'yugioh') {
+    if (atkFc.zone === 'spell-trap' || atkMech.cardClass === 'spell' || atkMech.cardClass === 'trap') {
+      return 'ONLY MONSTERS CAN ATTACK';
+    }
+    if (!casual && (state.turnNumber ?? 1) === 1) {
+      return 'TURN 1: NO BATTLE PHASE';
+    }
+    if (atkFc.faceDown || atkFc.position === 'defense') {
+      return 'PULL ↓ TO SWITCH TO ATK';
+    }
+    if (!casual && atkFc.hasAttackedThisTurn) {
+      return 'ALREADY ATTACKED THIS TURN';
+    }
+    return null;
+  }
+
+  if (game.id === 'mtg') {
+    if (atkMech.cardClass !== 'creature' || toNumber(atkFc.card.stats.power) === null) {
+      return atkMech.cardClass === 'land'
+        ? 'LANDS TAP FOR MANA · PULL ↓'
+        : 'ONLY CREATURES CAN ATTACK';
+    }
+    const hasHaste = atkMech.keywords.includes('Haste');
+    if (!casual && atkFc.summonedOnTurn >= (state.turnNumber ?? 1) && !hasHaste) {
+      return 'SUMMONING SICKNESS · NEXT TURN';
+    }
+    if (atkFc.tapped) {
+      return 'TAPPED · UNTAPS NEXT TURN';
+    }
+    return null;
+  }
+
+  if (game.id === 'pokemon') {
+    const typeLow = `${atkFc.card.type ?? ''} ${atkFc.card.stats?.types ?? ''}`.toLowerCase();
+    if (/\b(trainer|energy)\b/.test(typeLow)) {
+      return 'ONLY POKÉMON CAN ATTACK';
+    }
+    if (atkFc.zone === 'bench') {
+      return 'ONLY ACTIVE POKÉMON ATTACKS';
+    }
+    if (!casual && (state.turnNumber ?? 1) === 1) {
+      return 'TURN 1: NO ATTACK · PULL ↓ ⚡';
+    }
+    if (!casual && atkFc.hasAttackedThisTurn) {
+      return 'ALREADY ATTACKED THIS TURN';
+    }
+    return null;
+  }
+
+  if (game.id === 'playing-cards') {
+    return null;
+  }
+
+  // Homebrew / Custom games
+  if (atkFc.position === 'defense') {
+    return 'IN SHIELD STANCE · PULL ↓';
+  }
+  if (!casual && atkFc.hasAttackedThisTurn) {
+    return 'ALREADY ATTACKED THIS TURN';
+  }
+  if ((atkMech.attacks[0]?.damage ?? 0) <= 0) {
+    return 'NO ATTACK POWER';
+  }
+  return null;
 }
 
 export function resolveAttackRule(
@@ -1087,31 +1216,35 @@ export function resolveAttackRule(
     getSelectedFieldCard(field, state.selectedSlot, attacker);
 
   if (!atkFc) {
-    const summary = `${attacker.toUpperCase()} declared an attack (no active card)`;
+    const summary = 'Play a card onto the field before attacking.';
     return {
-      next: { ...state, phase: 'ATTACKING', step: 'BATTLE', actionLog: pushLog(state, attacker, summary), lastEvent: summary },
+      next: { ...state, actionLog: pushLog(state, attacker, summary), lastEvent: summary },
       lifeChanges,
       summary,
+      blocked: true,
+      blockReason: 'PLAY A CARD FIRST',
     };
   }
 
   const atkMech = extractCardMechanics(game.id, atkFc.card);
-  const casual = Boolean(state.casualMode);
 
-  // Yu-Gi-Oh! strict guards
+  // Unified strict rule guard check before combat or reaction windows
+  if (!opts.bypassReaction) {
+    const guardReason = getAttackGuardReason(state, game, attacker, atkFc.instanceId);
+    if (guardReason) {
+      const summary = `${atkFc.card.name}: ${guardReason}`;
+      return {
+        next: { ...state, actionLog: pushLog(state, attacker, summary), lastEvent: summary },
+        lifeChanges,
+        summary,
+        blocked: true,
+        blockReason: guardReason,
+      };
+    }
+  }
+
+  // Yu-Gi-Oh! Trap reaction window
   if (game.id === 'yugioh' && !opts.bypassReaction) {
-    if (!casual && (state.turnNumber ?? 1) === 1) {
-      const summary = 'Turn 1 cannot enter Battle Phase in Yu-Gi-Oh! (toggle CASUAL to override).';
-      return { next: { ...state, actionLog: pushLog(state, attacker, summary), lastEvent: summary }, lifeChanges, summary };
-    }
-    if (atkFc.faceDown || atkFc.position === 'defense') {
-      const summary = `${atkFc.card.name} is in DEF/Set — flip or switch to ATK first.`;
-      return { next: { ...state, actionLog: pushLog(state, attacker, summary), lastEvent: summary }, lifeChanges, summary };
-    }
-    if (!casual && atkFc.hasAttackedThisTurn) {
-      const summary = `${atkFc.card.name} already attacked this turn.`;
-      return { next: { ...state, actionLog: pushLog(state, attacker, summary), lastEvent: summary }, lifeChanges, summary };
-    }
     const defTrap = field[defender].find((fc) => fc.zone === 'spell-trap' && fc.faceDown);
     if (defTrap) {
       const rx: PendingReaction = {
@@ -1142,22 +1275,14 @@ export function resolveAttackRule(
     }
   }
 
-  // MTG strict guards & Declare Blockers window
+  // MTG Declare Blockers window (only untapped CREATURES can legally block!)
   if (game.id === 'mtg' && !opts.bypassReaction) {
-    const hasHaste = atkMech.keywords.includes('Haste');
-    if (!casual && atkFc.summonedOnTurn >= (state.turnNumber ?? 1) && !hasHaste) {
-      const summary = `${atkFc.card.name} has summoning sickness (needs Haste or next turn).`;
-      return { next: { ...state, actionLog: pushLog(state, attacker, summary), lastEvent: summary }, lifeChanges, summary };
-    }
-    if (atkFc.tapped) {
-      const summary = `${atkFc.card.name} is tapped and cannot attack.`;
-      return { next: { ...state, actionLog: pushLog(state, attacker, summary), lastEvent: summary }, lifeChanges, summary };
-    }
     const isFlying = atkMech.keywords.includes('Flying');
     const legalBlockers = field[defender].filter((fc) => {
-      if (fc.zone !== 'battlefield' || fc.tapped) return false;
-      if (!isFlying) return true;
+      if (fc.zone !== 'battlefield' || fc.tapped || fc.faceDown) return false;
       const bm = extractCardMechanics(game.id, fc.card);
+      if (bm.cardClass !== 'creature') return false;
+      if (!isFlying) return true;
       return bm.keywords.includes('Flying') || bm.keywords.includes('Reach');
     });
     if (legalBlockers.length > 0 && opts.blockerId === undefined) {
@@ -1300,8 +1425,11 @@ export function resolveAttackRule(
     const move = atkMech.attacks[attackIndex] ?? atkMech.attacks[0];
     const rawDmg = move?.damage ?? 0;
     const defActive = field[defender].find((fc) => fc.zone === 'active') ?? field[defender][0];
+    atkFc.hasAttackedThisTurn = true;
     if (!defActive) {
       summary = `${atkFc.card.name} uses ${move?.name ?? 'Attack'} (${rawDmg} dmg) — no defending Pokémon.`;
+    } else if (rawDmg <= 0) {
+      summary = `${atkFc.card.name} uses ${move?.name ?? 'Attack'} (effect · 0 dmg)`;
     } else {
       const mod = computePokemonTypeModifier(
         String(atkFc.card.stats.types ?? ''),
@@ -1309,7 +1437,7 @@ export function resolveAttackRule(
         defActive.card.stats.weakness !== undefined ? String(defActive.card.stats.weakness) : undefined,
         defActive.card.stats.resistance !== undefined ? String(defActive.card.stats.resistance) : undefined,
       );
-      const dmg = rawDmg > 0 ? Math.max(0, rawDmg * mod.mult - mod.resist) : 0;
+      const dmg = Math.max(0, rawDmg * mod.mult - mod.resist);
       const modSuffix = mod.note ? ` ${mod.note}` : '';
       const hp = toNumber(defActive.card.stats.hp) ?? 60;
       const taken = (defActive.damageTaken ?? 0) + dmg;
@@ -1332,7 +1460,7 @@ export function resolveAttackRule(
         summary = `KO! ${atkFc.card.name} uses ${move?.name ?? 'Attack'} (${dmg}${modSuffix}) — ${defActive.card.name} knocked out (-${prizes} Prize${prizes > 1 ? 's' : ''})!`;
       } else {
         defActive.damageTaken = taken;
-        summary = `${atkFc.card.name} uses ${move?.name ?? 'Attack'} (${dmg} dmg${modSuffix}) — ${defActive.card.name} at ${taken}/${hp} dmg.`;
+        summary = `${move?.name ?? 'Attack'}: -${dmg} DMG${modSuffix} (${taken}/${hp} HP)`;
       }
     }
   } else if (game.id === 'playing-cards') {
@@ -1345,25 +1473,55 @@ export function resolveAttackRule(
       const stake = Math.max(1, Math.floor((warPot + 2) / 2));
       lifeChanges.push({ player: attacker, delta: stake });
       lifeChanges.push({ player: defender, delta: -stake });
-      summary = `${atkFc.card.name} (${aVal}) beats ${defFc.card.name} (${dVal}) — ${attacker.toUpperCase()} wins ${stake} card${stake > 1 ? 's' : ''}!`;
+      summary = `${atkFc.card.name} beats ${defFc.card.name} — ${attacker.toUpperCase()} +${stake} PT${stake > 1 ? 'S' : ''}!`;
       warPot = 0;
-      spotlight = { card: atkFc.card, owner: attacker, label: `+${stake}`, expiresAt: Date.now() + 1800 };
+      spotlight = { card: atkFc.card, owner: attacker, label: `+${stake} PTS`, expiresAt: Date.now() + 1800 };
     } else if (dVal > aVal) {
       const stake = Math.max(1, Math.floor((warPot + 2) / 2));
       lifeChanges.push({ player: defender, delta: stake });
       lifeChanges.push({ player: attacker, delta: -stake });
-      summary = `${defFc.card.name} (${dVal}) beats ${atkFc.card.name} (${aVal}) — ${defender.toUpperCase()} wins ${stake} card${stake > 1 ? 's' : ''}!`;
+      summary = `${defFc.card.name} beats ${atkFc.card.name} — ${defender.toUpperCase()} +${stake} PT${stake > 1 ? 'S' : ''}!`;
       warPot = 0;
-      spotlight = { card: defFc.card, owner: defender, label: `+${stake}`, expiresAt: Date.now() + 1800 };
+      spotlight = { card: defFc.card, owner: defender, label: `+${stake} PTS`, expiresAt: Date.now() + 1800 };
     } else {
       warPot += 4;
-      summary = `TIE / WAR! ${atkFc.card.name} vs ${defFc.card.name} — War Pot grows to ${warPot}!`;
+      summary = `TIE / WAR! ${atkFc.card.name} vs ${defFc.card.name} — War Pot: ${warPot}!`;
       spotlight = { card: atkFc.card, owner: attacker, label: `WAR ${warPot}`, expiresAt: Date.now() + 2200 };
     }
   } else {
-    const dmg = atkMech.attacks[attackIndex]?.damage ?? 0;
-    if (dmg > 0) lifeChanges.push({ player: defender, delta: -dmg });
-    summary = `${atkFc.card.name} attacks for ${dmg} damage!`;
+    // Homebrew / custom card combat: Power vs Shield (defense stance absorbs full shield)
+    const pwr = atkMech.attacks[attackIndex]?.damage ?? toNumber(atkFc.card.stats.power ?? atkFc.card.stats.atk) ?? 0;
+    atkFc.hasAttackedThisTurn = true;
+    const defFc =
+      (opts.targetId ? field[defender].find((x) => x.instanceId === opts.targetId) : undefined) ??
+      field[defender][0];
+    if (!defFc) {
+      if (pwr > 0) lifeChanges.push({ player: defender, delta: -pwr });
+      summary = `${atkFc.card.name} strikes directly for -${pwr} HP!`;
+    } else {
+      const defShield = toNumber(defFc.card.stats.shield ?? defFc.card.stats.def) ?? 0;
+      if (defFc.position === 'defense') {
+        const overflow = Math.max(0, pwr - defShield);
+        if (pwr > defShield) {
+          field[defender] = field[defender].filter((x) => x.instanceId !== defFc.instanceId);
+          nextGrave[defender].unshift(defFc.card);
+          if (overflow > 0) lifeChanges.push({ player: defender, delta: -overflow });
+          summary = `${atkFc.card.name} (${pwr}) shatters ${defFc.card.name} (SHD ${defShield}) · -${overflow} HP!`;
+        } else {
+          summary = `${defFc.card.name} (SHD ${defShield}) blocks ${atkFc.card.name} (${pwr})!`;
+        }
+      } else {
+        const netDmg = Math.max(5, pwr - Math.floor(defShield * 0.5));
+        lifeChanges.push({ player: defender, delta: -netDmg });
+        if (pwr >= defShield && defShield > 0) {
+          field[defender] = field[defender].filter((x) => x.instanceId !== defFc.instanceId);
+          nextGrave[defender].unshift(defFc.card);
+          summary = `${atkFc.card.name} KOs ${defFc.card.name} · -${netDmg} HP!`;
+        } else {
+          summary = `${atkFc.card.name} strikes past ${defFc.card.name} · -${netDmg} HP!`;
+        }
+      }
+    }
   }
 
   const tel = applyDamageTelemetry(state, attacker, atkFc.card.name, lifeChanges);
