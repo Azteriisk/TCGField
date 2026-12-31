@@ -21,6 +21,10 @@ cad/renders/textures/parallax/
 firmware/include/secrets.h
 firmware/.pio/
 
+# Cloudflare Workers relay local deps & wrangler cache
+relay-worker/node_modules/
+relay-worker/.wrangler/
+
 # OS / Editor / Environment
 .DS_Store
 Thumbs.db

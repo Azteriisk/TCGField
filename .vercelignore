@@ -2,6 +2,7 @@
 /docs/
 /firmware/
 /makerworld/
+/relay-worker/
 app/node_modules/
 app/dist/
 *.mp4

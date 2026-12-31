@@ -277,7 +277,24 @@ export function App() {
   const [player, setPlayer] = useState<PlayerId>(initialParams.seat ?? 'p1');
   const [syncMode, setSyncMode] = useState<SyncMode>(initialParams.mode ?? 'local');
   const [roomCode, setRoomCode] = useState(() => initialParams.room ?? randomRoomCode());
-  const [wsUrl, setWsUrl] = useState(initialParams.ws ?? 'ws://192.168.1.50:8787/ws');
+  const [wsUrl, setWsUrl] = useState<string>(() => {
+    if (initialParams.ws) return initialParams.ws;
+    try {
+      const saved = window.localStorage.getItem('tcgfield.wsUrl.v1');
+      if (saved && saved.trim()) return saved.trim();
+    } catch {
+      // ignore storage errors
+    }
+    const envUrl = (import.meta.env.VITE_RELAY_WS_URL as string | undefined)?.trim();
+    return envUrl || 'ws://192.168.1.50:8787/ws';
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('tcgfield.wsUrl.v1', wsUrl.trim());
+    } catch {
+      // ignore storage errors
+    }
+  }, [wsUrl]);
   const [mirrorMode, setMirrorMode] = useState<MirrorMode>('flip-y');
   const [inputMethod, setInputMethod] = useState<CardInputMethod>(() => {
     try {
@@ -2316,6 +2333,10 @@ export function App() {
         setPairingOpen(true);
       } else {
         setPlayer(idx === 0 ? 'p1' : 'p2');
+        if (wsUrl.trim().toLowerCase().startsWith('wss://')) {
+          setSyncMode('ws');
+          attachTransport(new WebSocketTransport(wsUrl.trim(), roomCode));
+        }
         setMenuIndex(0);
         setHoloScreen('select-game');
       }
@@ -2419,6 +2440,7 @@ export function App() {
       }
     }
   }, [
+    attachTransport,
     activeHoloLibCard,
     cycleInputMethod,
     fireVfx,
@@ -2429,6 +2451,7 @@ export function App() {
     menuIndex,
     playScope,
     player,
+    roomCode,
     selectedGameId,
     selectedVariant,
     sendMsg,
@@ -2436,6 +2459,7 @@ export function App() {
     startSyncedDuelFromLobby,
     toggleParallax,
     toggleSfx,
+    wsUrl,
   ]);
 
   holoDialRef.current = handleHoloDial;

@@ -113,7 +113,7 @@ String WifiConfigPortal::buildHtmlPage() {
   html += htmlEscape(wsHost);
   html += F("'>");
 
-  html += F("<label for='wsPort'>WebSocket Port</label>");
+  html += F("<label for='wsPort'>WebSocket Port (443 = Cloudflare wss://, 8787 = LAN)</label>");
   html += F("<input id='wsPort' name='wsPort' type='number' min='1' max='65535' required value='");
   html += String(wsPort);
   html += F("'>");

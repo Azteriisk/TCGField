@@ -155,14 +155,16 @@ export function PairingDialog({
   };
 
   const handleSaveEsp32Wifi = async () => {
+    const trimmed = wsUrl.trim();
+    const isWss = trimmed.toLowerCase().startsWith('wss://');
     let host = '192.168.1.50';
-    let portNum = '8787';
+    let portNum = isWss ? '443' : '8787';
     try {
-      const parsed = new URL(wsUrl.trim());
+      const parsed = new URL(trimmed);
       host = parsed.hostname || host;
-      portNum = parsed.port || portNum;
+      portNum = parsed.port || (parsed.protocol === 'wss:' ? '443' : '8787');
     } catch {
-      const cleaned = wsUrl.trim().replace(/^wss?:\/\//i, '').split('/')[0];
+      const cleaned = trimmed.replace(/^wss?:\/\//i, '').split('/')[0];
       const [h, p] = cleaned.split(':');
       if (h) host = h;
       if (p) portNum = p;
@@ -683,8 +685,20 @@ export function PairingDialog({
 
       {syncMode === 'ws' && (
         <div className="dialog-section stack">
+          <div className="row-between wrap" style={{ gap: 6 }}>
+            <span className="badge">
+              {wsUrl.trim().toLowerCase().startsWith('wss://') ? 'CLOUD WSS://' : 'LAN WS://'}
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => onWsUrlChange('ws://localhost:8787/ws')}
+            >
+              Use Local LAN
+            </button>
+          </div>
           <p className="muted-note">
-            Use a LAN relay or hosted WebSocket server to bridge both phones and the optional Tier 3 ESP32-S3 Duel Console.
+            Use a free Cloudflare Workers <code>wss://</code> relay (see <code>relay-worker/</code>) so phones &amp; ESP32-S3 pair directly with zero PC needed — or use <code>node firmware/relay.mjs</code> on local Wi-Fi.
           </p>
           <label className="stack">
             <span className="label">WebSocket Server URL</span>

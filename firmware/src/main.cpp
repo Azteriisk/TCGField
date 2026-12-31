@@ -114,10 +114,27 @@ static void onWsEvent(WStype_t type, uint8_t* payload, size_t length) {
 static void startWebSocket() {
   gWsConnected = false;
   gLeds.setConnected(false);
+  String cleanHost = gWsHost;
+  cleanHost.trim();
+  bool isTls = (gWsPort == 443);
+  if (cleanHost.startsWith("wss://") || cleanHost.startsWith("WSS://")) {
+    isTls = true;
+    cleanHost = cleanHost.substring(6);
+  } else if (cleanHost.startsWith("ws://") || cleanHost.startsWith("WS://")) {
+    cleanHost = cleanHost.substring(5);
+  }
+  int slashIdx = cleanHost.indexOf('/');
+  if (slashIdx > 0) cleanHost = cleanHost.substring(0, slashIdx);
+
   String wsPath = String(TCGFIELD_WS_PATH) + "?room=" + gRoomCode +
                   "&client=" + TCGFIELD_CLIENT_ID;
-  Serial.printf("[WS] Target ws://%s:%u%s\n", gWsHost.c_str(), gWsPort, wsPath.c_str());
-  gWs.begin(gWsHost.c_str(), gWsPort, wsPath.c_str());
+  Serial.printf("[WS] Target %s://%s:%u%s\n", isTls ? "wss" : "ws", cleanHost.c_str(), gWsPort, wsPath.c_str());
+  if (isTls) {
+    // Empty fingerprint "" + empty subprotocol "" so Cloudflare Workers accepts the TLS WebSocket handshake
+    gWs.beginSSL(cleanHost.c_str(), gWsPort, wsPath.c_str(), "", "");
+  } else {
+    gWs.begin(cleanHost.c_str(), gWsPort, wsPath.c_str(), "");
+  }
   gWs.onEvent(onWsEvent);
   gWs.setReconnectInterval(WS_RECONNECT_MS);
 }
@@ -177,12 +194,14 @@ static void handleSerialCommand(String cmd) {
     printHelp();
   } else if (cmd.equalsIgnoreCase("STATUS")) {
     String curIp = WiFi.isConnected() ? WiFi.localIP().toString() : (gPortal.isApActive() ? "192.168.4.1" : "0.0.0.0");
+    bool isTls = (gWsPort == 443) || gWsHost.startsWith("wss://") || gWsHost.startsWith("WSS://");
     Serial.printf(
-        "[STATUS] wifi=%s ip=%s ssid=%s ws=%s target=ws://%s:%u%s?room=%s portal=%s url=http://%s/ nfcP1=%d nfcP2=%d\n",
+        "[STATUS] wifi=%s ip=%s ssid=%s ws=%s target=%s://%s:%u%s?room=%s portal=%s url=http://%s/ nfcP1=%d nfcP2=%d\n",
         WiFi.isConnected() ? "UP" : "DOWN",
         curIp.c_str(),
         gWifiSsid.c_str(),
         gWsConnected ? "UP" : "DOWN",
+        isTls ? "wss" : "ws",
         gWsHost.c_str(),
         gWsPort,
         TCGFIELD_WS_PATH,
