@@ -85,7 +85,11 @@ import {
   toVirtualDeckEntry,
   upsertDeckEntryCount,
 } from './library/deckStore';
-import { getStarterDeckById, getStarterDecksForGame } from './library/starterDecks';
+import {
+  getStarterDeckById,
+  getStarterDecksForGame,
+  validateVirtualDeck,
+} from './library/starterDecks';
 import { ParallaxTracker, type HeadPose } from './parallax/parallaxTracker';
 import {
   advanceTurnStep,
@@ -2689,7 +2693,7 @@ export function App() {
         .finally(() => {
           if (!ac.signal.aborted) setGalleryLoading(false);
         });
-    }, galleryPage === 1 ? 240 : 60);
+    }, galleryPage === 1 ? 240 : 0);
     return () => {
       window.clearTimeout(timer);
       ac.abort();
@@ -2873,7 +2877,7 @@ export function App() {
     };
   }, [activeGalleryItem, game.cardSource.type, game.id, holoLibCards, libGalleryIndex, libraryCards]);
 
-  // Auto-prefetch next catalog page when approaching the end of the floating 3D ribbon
+  // Proactive catalog prefetch: stay ~14 cards ahead (and buffer page 2 immediately after page 1)
   useEffect(() => {
     if (
       holoScreen === 'holo-library' &&
@@ -2881,46 +2885,73 @@ export function App() {
       galleryHasMore &&
       !galleryLoading &&
       galleryCatalogCards.length > 0 &&
-      safeGalleryIdx >= galleryCatalogCards.length - 5
+      (safeGalleryIdx >= galleryCatalogCards.length - 14 ||
+        (galleryPage === 1 && galleryCatalogCards.length <= 24))
     ) {
       setGalleryPage((p) => p + 1);
     }
-  }, [galleryCatalogCards.length, galleryHasMore, galleryLoading, gallerySource, holoScreen, safeGalleryIdx]);
+  }, [
+    galleryCatalogCards.length,
+    galleryHasMore,
+    galleryLoading,
+    galleryPage,
+    gallerySource,
+    holoScreen,
+    safeGalleryIdx,
+  ]);
 
-  // On-demand TCGdex stat hydration for the centered Pokémon 3D card (each card hydrated at most once)
+  // Proactive TCGdex stat hydration for the focused Pokémon card + immediate neighbors (0, +1, +2, -1)
   const hydratedPokemonIdsRef = useRef<Set<string>>(new Set());
+  const galleryItemsLatestRef = useRef<HoloGalleryItem[]>(galleryItems);
+  galleryItemsLatestRef.current = galleryItems;
   useEffect(() => {
     if (
       holoScreen !== 'holo-library' ||
       gallerySource !== 'catalog' ||
-      game.cardSource.type !== 'pokemontcg' ||
-      !activeGalleryItem
+      game.cardSource.type !== 'pokemontcg'
     ) {
       return;
     }
-    const c = activeGalleryItem.card;
-    if (c.source !== 'api' || c.stats?.hp !== '-' || hydratedPokemonIdsRef.current.has(c.id)) return;
-    hydratedPokemonIdsRef.current.add(c.id);
+    const items = galleryItemsLatestRef.current;
+    if (items.length === 0) return;
+    const offsets = [0, 1, 2, -1];
+    const toHydrate: ActiveCard[] = [];
+    for (const off of offsets) {
+      const idx = safeGalleryIdx + off;
+      if (idx < 0 || idx >= items.length) continue;
+      const c = items[idx].card;
+      if (c.source === 'api' && c.stats?.hp === '-' && !hydratedPokemonIdsRef.current.has(c.id)) {
+        hydratedPokemonIdsRef.current.add(c.id);
+        toHydrate.push(c);
+      }
+    }
+    if (toHydrate.length === 0) return;
     let cancelled = false;
-    void hydratePokemonCardDetail(c).then((hydrated) => {
-      if (cancelled || hydrated === c) return;
+    void Promise.all(toHydrate.map((c) => hydratePokemonCardDetail(c))).then((results) => {
+      if (cancelled) return;
+      const updates = new Map<string, ActiveCard>();
+      results.forEach((hydrated, i) => {
+        if (hydrated !== toHydrate[i]) updates.set(toHydrate[i].id, hydrated);
+      });
+      if (updates.size === 0) return;
       setGalleryCatalogCards((prev) =>
-        prev.map((item) =>
-          item.id === c.id
+        prev.map((item) => {
+          const h = updates.get(item.id);
+          return h
             ? {
                 ...item,
-                type: hydrated.type,
-                stats: hydrated.stats,
-                effect: hydrated.effect,
+                type: h.type,
+                stats: h.stats,
+                effect: h.effect,
               }
-            : item,
-        ),
+            : item;
+        }),
       );
     });
     return () => {
       cancelled = true;
     };
-  }, [activeGalleryItem, gallerySource, game.cardSource.type, holoScreen]);
+  }, [galleryItems.length, gallerySource, game.cardSource.type, holoScreen, safeGalleryIdx]);
 
   const handleGalleryDeckDelta = useCallback(
     async (delta: 1 | -1) => {
@@ -6251,7 +6282,7 @@ export function App() {
             galleryItems.length > 0 &&
             mirrorMode === 'none' && (
               <div className="handheld-gesture-hint" role="note">
-                <span>SWIPE TO SCROLL · TAP CARD TO FLIP · HOLD CARD OR VOID FOR MENU</span>
+                <span>SWIPE · TAP TO FLIP · HOLD FOR MENU</span>
                 <button
                   type="button"
                   aria-label="Dismiss gallery gesture hint"
@@ -6263,7 +6294,7 @@ export function App() {
             )}
 
           {galleryItems.length === 0 && !galleryVoidMenuOpen && (
-            <div className="gallery-empty-pill" role="status">
+            <div className={`gallery-empty-pill ${mirrorClass}`} role="status">
               <span>
                 {galleryLoading
                   ? 'Loading 3D cards…'
@@ -6272,20 +6303,36 @@ export function App() {
                     : gallerySource === 'collection'
                       ? 'No saved cards yet — hold background to switch view'
                       : gallerySource === 'decks'
-                        ? 'Deck is empty — hold background to browse All Cards'
+                        ? 'Deck is empty — browse All Cards to add cards'
                         : 'No matching cards — hold background to adjust filters'}
               </span>
               {!galleryLoading && (
-                <button
-                  type="button"
-                  className="rail-btn"
-                  onClick={() => {
-                    playKeyClick();
-                    setGalleryVoidMenuOpen(true);
-                  }}
-                >
-                  OPTIONS
-                </button>
+                <div className="gallery-empty-pill-actions">
+                  {gallerySource === 'decks' && (
+                    <button
+                      type="button"
+                      className="rail-btn primary"
+                      onClick={() => {
+                        playKeyClick();
+                        setGallerySource('catalog');
+                        resetGalleryScroll(0);
+                        setCardFlipped(false);
+                      }}
+                    >
+                      ALL CARDS
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="rail-btn"
+                    onClick={() => {
+                      playKeyClick();
+                      setGalleryVoidMenuOpen(true);
+                    }}
+                  >
+                    OPTIONS
+                  </button>
+                </div>
               )}
             </div>
           )}
@@ -6411,56 +6458,82 @@ export function App() {
                 </div>
 
                 {gallerySource === 'decks' && game.cardSource.type !== 'playing-cards' && (
-                  <div className="gallery-menu-row">
-                    <select
-                      className="select-input gallery-menu-select"
-                      aria-label="Select deck"
-                      value={activeGalleryDeck?.id ?? ''}
-                      onChange={(e) => {
-                        playKeyClick();
-                        setGalleryDeckId(e.target.value);
-                        setActiveDeckId(e.target.value);
-                        resetGalleryScroll(0);
-                      }}
-                    >
-                      {decksForSelectedGame.length > 0 && (
-                        <optgroup label="Your Decks">
-                          {decksForSelectedGame.map((d) => (
-                            <option key={d.id} value={d.id}>
-                              {d.name}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                      {starterDecksForSelectedGame.length > 0 && (
-                        <optgroup label="Starter Pre-Cons">
-                          {starterDecksForSelectedGame.map((d) => (
-                            <option key={d.id} value={d.id}>
-                              {d.name}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                    </select>
-                    <button
-                      type="button"
-                      className="dock-btn"
-                      onClick={() => {
-                        void createVirtualDeck(
-                          game.id,
-                          `${game.name} Deck ${decksForSelectedGame.length + 1}`,
-                        ).then(async (created) => {
-                          await refreshVirtualDecks();
-                          setGalleryDeckId(created.id);
-                          setActiveDeckId(created.id);
+                  <>
+                    <div className="gallery-menu-row">
+                      <select
+                        className="select-input gallery-menu-select"
+                        aria-label="Select deck"
+                        value={activeGalleryDeck?.id ?? ''}
+                        onChange={(e) => {
+                          playKeyClick();
+                          setGalleryDeckId(e.target.value);
+                          setActiveDeckId(e.target.value);
                           resetGalleryScroll(0);
-                          flashHoloCallout('NEW DECK READY', '#A855F7', 950);
-                        });
-                      }}
-                    >
-                      + NEW DECK
-                    </button>
-                  </div>
+                        }}
+                      >
+                        {decksForSelectedGame.length > 0 && (
+                          <optgroup label="Your Decks">
+                            {decksForSelectedGame.map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {d.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {starterDecksForSelectedGame.length > 0 && (
+                          <optgroup label="Starter Pre-Cons">
+                            {starterDecksForSelectedGame.map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {d.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
+                      <button
+                        type="button"
+                        className="dock-btn"
+                        onClick={() => {
+                          void createVirtualDeck(
+                            game.id,
+                            `${game.name} Deck ${decksForSelectedGame.length + 1}`,
+                          ).then(async (created) => {
+                            await refreshVirtualDecks();
+                            setGalleryDeckId(created.id);
+                            setActiveDeckId(created.id);
+                            resetGalleryScroll(0);
+                            flashHoloCallout('NEW DECK READY', '#A855F7', 950);
+                          });
+                        }}
+                      >
+                        + NEW DECK
+                      </button>
+                    </div>
+                    {activeGalleryDeck && (() => {
+                      const v = validateVirtualDeck(activeGalleryDeck);
+                      return (
+                        <div className="gallery-deck-meta">
+                          <span
+                            className={
+                              v.status === 'ready'
+                                ? 'badge badge-ok'
+                                : v.status === 'warn'
+                                  ? 'badge badge-warn'
+                                  : 'badge'
+                            }
+                            title={v.detail}
+                          >
+                            {v.label}
+                          </span>
+                          {activeGalleryDeck.description && (
+                            <span className="muted-note" style={{ fontSize: '0.72rem' }}>
+                              {activeGalleryDeck.description}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </>
                 )}
               </div>
 
@@ -6695,7 +6768,7 @@ export function App() {
                         setHoloScreen('duel');
                       }}
                     >
-                      PLAY DECK ({activeGalleryDeck.name.slice(0, 16)})
+                      PLAY DECK ({activeGalleryDeck.entries.reduce((s, e) => s + e.count, 0)})
                     </button>
                   )}
                 <button
@@ -7827,19 +7900,21 @@ export function App() {
                                 typeline: 'TYPE',
                               };
                               const chipLabel = labelMap[k.toLowerCase()] ?? k.toUpperCase();
+                              const rawVal = String(v);
+                              const chipVal =
+                                k.toLowerCase() === 'attack'
+                                  ? rawVal.replace(/\s*\([^)]*\)\s*$/, '').trim() || rawVal
+                                  : rawVal;
                               return (
                                 <span key={k} className="fan-stat-chip">
                                   <em>{chipLabel}</em>
-                                  {String(v)}
+                                  {chipVal}
                                 </span>
                               );
                             })}
                           </div>
                         )}
-                        <div
-                          className="fan-back-effect"
-                          onClick={(e) => e.stopPropagation()}
-                        >
+                        <div className="fan-back-effect">
                           {card.effect?.trim() || 'No effect text recorded.'}
                         </div>
                         <span className="fan-back-hint">TAP CARD TO FLIP BACK</span>

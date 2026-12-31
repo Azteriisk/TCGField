@@ -171,23 +171,52 @@ test('catalog query builders enforce pagination cap and game-specific filters', 
   );
 });
 
-test('STARTER_PRECON_DECKS contains 7 verified decks across TCGs and Homebrew', () => {
-  assert.equal(STARTER_PRECON_DECKS.length, 7);
+test('STARTER_PRECON_DECKS contains 16 curated decks including 100-card singleton MTG Commander', () => {
+  assert.equal(STARTER_PRECON_DECKS.length, 16);
   const gameCounts = { yugioh: 0, mtg: 0, pokemon: 0, 'custom-template': 0 };
+  let commanderCount = 0;
   for (const deck of STARTER_PRECON_DECKS) {
     gameCounts[deck.gameId] += 1;
     const total = deck.entries.reduce((s, e) => s + e.count, 0);
+    const seenIds = new Set();
+    for (const entry of deck.entries) {
+      assert.equal(seenIds.has(entry.cardId), false, `${deck.id} duplicate cardId ${entry.cardId}`);
+      seenIds.add(entry.cardId);
+    }
     if (deck.gameId === 'custom-template') {
-      assert.equal(total, 12, `${deck.id} should have 12 cards`);
-    } else {
       assert.equal(total, 20, `${deck.id} should have 20 cards`);
+    } else if (deck.gameId === 'yugioh') {
+      assert.ok(total === 40 || total === 20, `${deck.id} should have 40 or 20 cards (got ${total})`);
+    } else if (deck.gameId === 'mtg') {
+      assert.ok(total === 100 || total === 60, `${deck.id} should have 100 or 60 cards (got ${total})`);
+      if (total === 100) {
+        commanderCount += 1;
+        for (const entry of deck.entries) {
+          const isBasic = Boolean(entry.type && /basic\s+land/i.test(entry.type));
+          if (!isBasic) {
+            assert.equal(entry.count, 1, `Commander ${deck.id}/${entry.name} must be singleton`);
+          }
+        }
+      }
+    } else if (deck.gameId === 'pokemon') {
+      assert.ok(total === 60 || total === 20, `${deck.id} should have 60 or 20 cards (got ${total})`);
+    }
+    if (deck.gameId !== 'custom-template') {
       for (const entry of deck.entries) {
         assert.match(entry.imageUrl ?? '', /^https:\/\//, `${deck.id}/${entry.name} missing https imageUrl`);
+        if (deck.gameId === 'pokemon') {
+          assert.match(
+            entry.imageUrl ?? '',
+            /^https:\/\/assets\.tcgdex\.net\//,
+            `${deck.id}/${entry.name} should use CORS-safe assets.tcgdex.net`,
+          );
+        }
       }
     }
     assert.equal(validateVirtualDeck(deck).status, 'ready', `${deck.id} should validate ready`);
   }
-  assert.deepEqual(gameCounts, { yugioh: 2, mtg: 2, pokemon: 2, 'custom-template': 1 });
+  assert.equal(commanderCount, 3, 'Expected 3 100-card MTG Commander starter decks');
+  assert.deepEqual(gameCounts, { yugioh: 4, mtg: 6, pokemon: 4, 'custom-template': 2 });
 });
 
 test('playing card theme presets resolve 2-color vs 4-color suits and stock luminance', () => {
@@ -235,6 +264,20 @@ test('validateVirtualDeck enforces format sizes and copy limits while allowing b
   };
   assert.equal(validateVirtualDeck(mtgLands).status, 'ready');
   assert.match(validateVirtualDeck(mtgLands).label, /STANDARD READY/);
+
+  const mtgCmdrDup = {
+    id: 't-cmdr-dup',
+    name: 'Duplicate Commander',
+    gameId: 'mtg',
+    createdAt: 0,
+    updatedAt: 0,
+    entries: [
+      { cardId: 'm-sol', name: 'Sol Ring', type: 'Artifact', stats: {}, count: 2 },
+      { cardId: 'm-mtn', name: 'Mountain', type: 'Basic Land — Mountain', stats: {}, count: 98 },
+    ],
+  };
+  assert.equal(validateVirtualDeck(mtgCmdrDup).status, 'warn');
+  assert.equal(validateVirtualDeck(mtgCmdrDup).label, 'COMMANDER SINGLETON');
 
   const pkmnBuild = {
     id: 't3',

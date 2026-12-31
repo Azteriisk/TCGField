@@ -1209,6 +1209,8 @@ dialog.tcg-dialog::backdrop {
 }
 
 .dock-btn {
+  flex: 0 0 auto;
+  box-sizing: border-box;
   padding: 7px 10px;
   border-radius: 2px;
   border: 1px solid rgba(245, 242, 234, 0.35);
@@ -1223,6 +1225,7 @@ dialog.tcg-dialog::backdrop {
   white-space: nowrap;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
 }
 
@@ -1422,6 +1425,7 @@ dialog.tcg-dialog::backdrop {
 
 .grow {
   flex: 1 1 140px;
+  min-inline-size: 0;
 }
 
 .label {
@@ -1468,6 +1472,12 @@ dialog.tcg-dialog::backdrop {
 }
 
 .btn {
+  flex-shrink: 0;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   padding: 7px 12px;
   border-radius: 3px;
   border: 1.5px solid var(--border-hard);
@@ -1871,6 +1881,9 @@ dialog.tcg-dialog::backdrop {
 }
 
 .select-input {
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  box-sizing: border-box;
   border-radius: 3px;
   border: 1.5px solid var(--rule);
   background: var(--input-bg);
@@ -2986,6 +2999,10 @@ dialog.tcg-dialog::backdrop {
   backdrop-filter: blur(8px);
 }
 
+.virtual-hand-topbar .select-input {
+  max-inline-size: min(100%, 280px);
+}
+
 .virtual-hand-actionbar {
   justify-content: center;
 }
@@ -3144,14 +3161,14 @@ dialog.tcg-dialog::backdrop {
 
 .fan-back-head strong {
   font-family: var(--font-display);
-  font-size: 0.72rem;
+  font-size: 0.78rem;
   line-height: 1.15;
   color: var(--hud-bone);
 }
 
 .fan-back-head small {
   font-family: var(--font-mono);
-  font-size: 0.54rem;
+  font-size: 0.58rem;
   color: var(--hud-amber);
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -3164,12 +3181,12 @@ dialog.tcg-dialog::backdrop {
 }
 
 .fan-stat-chip {
-  padding: 2px 4px;
+  padding: 2px 5px;
   border-radius: 2px;
   border: 1px solid rgba(229, 169, 59, 0.35);
   background: rgba(25, 25, 22, 0.9);
   font-family: var(--font-mono);
-  font-size: 0.52rem;
+  font-size: 0.58rem;
   color: var(--hud-bone);
   white-space: nowrap;
   overflow: hidden;
@@ -3186,19 +3203,19 @@ dialog.tcg-dialog::backdrop {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  font-size: 0.6rem;
-  line-height: 1.32;
-  color: rgba(242, 239, 233, 0.9);
+  font-size: 0.66rem;
+  line-height: 1.35;
+  color: rgba(242, 239, 233, 0.92);
   padding-right: 2px;
 }
 
 .fan-back-hint {
   font-family: var(--font-mono);
-  font-size: 0.48rem;
+  font-size: 0.54rem;
   text-align: center;
   letter-spacing: 0.06em;
-  color: var(--ink-muted);
-  border-top: 1px solid rgba(245, 242, 234, 0.12);
+  color: rgba(245, 242, 234, 0.76);
+  border-top: 1px solid rgba(245, 242, 234, 0.14);
   padding-top: 3px;
 }
 
@@ -3574,6 +3591,12 @@ dialog.tcg-dialog::backdrop {
 }
 
 .rail-btn {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   min-block-size: 42px;
   min-inline-size: 42px;
   padding: 7px 14px;
@@ -3707,7 +3730,17 @@ dialog.tcg-dialog::backdrop {
   margin-bottom: 12px;
 }
 
+.handheld-popover-head > .row-gap {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  flex-wrap: wrap;
+}
+
 .handheld-popover-head .icon-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-inline-size: 40px;
   min-block-size: 40px;
   font-size: 1.35rem;
@@ -3808,22 +3841,29 @@ dialog.tcg-dialog::backdrop {
   z-index: 19;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 10px;
-  max-width: 94vw;
-  padding: 7px 10px 7px 16px;
-  border-radius: 999px;
+  max-width: calc(100vw - 124px);
+  padding: 7px 10px 7px 14px;
+  border-radius: 16px;
   border: 1px solid rgba(245, 242, 234, 0.24);
-  background: rgba(12, 12, 11, 0.84);
-  color: rgba(245, 242, 234, 0.9);
+  background: rgba(12, 12, 11, 0.86);
+  color: rgba(245, 242, 234, 0.92);
   font-family: var(--font-mono);
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   font-weight: 600;
-  letter-spacing: 0.07em;
-  opacity: 0.92;
+  letter-spacing: 0.06em;
+  line-height: 1.35;
+  text-align: center;
+  opacity: 0.94;
   backdrop-filter: blur(6px);
 }
 
 .handheld-gesture-hint button {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-inline-size: 32px;
   min-block-size: 32px;
   padding: 0;
@@ -4004,21 +4044,49 @@ dialog.tcg-dialog::backdrop {
   top: 50%;
   transform: translate(-50%, -50%);
   z-index: 22;
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  max-width: min(92vw, 540px);
-  padding: 12px 18px;
-  border-radius: 999px;
+  justify-content: center;
+  gap: 10px 14px;
+  width: min(92vw, 540px);
+  box-sizing: border-box;
+  padding: 14px 18px;
+  border-radius: 18px;
   border: 1px solid rgba(168, 85, 247, 0.52);
-  background: rgba(14, 12, 20, 0.94);
+  background: rgba(14, 12, 20, 0.95);
   color: #f3e8ff;
   font-family: var(--font-mono);
   font-size: 0.84rem;
   font-weight: 600;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+  text-align: center;
   backdrop-filter: blur(8px);
   box-shadow: 0 12px 34px rgba(0, 0, 0, 0.72);
+}
+
+.gallery-empty-pill.stage-mirror-y {
+  transform: translate(-50%, -50%) scaleY(-1);
+}
+
+.gallery-empty-pill.stage-mirror-x {
+  transform: translate(-50%, -50%) scaleX(-1);
+}
+
+.gallery-empty-pill > span {
+  flex: 1 1 200px;
+  min-inline-size: 0;
+  text-wrap: pretty;
+}
+
+.gallery-empty-pill-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: 0 0 auto;
 }
 
 .gallery-hold-menu {
@@ -4063,6 +4131,7 @@ dialog.tcg-dialog::backdrop {
 
 .gallery-menu-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -4083,12 +4152,22 @@ dialog.tcg-dialog::backdrop {
 
 .gallery-menu-select,
 .gallery-menu-search {
-  flex: 1 1 auto;
+  flex: 1 1 200px;
   min-inline-size: 0;
 }
 
 .gallery-chip-select {
-  max-width: 196px;
+  flex: 1 1 135px;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.gallery-deck-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
 }
 
 .gallery-menu-footer {

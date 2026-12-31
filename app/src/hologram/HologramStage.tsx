@@ -1917,29 +1917,40 @@ export function HologramStage({
       string,
       { tex: THREE.Texture; loadedArt: boolean; loading: boolean }
     >();
-    const GALLERY_CACHE_MAX = 48;
+    const GALLERY_CACHE_MAX = 24;
+    const GALLERY_PREFETCH_AHEAD = 10;
+    const GALLERY_KEEP_BEHIND = 5;
+    let galleryScrollDir: 1 | -1 = 1;
+    let lastGalleryAnchor = -1;
+    let lastWindowKey = '';
+
+    const makeGalleryTexKey = (item: HoloGalleryItem, g: GameConfig): string => {
+      const themeId = stateRef.current.playingCardTheme?.id ?? '';
+      return `${item.card.id}|${item.card.imageUrl ?? ''}|${g.id}|${themeId}`;
+    };
 
     const getOrCreateGalleryTex = (
       item: HoloGalleryItem,
       g: GameConfig,
       tintHex: string,
     ): { key: string; tex: THREE.Texture } => {
-      const themeId = stateRef.current.playingCardTheme?.id ?? '';
-      const key = `${item.card.id}|${item.card.imageUrl ?? ''}|${g.id}|${themeId}`;
+      const key = makeGalleryTexKey(item, g);
       const existing = galleryTexCache.get(key);
       if (existing) {
-        // Touch for simple LRU ordering
+        // Touch for LRU ordering
         galleryTexCache.delete(key);
         galleryTexCache.set(key, existing);
         return { key, tex: existing.tex };
       }
 
       if (galleryTexCache.size >= GALLERY_CACHE_MAX) {
-        const oldestKey = galleryTexCache.keys().next().value;
-        if (oldestKey) {
-          const oldEntry = galleryTexCache.get(oldestKey);
+        const activeBound = new Set(gallerySlots.map((sl) => sl.boundKey).filter(Boolean));
+        for (const candidateKey of galleryTexCache.keys()) {
+          if (activeBound.has(candidateKey)) continue;
+          const oldEntry = galleryTexCache.get(candidateKey);
           oldEntry?.tex.dispose();
-          galleryTexCache.delete(oldestKey);
+          galleryTexCache.delete(candidateKey);
+          break;
         }
       }
 
@@ -1984,6 +1995,68 @@ export function HologramStage({
       }
 
       return { key, tex: initialTex };
+    };
+
+    const syncGallerySlidingWindow = (
+      items: HoloGalleryItem[],
+      anchorIdx: number,
+      dir: 1 | -1,
+      g: GameConfig,
+      fallbackTint: string,
+    ): void => {
+      if (items.length === 0) return;
+      const minKeep = Math.max(0, anchorIdx - (dir === 1 ? GALLERY_KEEP_BEHIND : GALLERY_PREFETCH_AHEAD));
+      const maxKeep = Math.min(
+        items.length - 1,
+        anchorIdx + (dir === 1 ? GALLERY_PREFETCH_AHEAD : GALLERY_KEEP_BEHIND),
+      );
+
+      // 1. Build exact active-window key set (+ currently bound visible slots so nothing on screen is ever disposed)
+      const keepKeys = new Set<string>();
+      for (let i = minKeep; i <= maxKeep; i++) {
+        keepKeys.add(makeGalleryTexKey(items[i], g));
+      }
+      for (const sl of gallerySlots) {
+        if (sl.boundKey) keepKeys.add(sl.boundKey);
+      }
+
+      // 2. Evict & dispose textures outside the sliding window (freeing cards scrolled past in the opposite direction)
+      for (const [k, entry] of galleryTexCache.entries()) {
+        if (!keepKeys.has(k)) {
+          entry.tex.dispose();
+          galleryTexCache.delete(k);
+        }
+      }
+
+      // 3. Proactively prefetch textures in the active scroll direction (nearest first so +4/+5 arrive before +10)
+      for (let d = GALLERY_CENTER + 1; d <= GALLERY_PREFETCH_AHEAD; d++) {
+        const idx = anchorIdx + dir * d;
+        if (idx < 0 || idx >= items.length) break;
+        const item = items[idx];
+        getOrCreateGalleryTex(item, g, item.card.accentColor ?? fallbackTint);
+      }
+      // Also keep immediate opposite-side cushion warm (slots 4..5 behind) for seamless quick reverse flicks
+      for (let d = GALLERY_CENTER + 1; d <= GALLERY_KEEP_BEHIND; d++) {
+        const idx = anchorIdx - dir * d;
+        if (idx < 0 || idx >= items.length) break;
+        const item = items[idx];
+        getOrCreateGalleryTex(item, g, item.card.accentColor ?? fallbackTint);
+      }
+    };
+
+    const releaseAllGalleryTextures = (): void => {
+      if (galleryTexCache.size === 0) return;
+      for (const sl of gallerySlots) {
+        sl.boundKey = '';
+        sl.frontMat.uniforms.uMap.value = galleryFallbackTex;
+        sl.frontMat.needsUpdate = true;
+      }
+      for (const entry of galleryTexCache.values()) {
+        entry.tex.dispose();
+      }
+      galleryTexCache.clear();
+      lastWindowKey = '';
+      lastGalleryAnchor = -1;
     };
 
     const galleryFallbackTex = makeReconstructedCardTexture(null, stateRef.current.game, defaultTint);
@@ -3350,6 +3423,12 @@ export function HologramStage({
           }
         }
         const anchorIdx = Math.round(galleryScrollPos);
+        if (motion && Math.abs(motion.vel) > 0.15) {
+          galleryScrollDir = motion.vel > 0 ? 1 : -1;
+        } else if (lastGalleryAnchor >= 0 && anchorIdx !== lastGalleryAnchor) {
+          galleryScrollDir = anchorIdx > lastGalleryAnchor ? 1 : -1;
+        }
+        lastGalleryAnchor = anchorIdx;
         const g = stateRef.current.game;
         const fallbackTint = g.vfxTheme.primary || '#a855f7';
 
@@ -3359,6 +3438,7 @@ export function HologramStage({
           const sl = gallerySlots[s];
           if (itemIdx < 0 || itemIdx >= items.length) {
             sl.group.visible = false;
+            sl.boundKey = '';
             continue;
           }
           const item = items[itemIdx];
@@ -3441,7 +3521,14 @@ export function HologramStage({
           );
           sl.group.visible = true;
         }
+
+        const winKey = `${anchorIdx}|${galleryScrollDir}|${items.length}|${g.id}|${stateRef.current.playingCardTheme?.id ?? ''}`;
+        if (winKey !== lastWindowKey) {
+          lastWindowKey = winKey;
+          syncGallerySlidingWindow(items, anchorIdx, galleryScrollDir, g, fallbackTint);
+        }
       } else if (showMenu) {
+        if (galleryGroup.visible) releaseAllGalleryTextures();
         galleryGroup.visible = false;
         cardGroup.visible = false;
         clashOppGroup.visible = false;
@@ -3468,6 +3555,7 @@ export function HologramStage({
           0,
         );
       } else {
+        if (galleryGroup.visible) releaseAllGalleryTextures();
         galleryGroup.visible = false;
         menuPanelMesh.visible = false;
         cardGroup.visible = true;

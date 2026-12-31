@@ -937,7 +937,7 @@ export function LibraryWorkspace({
       const fresh = await refreshCardFromApi(game, card);
       if (fresh) {
         await upsertScannedCard(game, fresh, { incrementScan: false });
-        setNotice(`Refreshed API data for "${card.name}".`);
+        setNotice(`Updated "${card.name}".`);
         await loadCards();
         onLibraryChanged();
       } else {
@@ -1330,7 +1330,7 @@ export function LibraryWorkspace({
                   />
                   <div className="row-between wrap" style={{ gap: 8 }}>
                     <span className="muted-note">
-                      Deduplicates and imports up to 60 unique cards per batch offline into IndexedDB.
+                      Imports up to 60 unique cards at once for instant offline play.
                     </span>
                     <button type="submit" className="btn btn-primary" disabled={deckBusy || !deckText.trim()}>
                       {deckBusy ? deckProgress || 'Importing…' : 'Import Deck'}
@@ -1597,7 +1597,7 @@ export function LibraryWorkspace({
                           </div>
                         </div>
                         <div className="lib-meta">
-                          <span>{card.source === 'api' ? `API: ${card.apiSource}` : card.source}</span>
+                          <span>{card.source === 'api' ? 'Catalog' : card.source}</span>
                           <span>Scanned {card.scanCount}×</span>
                           {statPreview && <span>{statPreview}</span>}
                         </div>
@@ -1740,7 +1740,7 @@ export function LibraryWorkspace({
                             disabled={refreshingId === card.id}
                             onClick={() => void handleRefreshApi(card)}
                           >
-                            {refreshingId === card.id ? '...' : 'Refresh API'}
+                            {refreshingId === card.id ? '...' : 'Refresh Card'}
                           </button>
                         )}
                       </div>
@@ -2159,7 +2159,7 @@ export function LibraryWorkspace({
                 className="text-input grow"
                 value={catalogFilters.query}
                 onChange={(e) => setCatalogFilters((f) => ({ ...f, query: e.target.value }))}
-                placeholder={`Search all ${catalogGame.name} cards (debounced to protect API)...`}
+                placeholder={`Search all ${catalogGame.name} cards...`}
                 aria-label="Search full card catalog"
               />
               <label className="check-inline">
@@ -2626,7 +2626,7 @@ export function LibraryWorkspace({
               <div className="stack" style={{ gap: 2 }}>
                 <span className="rack-index">1-CLICK STARTER PRE-CON DECKS (PLAY INSTANTLY)</span>
                 <span className="muted-note">
-                  Ready-made starter decks across Yu-Gi-Oh!, MTG, Pokémon &amp; Homebrew — zero API wait or physical cards needed.
+                  Ready-made starter decks across Yu-Gi-Oh!, MTG, Pokémon &amp; Homebrew — ready to shuffle and play immediately.
                 </span>
               </div>
               <div className="chip-row">
