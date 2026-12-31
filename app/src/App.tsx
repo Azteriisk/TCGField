@@ -4717,9 +4717,10 @@ export function App() {
             holoScreen === 'holo-library'
               ? {
                   ...holoHudData,
-                  bannerText: activeHoloLibCard
-                    ? `LIB ${libGalleryIndex + 1}/${holoLibCards.length} · ${libFilterKey.toUpperCase()} · ACTION=OPTIONS`
-                    : `LIBRARY EMPTY · ${libFilterKey.toUpperCase()} · ACTION=ADD`,
+                  bannerText:
+                    galleryItems.length > 0
+                      ? `${game.name.toUpperCase()} · ${safeGalleryIdx + 1}/${galleryItems.length}${gallerySource === 'decks' ? ' · DECK' : gallerySource === 'collection' ? ' · MY CARDS' : ''}`
+                      : `${game.name.toUpperCase()} · HOLD FOR MENU`,
                   bannerColor: '#A855F7',
                   accentHex: '#A855F7',
                 }
