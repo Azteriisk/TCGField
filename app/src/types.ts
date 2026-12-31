@@ -289,6 +289,37 @@ export interface LibraryCard {
   source: ActiveCard['source'];
 }
 
+export interface CatalogCard extends ActiveCard {
+  gameId: string;
+  thumbUrl?: string;
+  setLabel?: string;
+  rarity?: string;
+}
+
+export interface VirtualDeckEntry {
+  cardId: string;
+  externalCardId?: string;
+  name: string;
+  type?: string;
+  imageUrl?: string;
+  thumbUrl?: string;
+  stats: Record<string, string | number>;
+  effect?: string;
+  accentColor?: string;
+  count: number;
+  section?: 'main' | 'extra' | 'side';
+}
+
+export interface VirtualDeck {
+  id: string;
+  name: string;
+  gameId: string;
+  description?: string;
+  entries: VirtualDeckEntry[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface MatchRecord {
   id: string;
   gameId: string;

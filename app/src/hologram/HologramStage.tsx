@@ -659,6 +659,81 @@ function makeParticleSpriteTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+function makeNfcOwnedCornerTexture(): THREE.CanvasTexture {
+  const s = 256;
+  const c = document.createElement('canvas');
+  c.width = s;
+  c.height = s;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, s, s);
+
+  const cx = s / 2;
+  // Soft emerald halo
+  ctx.shadowColor = 'rgba(47, 194, 123, 0.9)';
+  ctx.shadowBlur = 18;
+
+  // Shield path
+  const grad = ctx.createLinearGradient(0, 16, s, s - 16);
+  grad.addColorStop(0, '#34D399');
+  grad.addColorStop(1, '#126B44');
+  ctx.fillStyle = grad;
+  ctx.strokeStyle = '#E5A93B';
+  ctx.lineWidth = 10;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx, 18);
+  ctx.lineTo(s - 34, 58);
+  ctx.lineTo(s - 34, 146);
+  ctx.quadraticCurveTo(s - 34, 202, cx, 236);
+  ctx.quadraticCurveTo(34, 202, 34, 146);
+  ctx.lineTo(34, 58);
+  ctx.closePath();
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.stroke();
+
+  // NFC arcs
+  ctx.strokeStyle = 'rgba(4, 27, 17, 0.72)';
+  ctx.lineWidth = 10;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(cx, 122, 52, Math.PI * 1.18, Math.PI * 1.82);
+  ctx.stroke();
+
+  ctx.strokeStyle = '#F5F2EA';
+  ctx.lineWidth = 9;
+  ctx.beginPath();
+  ctx.arc(cx, 122, 34, Math.PI * 1.16, Math.PI * 1.84);
+  ctx.stroke();
+
+  // Checkmark
+  ctx.strokeStyle = '#041B11';
+  ctx.lineWidth = 20;
+  ctx.beginPath();
+  ctx.moveTo(cx - 42, 134);
+  ctx.lineTo(cx - 10, 166);
+  ctx.lineTo(cx + 46, 108);
+  ctx.stroke();
+  ctx.strokeStyle = '#F5F2EA';
+  ctx.lineWidth = 11;
+  ctx.beginPath();
+  ctx.moveTo(cx - 42, 134);
+  ctx.lineTo(cx - 10, 166);
+  ctx.lineTo(cx + 46, 108);
+  ctx.stroke();
+
+  // Label
+  ctx.fillStyle = '#041B11';
+  ctx.font = '700 32px "IBM Plex Mono", ui-monospace, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('OWNED', cx, 198);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function disposeObject3D(obj: THREE.Object3D): void {
   obj.traverse((child) => {
     if (child instanceof THREE.Mesh) {
@@ -1694,6 +1769,21 @@ export function HologramStage({
     ]);
     cardGroup.add(cardSlab);
 
+    // 3D NFC-Verified Owned corner seal (shown top-right on front face of NFC-linked cards)
+    const nfcBadgeTex = makeNfcOwnedCornerTexture();
+    const nfcBadgeGeo = new THREE.PlaneGeometry(0.42, 0.42);
+    const nfcBadgeMat = new THREE.MeshBasicMaterial({
+      map: nfcBadgeTex,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    const nfcBadgeMesh = new THREE.Mesh(nfcBadgeGeo, nfcBadgeMat);
+    nfcBadgeMesh.position.set(0.7, 1.08, 0.036);
+    nfcBadgeMesh.renderOrder = 2;
+    nfcBadgeMesh.visible = false;
+    cardSlab.add(nfcBadgeMesh);
+
     const modelGroup = new THREE.Group();
     cardGroup.add(modelGroup);
     cardGroup.position.y = 0.2;
@@ -2053,6 +2143,7 @@ export function HologramStage({
       // Empty standby field: pure glowing emitter + depth rings + particles + giant 3D LP numerals (zero rectangle!)
       if (!card) {
         cardSlab.visible = false;
+        nfcBadgeMesh.visible = false;
         stateRef.current.onVisualTierChange?.('procedural-card-3d', undefined);
         return;
       }
@@ -2061,9 +2152,12 @@ export function HologramStage({
       if (hiddenFaceDown) {
         setSlabTexture(makeCardBackSealedTexture(g, tintHex));
         cardSlab.visible = true;
+        nfcBadgeMesh.visible = false;
         stateRef.current.onVisualTierChange?.('procedural-card-3d', undefined);
         return;
       }
+
+      nfcBadgeMesh.visible = Boolean(card.nfcUid);
 
       // Tier 3 (special): Vector playing card
       if (g.cardSource.type === 'playing-cards' && !card.imageUrl) {
@@ -3010,6 +3104,9 @@ export function HologramStage({
       slabEdgeMat.dispose();
       slabFaceMat.dispose();
       slabBackMat.dispose();
+      nfcBadgeTex.dispose();
+      nfcBadgeGeo.dispose();
+      nfcBadgeMat.dispose();
       pGeo.dispose();
       particleSpriteTex.dispose();
       pMat.dispose();

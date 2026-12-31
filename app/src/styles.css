@@ -2491,3 +2491,450 @@ dialog.tcg-dialog::backdrop {
     grid-template-columns: 1fr;
   }
 }
+
+/* ============================================================================
+ * Library Sub-Tabs (My Collection | All Cards Catalog | Virtual Decks)
+ * ============================================================================ */
+.lib-tablist {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  overflow-x: auto;
+  border-bottom: 1.5px solid var(--border-hard);
+  padding-bottom: 0;
+  scrollbar-width: thin;
+}
+
+.lib-tab {
+  position: relative;
+  flex: 0 0 auto;
+  padding: 10px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.lib-tab:hover {
+  color: var(--ink);
+}
+
+.lib-tab:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: -2px;
+}
+
+.lib-tab[aria-selected="true"] {
+  color: var(--hud-bone);
+}
+
+.lib-tab[aria-selected="true"]::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 3px solid var(--signal);
+}
+
+/* ============================================================================
+ * NFC-Verified Owned Corner Graphic & Inline Pill
+ * ============================================================================ */
+.lib-thumb-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.nfc-owned-corner {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.9));
+  pointer-events: auto;
+}
+
+.nfc-owned-corner.nfc-owned-sm {
+  top: 2px;
+  right: 2px;
+}
+
+.nfc-owned-count {
+  position: absolute;
+  bottom: -2px;
+  right: -3px;
+  min-width: 15px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: #041b11;
+  border: 1px solid #e5a93b;
+  color: #34d399;
+  font-family: var(--font-mono);
+  font-size: 0.54rem;
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: center;
+}
+
+.nfc-owned-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 2px;
+  border: 1px solid var(--felt);
+  background: rgba(47, 194, 123, 0.16);
+  color: #7be8b3;
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.virtual-card-corner {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 3;
+  padding: 2px 6px;
+  border-radius: 2px;
+  border: 1px solid rgba(245, 242, 234, 0.35);
+  background: rgba(12, 12, 11, 0.86);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+/* ============================================================================
+ * All Cards Catalog Grid & Game-Specific Filter Controls
+ * ============================================================================ */
+.deck-builder-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1.5px solid var(--border-hard);
+  border-left: 3px solid var(--felt);
+  border-radius: 3px;
+  background: var(--recess);
+}
+
+.catalog-filter-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: rgba(14, 14, 13, 0.72);
+}
+
+.mtg-color-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.color-pip {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1.5px solid var(--rule);
+  background: var(--recess);
+  color: var(--pip-hex, var(--ink));
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.color-pip:hover {
+  border-color: var(--pip-hex, var(--ink));
+}
+
+.color-pip.active {
+  background: var(--pip-hex, var(--signal));
+  border-color: #ffffff;
+  color: #0b0b0a;
+}
+
+.catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+  gap: 12px;
+}
+
+.catalog-card {
+  display: flex;
+  flex-direction: column;
+  border: 1.5px solid var(--border-hard);
+  border-radius: 3px;
+  background: var(--recess);
+  overflow: hidden;
+}
+
+.catalog-card-deferred {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 190px auto 310px;
+}
+
+.catalog-art-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 63 / 88;
+  background: #090908;
+  overflow: hidden;
+}
+
+.catalog-art-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.catalog-art-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 12px;
+  border: 2px solid var(--rule);
+  box-sizing: border-box;
+  text-align: center;
+  font-family: var(--font-mono);
+  color: var(--hud-bone);
+}
+
+.catalog-art-fallback span {
+  font-size: 1.65rem;
+  font-weight: 700;
+}
+
+.catalog-art-fallback small {
+  font-size: 0.66rem;
+  color: var(--ink-muted);
+}
+
+.catalog-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px;
+}
+
+.catalog-card-name {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--hud-bone);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.catalog-card-sub {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.catalog-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.copy-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px;
+  border: 1px solid var(--signal);
+  border-radius: 2px;
+  background: rgba(255, 84, 34, 0.14);
+}
+
+.copy-qty {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding-inline: 4px;
+  color: var(--hud-bone);
+}
+
+.catalog-load-more {
+  display: flex;
+  justify-content: center;
+  padding: 14px 0 4px;
+}
+
+/* ============================================================================
+ * Virtual Decks Studio
+ * ============================================================================ */
+.deck-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 12px;
+}
+
+.deck-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1.5px solid var(--border-hard);
+  border-radius: 3px;
+  background: var(--recess);
+}
+
+.deck-card-active {
+  border-color: var(--felt);
+}
+
+.deck-owned-meter {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(245, 242, 234, 0.12);
+  overflow: hidden;
+}
+
+.deck-owned-fill {
+  height: 100%;
+  background: var(--felt);
+  transition: width 200ms ease;
+}
+
+.deck-editor-panel {
+  padding: 12px;
+  border: 1.5px solid var(--border-hard);
+  border-radius: 3px;
+  background: rgba(14, 14, 13, 0.8);
+}
+
+/* ============================================================================
+ * Private Upright Virtual Hand & Deck Tray (Arena Overlay)
+ * ============================================================================ */
+.virtual-hand-tray {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 84px;
+  z-index: 26;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 48vh;
+  padding: 10px max(14px, env(safe-area-inset-right)) 10px max(14px, env(safe-area-inset-left));
+  background: rgba(12, 12, 11, 0.96);
+  border-top: 2px solid var(--felt);
+  border-bottom: 1px solid rgba(245, 242, 234, 0.2);
+  overflow-y: auto;
+}
+
+.virtual-tutor-panel {
+  padding: 8px;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: rgba(22, 22, 20, 0.92);
+}
+
+.virtual-tutor-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 110px;
+  overflow-y: auto;
+}
+
+.virtual-hand-strip {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.virtual-hand-card {
+  flex: 0 0 132px;
+  display: flex;
+  flex-direction: column;
+  border: 1.5px solid rgba(245, 242, 234, 0.28);
+  border-radius: 3px;
+  background: #171715;
+  overflow: hidden;
+}
+
+.virtual-hand-art {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 63 / 88;
+  background: #090908;
+  overflow: hidden;
+}
+
+.virtual-hand-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.virtual-hand-art-empty {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--hud-bone);
+}
+
+.virtual-hand-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
+}
+
+.virtual-hand-meta strong {
+  font-size: 0.7rem;
+  color: var(--hud-bone);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.virtual-hand-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.virtual-hand-actions .dock-btn {
+  padding: 4px 6px;
+  font-size: 0.58rem;
+}

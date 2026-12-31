@@ -1,17 +1,20 @@
 import { useEffect, useRef } from 'react';
 import { LibraryWorkspace } from './LibraryWorkspace';
-import type { ActiveCard, LibraryCard } from '../types';
+import type { ActiveCard, LibraryCard, VirtualDeck } from '../types';
 
 interface LibraryDialogProps {
   open: boolean;
   onClose: () => void;
   activeGameId: string;
+  activeDeckId?: string | null;
   canSyncPeer: boolean;
   listeningForNfcCardId: string | null;
   lastNfcNotice: string;
   onRequestListenNfc: (cardId: string | null) => void;
   onSyncPeer: (cards: LibraryCard[]) => void;
   onSummonCard: (gameId: string, card: ActiveCard) => void;
+  onPlayVirtualDeck?: (deck: VirtualDeck) => void;
+  onDecksChanged?: () => void;
   onLibraryChanged: () => void;
   refreshKey: number;
 }
@@ -20,12 +23,15 @@ export function LibraryDialog({
   open,
   onClose,
   activeGameId,
+  activeDeckId,
   canSyncPeer,
   listeningForNfcCardId,
   lastNfcNotice,
   onRequestListenNfc,
   onSyncPeer,
   onSummonCard,
+  onPlayVirtualDeck,
+  onDecksChanged,
   onLibraryChanged,
   refreshKey,
 }: LibraryDialogProps) {
@@ -88,12 +94,18 @@ export function LibraryDialog({
         mode="dialog"
         visible={open}
         activeGameId={activeGameId}
+        activeDeckId={activeDeckId}
         canSyncPeer={canSyncPeer}
         listeningForNfcCardId={listeningForNfcCardId}
         lastNfcNotice={lastNfcNotice}
         onRequestListenNfc={onRequestListenNfc}
         onSyncPeer={onSyncPeer}
         onSummonCard={onSummonCard}
+        onPlayVirtualDeck={(deck) => {
+          onPlayVirtualDeck?.(deck);
+          dialogRef.current?.close();
+        }}
+        onDecksChanged={onDecksChanged}
         onAfterSummon={() => dialogRef.current?.close()}
         onCloseDialog={() => dialogRef.current?.close()}
         onLibraryChanged={onLibraryChanged}
