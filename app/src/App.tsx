@@ -465,13 +465,37 @@ export function App() {
   const [galleryCardMenuOpen, setGalleryCardMenuOpen] = useState(false);
   const [galleryCardMenuIdx, setGalleryCardMenuIdx] = useState(0);
   const [galleryVoidMenuOpen, setGalleryVoidMenuOpen] = useState(false);
-  const [galleryHintDismissed, setGalleryHintDismissed] = useState<boolean>(() => {
+  const [touchHintsOn, setTouchHintsOn] = useState<boolean>(() => {
     try {
-      return window.localStorage.getItem('tcgfield.galleryHintSeen.v1') === '1';
+      const saved = window.localStorage.getItem('tcgfield.touchHints.v1');
+      if (saved === '0') return false;
+      if (saved === '1') return true;
+      return true;
     } catch {
-      return false;
+      return true;
     }
   });
+  const [touchGuideOpen, setTouchGuideOpen] = useState(false);
+  const setTouchHintsEnabled = useCallback((next: boolean) => {
+    setTouchHintsOn(next);
+    try {
+      window.localStorage.setItem('tcgfield.touchHints.v1', next ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const toggleTouchHints = useCallback(() => {
+    playKeyClick();
+    setTouchHintsOn((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('tcgfield.touchHints.v1', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
   const [galleryDeckId, setGalleryDeckId] = useState<string>('');
   const galleryReturnScreenRef = useRef<HoloScreen>('start-menu');
   const galleryMotionRef = useRef<HoloGalleryMotion>({
@@ -506,15 +530,7 @@ export function App() {
   const galleryDialLastMsRef = useRef(0);
   const handleOpenVirtualHandRef = useRef<(() => void) | null>(null);
   const dismissGalleryHint = useCallback(() => {
-    setGalleryHintDismissed((prev) => {
-      if (prev) return prev;
-      try {
-        window.localStorage.setItem('tcgfield.galleryHintSeen.v1', '1');
-      } catch {
-        // ignore storage errors
-      }
-      return true;
-    });
+    // Hints stay visible until the player explicitly toggles Touch Hints off
   }, []);
   const closeGalleryMenus = useCallback(() => {
     setGalleryCardMenuOpen(false);
@@ -591,30 +607,16 @@ export function App() {
   const [lifePadTarget, setLifePadTarget] = useState<PlayerId>(player);
   const [customLifeAmount, setCustomLifeAmount] = useState('');
   const [inviteOpen, setInviteOpen] = useState(false);
-  const [touchHintDismissed, setTouchHintDismissed] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem('tcgfield.touchHintSeen.v1') === '1';
-    } catch {
-      return false;
-    }
-  });
   const handheldPopoverOpenRef = useRef(false);
-  handheldPopoverOpenRef.current = cardSheetOpen || lifePadOpen || toolsPopoverOpen;
+  handheldPopoverOpenRef.current = cardSheetOpen || lifePadOpen || toolsPopoverOpen || touchGuideOpen;
   const dismissTouchHint = useCallback(() => {
-    setTouchHintDismissed((prev) => {
-      if (prev) return prev;
-      try {
-        window.localStorage.setItem('tcgfield.touchHintSeen.v1', '1');
-      } catch {
-        // ignore storage errors
-      }
-      return true;
-    });
+    // Hints stay visible until the player explicitly toggles Touch Hints off
   }, []);
   const closeHandheldPopovers = useCallback(() => {
     setCardSheetOpen(false);
     setLifePadOpen(false);
     setToolsPopoverOpen(false);
+    setTouchGuideOpen(false);
   }, []);
   const virtualHandOpenRef = useRef(false);
   virtualHandOpenRef.current = virtualHandOpen;
@@ -4061,7 +4063,7 @@ export function App() {
       } else if (holoScreen === 'holo-library-action') {
         setLibActionIndex((i) => (i + d + 5) % 5);
       } else if (holoScreen === 'holo-settings') {
-        setMenuIndex((i) => (i + d + 10) % 10);
+        setMenuIndex((i) => (i + d + 11) % 11);
       }
     },
     [allGames, cardFlipped, formatOptions.length, galleryItems.length, glideGalleryTo, holoScreen, selectedGameId],
@@ -4268,17 +4270,18 @@ export function App() {
         openInGameLibrary('catalog');
       }
     } else if (holoScreen === 'holo-settings') {
-      const idx = menuIndex % 10;
+      const idx = menuIndex % 11;
       if (idx === 0) toggleReadableMirror();
-      else if (idx === 1) setPlayer((p) => (p === 'p1' ? 'p2' : 'p1'));
-      else if (idx === 2) cycleInputMethod();
-      else if (idx === 3) setPairingOpen(true);
-      else if (idx === 4) void toggleParallax();
-      else if (idx === 5) setCalOverlayOn((c) => !c);
-      else if (idx === 6) toggleSfx();
-      else if (idx === 7)
+      else if (idx === 1) toggleTouchHints();
+      else if (idx === 2) setPlayer((p) => (p === 'p1' ? 'p2' : 'p1'));
+      else if (idx === 3) cycleInputMethod();
+      else if (idx === 4) setPairingOpen(true);
+      else if (idx === 5) void toggleParallax();
+      else if (idx === 6) setCalOverlayOn((c) => !c);
+      else if (idx === 7) toggleSfx();
+      else if (idx === 8)
         setTimerMode((m) => (m === 'off' ? 'round-40m' : m === 'round-40m' ? 'turn-60s' : 'off'));
-      else if (idx === 8) {
+      else if (idx === 9) {
         setEditingGame(null);
         setGameBuilderOpen(true);
       } else {
@@ -4317,6 +4320,7 @@ export function App() {
     toggleParallax,
     toggleReadableMirror,
     toggleSfx,
+    toggleTouchHints,
     wsUrl,
   ]);
 
@@ -4548,6 +4552,7 @@ export function App() {
         timerMode === 'round-40m' ? '40M ROUND' : timerMode === 'turn-60s' ? '60S TURN' : 'OFF';
       const items = [
         { title: `OPTICS: ${mirrorMode === 'none' ? 'READABLE' : '45° GLASS'}`, sub: 'PRESS ACTION TO FLIP UPRIGHT / 45° BRIDGE' },
+        { title: touchHintsOn ? 'TOUCH HINTS: ON' : 'TOUCH HINTS: OFF', sub: 'CONTEXTUAL GESTURE GUIDE FOR TOUCH PLAY' },
         { title: `SEAT: ${player.toUpperCase()}`, sub: 'SWITCH BETWEEN PLAYER 1 & PLAYER 2' },
         { title: `INPUT: ${inputMethod.toUpperCase()}`, sub: 'CYCLE NFC / VOICE / GLASS SCAN / TOUCH' },
         { title: 'PAIR / HARDWARE SETUP', sub: 'ROOM LINK · QR CODE · CONTROLLER SETUP' },
@@ -4569,7 +4574,7 @@ export function App() {
         { title: 'CUSTOM GAME BUILDER', sub: 'CREATE OR EDIT HOMEBREW CARTRIDGES' },
         { title: 'MATCH STATS', sub: 'OPEN SAVED MATCH HISTORY & LEDGER' },
       ];
-      const curIdx = menuIndex % 10;
+      const curIdx = menuIndex % 11;
       const cur = items[curIdx];
       return {
         eyebrow: 'CONSOLE // SETTINGS',
@@ -4578,13 +4583,13 @@ export function App() {
         icon: 'settings',
         accentHex: '#2FC27B',
         index: curIdx,
-        total: 10,
+        total: 11,
         footerHint: 'DIAL ↻ SETTING  ·  ACTION ↵ TOGGLE  ·  PHASE ⌫ MENU',
       };
     }
 
     return null;
-  }, [activeDeck?.gameId, activeDeck?.name, activeHoloLibCard, allGames, botDifficulty, calOverlayOn, connectionStatus, duel.biggestHit, duel.life.p1, duel.life.p2, duel.turnNumber, duel.winner, formatOptions, game.cardSource.type, game.lifeLabel, game.name, holoScreen, inputMethod, libActionIndex, libraryCount, lobbyReady, menuIndex, mirrorMode, parallaxMode, parallaxSensorLabel, playScope, player, playingCardTheme.name, roomCode, selectedGameId, sfxOn, timerMode, virtualDecks.length]);
+  }, [activeDeck?.gameId, activeDeck?.name, activeHoloLibCard, allGames, botDifficulty, calOverlayOn, connectionStatus, duel.biggestHit, duel.life.p1, duel.life.p2, duel.turnNumber, duel.winner, formatOptions, game.cardSource.type, game.lifeLabel, game.name, holoScreen, inputMethod, libActionIndex, libraryCount, lobbyReady, menuIndex, mirrorMode, parallaxMode, parallaxSensorLabel, playScope, player, playingCardTheme.name, roomCode, selectedGameId, sfxOn, timerMode, touchHintsOn, virtualDecks.length]);
 
   const launchArena = (startScreen: HoloScreen = 'start-menu') => {
     playKeyClick();
@@ -5623,7 +5628,11 @@ export function App() {
           return;
         }
         // Light-dismiss open popovers on empty tap
-        if (holoScreen === 'duel' && Math.hypot(dx, dy) < 18 && (cardSheetOpen || lifePadOpen || toolsPopoverOpen)) {
+        if (
+          holoScreen === 'duel' &&
+          Math.hypot(dx, dy) < 18 &&
+          (cardSheetOpen || lifePadOpen || toolsPopoverOpen || touchGuideOpen)
+        ) {
           closeHandheldPopovers();
           arenaLastTapRef.current = null;
           return;
@@ -6974,17 +6983,38 @@ export function App() {
       {/* Pure Void 3D Card Library — zero persistent top/bottom bars; hold card or void for options */}
       {holoScreen === 'holo-library' && !controlsVisible && (
         <>
-          {!galleryHintDismissed &&
+          {touchHintsOn &&
             !galleryCardMenuOpen &&
             !galleryVoidMenuOpen &&
+            !touchGuideOpen &&
             galleryItems.length > 0 &&
             mirrorMode === 'none' && (
               <div className="handheld-gesture-hint" role="note">
-                <span>SWIPE · TAP TO FLIP · HOLD FOR MENU</span>
+                <span>
+                  {cardFlipped
+                    ? 'DRAG ↑↓ SCROLL · TAP CARD TO FLIP BACK'
+                    : 'SWIPE ↔ BROWSE · TAP FLIP · HOLD CARD FOR DECK · HOLD VOID FOR FILTERS'}
+                </span>
                 <button
                   type="button"
-                  aria-label="Dismiss gallery gesture hint"
-                  onClick={dismissGalleryHint}
+                  aria-label="How to play gesture guide"
+                  title="Touch gesture guide"
+                  onClick={() => {
+                    playKeyClick();
+                    setTouchGuideOpen(true);
+                  }}
+                >
+                  ?
+                </button>
+                <button
+                  type="button"
+                  aria-label="Turn off touch hints"
+                  title="Turn off hints (re-enable anytime in Menu or Settings)"
+                  onClick={() => {
+                    playKeyClick();
+                    setTouchHintsEnabled(false);
+                    flashHoloCallout('HINTS OFF · RE-ENABLE IN MENU', '#A8A296', 1400);
+                  }}
                 >
                   ×
                 </button>
@@ -7471,6 +7501,13 @@ export function App() {
                   )}
                 <button
                   type="button"
+                  className={touchHintsOn ? 'dock-btn active' : 'dock-btn'}
+                  onClick={toggleTouchHints}
+                >
+                  HINTS: {touchHintsOn ? 'ON' : 'OFF'}
+                </button>
+                <button
+                  type="button"
                   className="dock-btn ghost"
                   onClick={() => openAdvancedLibrary(gallerySource)}
                 >
@@ -7613,30 +7650,64 @@ export function App() {
             </div>
           )}
 
-          {/* One-time dismissible touch guide for players without a hardware console */}
+          {/* Contextual Touch Coach for handheld/touch players (auto-hides in 45° GLASS; toggleable ON/OFF) */}
           {mirrorMode === 'none' &&
-            !touchHintDismissed &&
+            touchHintsOn &&
             !cardSheetOpen &&
             !lifePadOpen &&
             !toolsPopoverOpen &&
+            !touchGuideOpen &&
             !duel.pendingReaction &&
             !duel.activePrompt &&
-            !clashTargetId && (
-              <div className="handheld-gesture-hint" role="note">
-                <span>
-                  {game.cardSource.type === 'playing-cards'
-                    ? 'SWIPE ↑ DRAW · TAP CARD FLIP · HOLD FOR MATCH MENU'
-                    : 'SWIPE ↑ HAND · TAP CARD FLIP · HOLD CARD OR VOID FOR MENU'}
-                </span>
-                <button
-                  type="button"
-                  aria-label="Dismiss touch gesture hint"
-                  onClick={dismissTouchHint}
-                >
-                  ×
-                </button>
-              </div>
-            )}
+            !clashTargetId && (() => {
+              const isMyTurn = duel.turn === player;
+              let coachTip = '';
+              if (!isMyTurn) {
+                coachTip = 'OPPONENT TURN · SWIPE ↔ TO INSPECT CARDS';
+              } else if (cardFlipped) {
+                coachTip = 'DRAG ↑↓ TO SCROLL · TAP CARD TO FLIP BACK';
+              } else if (seatDisplay.viewingOpponent) {
+                coachTip = 'HOLD OPP CARD TO TARGET ATK · SWIPE ↔ TO RETURN';
+              } else if (game.cardSource.type === 'playing-cards') {
+                coachTip = stageActiveCard
+                  ? 'SWIPE ↑ DRAW · TAP FLIP · HOLD VOID OR ⋯ FOR STAND / MENU'
+                  : 'SWIPE ↑ OR TAP CENTER TO DRAW · HOLD VOID OR ⋯ FOR MENU';
+              } else if (!stageActiveCard) {
+                coachTip = 'SWIPE ↑ OR TAP CENTER TO OPEN HAND & PLAY A CARD';
+              } else if ((duel.turnNumber ?? 1) <= 1) {
+                coachTip = 'TAP CARD FLIP · HOLD CARD FOR DEF/SET · HOLD VOID OR ⋯ TO END TURN';
+              } else {
+                coachTip = 'HOLD CARD TO ATTACK · SWIPE ↑ HAND · HOLD VOID OR ⋯ TO END TURN';
+              }
+              return (
+                <div className="handheld-gesture-hint" role="note">
+                  <span>{coachTip}</span>
+                  <button
+                    type="button"
+                    aria-label="How to play touch guide"
+                    title="Open How to Play gesture guide"
+                    onClick={() => {
+                      playKeyClick();
+                      setTouchGuideOpen(true);
+                    }}
+                  >
+                    ?
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Turn off touch hints"
+                    title="Turn off hints (re-enable anytime in Match Menu or Settings)"
+                    onClick={() => {
+                      playKeyClick();
+                      setTouchHintsEnabled(false);
+                      flashHoloCallout('HINTS OFF · RE-ENABLE IN MENU', '#A8A296', 1400);
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })()}
 
           {/* Hold-on-Card Action Sheet */}
           {cardSheetOpen && stageActiveCard && (
@@ -8366,6 +8437,24 @@ export function App() {
                   </button>
                   <button
                     type="button"
+                    className={touchHintsOn ? 'dock-btn active' : 'dock-btn'}
+                    onClick={toggleTouchHints}
+                  >
+                    HINTS: {touchHintsOn ? 'ON' : 'OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    className="dock-btn"
+                    onClick={() => {
+                      playKeyClick();
+                      setToolsPopoverOpen(false);
+                      setTouchGuideOpen(true);
+                    }}
+                  >
+                    HOW TO PLAY
+                  </button>
+                  <button
+                    type="button"
                     className="dock-btn ghost"
                     onClick={() => {
                       playKeyClick();
@@ -8661,12 +8750,21 @@ export function App() {
             )}
           </div>
 
-          {/* Whisper-quiet pure-text gesture caption (no box or border) */}
-          {!handCardMenuOpen && !handDeckMenuOpen && !deckSearchOpen && virtualHand.length > 0 && (
-            <p className="virtual-hand-whisper" aria-hidden="true">
-              SWIPE CARD ↑ TO PLAY · TAP TO FLIP · HOLD CARD FOR OPTIONS · TAP OUTSIDE TO CLOSE
-            </p>
-          )}
+          {/* Contextual pure-text gesture caption inside Virtual Hand (respects Touch Hints setting) */}
+          {mirrorMode === 'none' &&
+            touchHintsOn &&
+            !handCardMenuOpen &&
+            !handDeckMenuOpen &&
+            !deckSearchOpen &&
+            virtualHand.length > 0 && (
+              <p className="virtual-hand-whisper" aria-hidden="true">
+                {selectedHandIdx === null
+                  ? 'TAP A CARD TO RAISE IT · TAP OUTSIDE TO RETURN TO DUEL'
+                  : handCardFlipped
+                    ? 'TAP TO FLIP BACK · SWIPE CARD ↑ TO PLAY · HOLD FOR SET / GY'
+                    : 'SWIPE CARD ↑ TO PLAY · TAP AGAIN TO FLIP · HOLD FOR SET / GY'}
+              </p>
+            )}
 
           {/* Hold-on-Card Sheet inside Virtual Hand */}
           {handCardMenuOpen && selectedHandCard && selectedHandIdx !== null && (
@@ -8941,6 +9039,64 @@ export function App() {
             </section>
           )}
         </aside>
+      )}
+
+      {/* Quick Scannable Touch Controls Guide (opened from ? on coach pill or HOW TO PLAY in menu) */}
+      {touchGuideOpen && (
+        <section
+          className={`handheld-popover touch-guide-sheet ${mirrorClass}`}
+          aria-label="How to play touch controls"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="handheld-popover-head">
+            <strong className="handheld-popover-title">HOW TO PLAY (TOUCH)</strong>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Close touch guide"
+              onClick={() => setTouchGuideOpen(false)}
+            >
+              ×
+            </button>
+          </div>
+          <div className="touch-guide-grid">
+            <div className="touch-guide-row">
+              <span className="touch-guide-key">SWIPE ↑</span>
+              <span>Open your Hand (and swipe a hand card ↑ to Summon / Play it)</span>
+            </div>
+            <div className="touch-guide-row">
+              <span className="touch-guide-key">TAP CARD</span>
+              <span>Flip 3D card to read stats &amp; effects · Tap side cards to focus</span>
+            </div>
+            <div className="touch-guide-row">
+              <span className="touch-guide-key">HOLD CARD</span>
+              <span>Attack, Defense / Tap, Flip Up, Energy, or Send to Graveyard</span>
+            </div>
+            <div className="touch-guide-row">
+              <span className="touch-guide-key">HOLD VOID / ⋯</span>
+              <span>End Turn, Phases, Life Pad, Bot Difficulty, Decks &amp; Invite QR</span>
+            </div>
+          </div>
+          <div className="gallery-menu-footer" style={{ marginTop: 12 }}>
+            <button
+              type="button"
+              className={touchHintsOn ? 'dock-btn active' : 'dock-btn'}
+              onClick={toggleTouchHints}
+            >
+              BOTTOM HINTS: {touchHintsOn ? 'ON' : 'OFF'}
+            </button>
+            <button
+              type="button"
+              className="dock-btn primary"
+              onClick={() => {
+                playKeyClick();
+                setTouchGuideOpen(false);
+              }}
+            >
+              GOT IT
+            </button>
+          </div>
+        </section>
       )}
 
       {pairingDialogEl}
