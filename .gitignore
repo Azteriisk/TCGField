@@ -17,6 +17,10 @@ cad/exports/
 cad/renders/textures/loop/
 cad/renders/textures/parallax/
 
+# Firmware local secrets & PlatformIO build cache
+firmware/include/secrets.h
+firmware/.pio/
+
 # OS / Editor / Environment
 .DS_Store
 Thumbs.db

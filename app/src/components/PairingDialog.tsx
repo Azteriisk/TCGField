@@ -68,6 +68,113 @@ export function PairingDialog({
   const [copiedJoin, setCopiedJoin] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
 
+  // Browser Web Serial ESP32-S3 Wi-Fi & Room setup
+  const [espSsid, setEspSsid] = useState('');
+  const [espPass, setEspPass] = useState('');
+  const [espBusy, setEspBusy] = useState(false);
+  const [espStatus, setEspStatus] = useState('');
+  const webSerialSupported = typeof navigator !== 'undefined' && 'serial' in navigator;
+
+  const sendEsp32UsbCommands = async (commands: string[]) => {
+    const serialApi = (
+      navigator as unknown as {
+        serial?: {
+          requestPort: () => Promise<{
+            open: (opts: { baudRate: number }) => Promise<void>;
+            close: () => Promise<void>;
+            writable: WritableStream<Uint8Array> | null;
+            readable: ReadableStream<Uint8Array> | null;
+          }>;
+        };
+      }
+    ).serial;
+    if (!serialApi) {
+      setEspStatus('Web Serial requires Chrome or Edge on desktop.');
+      return;
+    }
+    setEspBusy(true);
+    setEspStatus('Select your ESP32-S3 serial port (UART / CH343 / CP210x)…');
+    let port: Awaited<ReturnType<typeof serialApi.requestPort>> | null = null;
+    try {
+      port = await serialApi.requestPort();
+      await port.open({ baudRate: 115200 });
+      const writer = port.writable?.getWriter();
+      const encoder = new TextEncoder();
+      if (writer) {
+        try {
+          for (const cmd of commands) {
+            await writer.write(encoder.encode(`${cmd}\n`));
+            await new Promise((r) => window.setTimeout(r, 220));
+          }
+        } finally {
+          writer.releaseLock();
+        }
+      }
+      // Read reply lines briefly (~2.2s)
+      let log = '';
+      if (port.readable) {
+        const reader = port.readable.getReader();
+        const decoder = new TextDecoder();
+        const timer = window.setTimeout(() => {
+          void reader.cancel().catch(() => {});
+        }, 2200);
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value) log += decoder.decode(value, { stream: true });
+          }
+        } catch {
+          // cancelled after timeout
+        } finally {
+          window.clearTimeout(timer);
+          reader.releaseLock();
+        }
+      }
+      const lines = log
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const statusLine = lines.find((l) => l.startsWith('[STATUS]')) ?? lines[lines.length - 1];
+      setEspStatus(statusLine || 'Sent to ESP32-S3! Watch the onboard RGB LED turn emerald.');
+      setEspPass('');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'USB serial setup cancelled.';
+      setEspStatus(msg);
+    } finally {
+      if (port) {
+        try {
+          await port.close();
+        } catch {
+          // ignore close error
+        }
+      }
+      setEspBusy(false);
+    }
+  };
+
+  const handleSaveEsp32Wifi = async () => {
+    let host = '192.168.1.50';
+    let portNum = '8787';
+    try {
+      const parsed = new URL(wsUrl.trim());
+      host = parsed.hostname || host;
+      portNum = parsed.port || portNum;
+    } catch {
+      const cleaned = wsUrl.trim().replace(/^wss?:\/\//i, '').split('/')[0];
+      const [h, p] = cleaned.split(':');
+      if (h) host = h;
+      if (p) portNum = p;
+    }
+    const cmds: string[] = [];
+    if (espSsid.trim()) {
+      cmds.push(`SET_WIFI ${espSsid.trim()}|${espPass}`);
+    }
+    cmds.push(`SET_WS ${host} ${portNum} ${roomCode.trim().toUpperCase() || 'DUEL-4821'}`);
+    cmds.push('STATUS');
+    await sendEsp32UsbCommands(cmds);
+  };
+
   // Auto-switch to Join with prefilled offer token when opening a shared invite link
   useEffect(() => {
     if (open && initialOfferToken.trim()) {
@@ -601,6 +708,75 @@ export function PairingDialog({
           <button type="button" className="btn btn-primary" onClick={onConnectWs}>
             Connect WebSocket
           </button>
+
+          <details className="fx-details">
+            <summary className="fx-summary">Configure ESP32-S3 Wi-Fi &amp; Room (USB)</summary>
+            <div className="fx-body stack">
+              <p className="muted-note">
+                Three ways to set or update Wi-Fi: (1) right here over USB in Chrome/Edge, (2) phone-only via{' '}
+                <strong>TCGField-Setup</strong> AP (hold <code>BOOT</code> 3s) or <code>http://&lt;ESP32_IP&gt;/</code>,
+                or (3) <code>python firmware/setup_console.py</code>.
+              </p>
+              <label className="stack">
+                <span className="label">2.4 GHz Wi-Fi SSID</span>
+                <input
+                  type="text"
+                  className="text-input"
+                  value={espSsid}
+                  onChange={(e) => setEspSsid(e.target.value)}
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder="Leave blank to keep saved Wi-Fi"
+                />
+              </label>
+              <label className="stack">
+                <span className="label">Wi-Fi Password</span>
+                <input
+                  type="password"
+                  className="text-input"
+                  value={espPass}
+                  onChange={(e) => setEspPass(e.target.value)}
+                  autoComplete="new-password"
+                  placeholder="Stored only in ESP32 NVS flash"
+                />
+              </label>
+              <div className="row-gap wrap">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={!webSerialSupported || espBusy}
+                  onClick={() => void handleSaveEsp32Wifi()}
+                >
+                  {espBusy ? 'Sending…' : 'Save Wi-Fi & Room to ESP32 (USB)'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={!webSerialSupported || espBusy}
+                  onClick={() => void sendEsp32UsbCommands(['WIFI_PORTAL', 'STATUS'])}
+                >
+                  Open Setup Wi-Fi AP
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={!webSerialSupported || espBusy}
+                  onClick={() => void sendEsp32UsbCommands(['RESET_WIFI', 'STATUS'])}
+                >
+                  Reset Wi-Fi
+                </button>
+              </div>
+              {!webSerialSupported && (
+                <p className="muted-note">
+                  Web Serial isn&apos;t supported in this browser — use Chrome/Edge, the{' '}
+                  <strong>TCGField-Setup</strong> Wi-Fi portal, or <code>setup_console.py</code>.
+                </p>
+              )}
+              {espStatus && <p className="muted-note">{espStatus}</p>}
+            </div>
+          </details>
+
           {joinQrDataUrl && (
             <div className="dialog-section stack">
               <div className="row-between">

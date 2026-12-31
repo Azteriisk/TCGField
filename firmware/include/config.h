@@ -11,15 +11,33 @@
  */
 
 // ---------------------------------------------------------------------------
-// Network & Room Defaults (override via local secrets header if desired)
+// Network & Room Defaults (override via gitignored secrets.h OR USB Serial SET_WIFI/SET_WS)
 // ---------------------------------------------------------------------------
+#if __has_include("secrets.h")
+#include "secrets.h"
+#endif
+
+#ifndef TCGFIELD_WIFI_SSID
 #define TCGFIELD_WIFI_SSID      "YOUR_WIFI_SSID"
+#endif
+#ifndef TCGFIELD_WIFI_PASSWORD
 #define TCGFIELD_WIFI_PASSWORD  "YOUR_WIFI_PASSWORD"
+#endif
+#ifndef TCGFIELD_WS_HOST
 #define TCGFIELD_WS_HOST        "192.168.1.50"
+#endif
+#ifndef TCGFIELD_WS_PORT
 #define TCGFIELD_WS_PORT        8787
+#endif
+#ifndef TCGFIELD_WS_PATH
 #define TCGFIELD_WS_PATH        "/ws"
+#endif
+#ifndef TCGFIELD_ROOM_CODE
 #define TCGFIELD_ROOM_CODE      "DUEL-4821"
+#endif
+#ifndef TCGFIELD_CLIENT_ID
 #define TCGFIELD_CLIENT_ID      "esp32-pad"
+#endif
 
 // ---------------------------------------------------------------------------
 // Dual Hardware I2C — PN532 V3 NFC Readers (DIP switches set to I2C mode!)

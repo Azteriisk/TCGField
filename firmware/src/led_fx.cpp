@@ -4,9 +4,11 @@
 #include "../include/config.h"
 
 static CRGB gLeds[LED_TOTAL_COUNT];
+static CRGB gOnboardLed[1];
 
 void LedFxController::begin() {
   FastLED.addLeds<WS2812B, PIN_WS2812_DATA, GRB>(gLeds, LED_TOTAL_COUNT);
+  FastLED.addLeds<WS2812B, 48, GRB>(gOnboardLed, 1);
   FastLED.setBrightness(LED_BRIGHTNESS_CAP);
   FastLED.setMaxPowerInVoltsAndMilliamps(5, LED_MAX_MILLIAMPS);
   FastLED.clear(true);
@@ -93,5 +95,6 @@ void LedFxController::update(uint32_t nowMs) {
     }
   }
 
+  gOnboardLed[0] = gLeds[0];
   FastLED.show();
 }

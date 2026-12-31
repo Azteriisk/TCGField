@@ -1626,10 +1626,16 @@ export function App() {
       window.removeEventListener('tcgfield:summon-card', onExternalSummon);
       window.removeEventListener('tcgfield:reset-demo', onExternalReset);
       window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [view]);
+
+  // Disconnect transport & parallax strictly on true app unmount (never on lobby <-> arena switch!)
+  useEffect(() => {
+    return () => {
       transportRef.current?.disconnect();
       parallaxRef.current?.stop();
     };
-  }, [view]);
+  }, []);
 
   const activeMyFieldCard = useMemo(
     () =>
