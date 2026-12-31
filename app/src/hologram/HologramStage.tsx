@@ -1559,18 +1559,14 @@ export function HologramStage({
       alpha: false,
       powerPreference: 'high-performance',
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setClearColor(0x000000, 1);
-    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    renderer.domElement.style.display = 'block';
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(
-      42,
-      Math.max(1, container.clientWidth) / Math.max(1, container.clientHeight),
-      0.1,
-      100,
-    );
+    const camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.1, 100);
 
     scene.add(new THREE.AmbientLight(0xffffff, 0.72));
     const keyLight = new THREE.DirectionalLight(0xfff4e0, 1.5);
@@ -2661,15 +2657,62 @@ export function HologramStage({
       if (ev.kind !== 'scan') playModelClip(ev.kind, true);
     };
 
-    const onResize = () => {
+    let lastW = 0;
+    let lastH = 0;
+    let lastDpr = 0;
+    const syncViewportSize = (force = false) => {
       if (!container) return;
-      const w = Math.max(1, container.clientWidth);
-      const h = Math.max(1, container.clientHeight);
+      const rect = container.getBoundingClientRect();
+      const w = Math.max(1, Math.round(rect.width || container.clientWidth));
+      const h = Math.max(1, Math.round(rect.height || container.clientHeight));
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (!force && w === lastW && h === lastH && dpr === lastDpr) return;
+      lastW = w;
+      lastH = h;
+      lastDpr = dpr;
+      renderer.setPixelRatio(dpr);
+      renderer.setSize(w, h, false);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
+      applyCameraSide(stateRef.current.player, stateRef.current.headOffset);
+    };
+    syncViewportSize(true);
+
+    const orientTimers: number[] = [];
+    const onResize = () => syncViewportSize(true);
+    const onOrientationChange = () => {
+      syncViewportSize(true);
+      orientTimers.push(window.setTimeout(() => syncViewportSize(true), 120));
+      orientTimers.push(window.setTimeout(() => syncViewportSize(true), 350));
     };
     window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onOrientationChange);
+    window.visualViewport?.addEventListener('resize', onResize);
+    screen.orientation?.addEventListener?.('change', onOrientationChange);
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => syncViewportSize(false))
+        : null;
+    resizeObserver?.observe(container);
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+    };
+    const onContextRestored = () => {
+      syncViewportSize(true);
+      updateCardVisualRef.current?.(
+        stateRef.current.activeCard,
+        stateRef.current.game,
+        stateRef.current.faceDown,
+        stateRef.current.scopeTintHex,
+      );
+      if (stateRef.current.menuVisual) {
+        updateMenuVisualRef.current?.(stateRef.current.menuVisual);
+      }
+      updateHudVisualRef.current?.(stateRef.current.hudData);
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
 
     const resetTransientVfx = () => {
       vortexMat.uniforms.uOpacity.value = 0;
@@ -2693,6 +2736,7 @@ export function HologramStage({
     const animate = (now: number) => {
       rafId = requestAnimationFrame(animate);
       if (document.hidden) return;
+      syncViewportSize(false);
       const dt = Math.min(0.05, (now - prev) / 1000);
       prev = now;
       const t = now * 0.001;
@@ -3088,6 +3132,13 @@ export function HologramStage({
       cancelAnimationFrame(rafId);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onOrientationChange);
+      window.visualViewport?.removeEventListener('resize', onResize);
+      screen.orientation?.removeEventListener?.('change', onOrientationChange);
+      resizeObserver?.disconnect();
+      for (const id of orientTimers) window.clearTimeout(id);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       clearLoadedModel();
       currentCardTex.dispose();
       currentBackTex.dispose();

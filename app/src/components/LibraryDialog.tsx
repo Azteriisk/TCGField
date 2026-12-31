@@ -8,6 +8,8 @@ interface LibraryDialogProps {
   onClose: () => void;
   activeGameId: string;
   activeDeckId?: string | null;
+  initialSubTab?: 'collection' | 'catalog' | 'decks';
+  initialCatalogGameId?: string | null;
   playingCardTheme?: PlayingCardTheme;
   onPlayingCardThemeChange?: (next: PlayingCardTheme) => void;
   canSyncPeer: boolean;
@@ -27,6 +29,8 @@ export function LibraryDialog({
   onClose,
   activeGameId,
   activeDeckId,
+  initialSubTab = 'catalog',
+  initialCatalogGameId = null,
   playingCardTheme,
   onPlayingCardThemeChange,
   canSyncPeer,
@@ -100,6 +104,8 @@ export function LibraryDialog({
         visible={open}
         activeGameId={activeGameId}
         activeDeckId={activeDeckId}
+        initialSubTab={initialSubTab}
+        initialCatalogGameId={initialCatalogGameId}
         playingCardTheme={playingCardTheme}
         onPlayingCardThemeChange={onPlayingCardThemeChange}
         canSyncPeer={canSyncPeer}

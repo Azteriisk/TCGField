@@ -234,15 +234,17 @@ export function LibraryWorkspace({
   const catalogAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    setSubTab(initialSubTab);
-  }, [initialSubTab]);
+    if (visible) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab, visible]);
 
   useEffect(() => {
-    if (initialCatalogGameId) {
+    if (visible && initialCatalogGameId) {
       setCatalogGameId(initialCatalogGameId);
       setCatalogFilters(createDefaultCatalogFilters(getGameById(initialCatalogGameId).cardSource.type));
     }
-  }, [initialCatalogGameId]);
+  }, [initialCatalogGameId, visible]);
 
   useEffect(() => {
     if (activeDeckId) setBuilderDeckId(activeDeckId);
@@ -1204,8 +1206,7 @@ export function LibraryWorkspace({
       {/* ===================== TAB 1: MY COLLECTION ===================== */}
       <div role="tabpanel" aria-labelledby="lib-tab-collection" hidden={subTab !== 'collection'}>
         <div className="stack" style={{ gap: 12 }}>
-          {mode === 'page' && (
-            <details className="fx-details nfc-station-drawer" open>
+          <details className="fx-details nfc-station-drawer" open={mode === 'page'}>
               <summary className="fx-summary">NFC Tag Station (Read, Search &amp; Batch-Assign Deck)</summary>
               <form className="fx-body stack" onSubmit={(e) => void handleStationAssign(e)}>
                 <div className="row-between wrap">
@@ -1293,10 +1294,8 @@ export function LibraryWorkspace({
                 </div>
               </form>
             </details>
-          )}
 
-          {mode === 'page' && (
-            <details className="fx-details nfc-station-drawer">
+          <details className="fx-details nfc-station-drawer">
               <summary className="fx-summary">Decklist Import (.ydk / Text) &amp; Rapid NFC Sweep</summary>
               <div className="fx-body stack">
                 <form className="stack" onSubmit={(e) => void handleImportDecklist(e)}>
@@ -1383,10 +1382,8 @@ export function LibraryWorkspace({
                 </div>
               </div>
             </details>
-          )}
 
-          {mode === 'page' && (
-            <details className="fx-details quick-add-drawer">
+          <details className="fx-details quick-add-drawer">
               <summary className="fx-summary">+ New Custom Card (Pre-Build &amp; Bind NFC Outside Holder)</summary>
               <form className="fx-body stack" onSubmit={(e) => void handleQuickAddCustom(e)}>
                 <div className="row-gap wrap">
@@ -1455,7 +1452,6 @@ export function LibraryWorkspace({
                 </div>
               </form>
             </details>
-          )}
 
           <div className="stack">
             <div className="segmented">
