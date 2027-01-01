@@ -8,15 +8,20 @@ export interface CatalogFilters {
   ygoAttribute?: string;
   ygoRace?: string;
   ygoLevel?: string;
+  ygoArchetype?: string;
   // Magic: The Gathering
   mtgColors?: string[];
+  mtgColorIdentity?: string[];
+  mtgCommanderOnly?: boolean;
   mtgType?: string;
   mtgRarity?: string;
   mtgCmc?: string;
+  mtgSet?: string;
   // Pokémon TCG
   pkmnSupertype?: string;
   pkmnType?: string;
   pkmnSubtype?: string;
+  pkmnSet?: string;
   // Standard Playing Cards
   pcSuit?: string;
 }
@@ -42,6 +47,7 @@ export function buildYgoCatalogUrl(
   if (filters.ygoAttribute) url.searchParams.set('attribute', filters.ygoAttribute);
   if (filters.ygoRace) url.searchParams.set('race', filters.ygoRace);
   if (filters.ygoLevel) url.searchParams.set('level', filters.ygoLevel);
+  if (filters.ygoArchetype) url.searchParams.set('archetype', filters.ygoArchetype);
   if (filters.sort && filters.sort !== 'name') url.searchParams.set('sort', filters.sort);
   else url.searchParams.set('sort', 'name');
 
@@ -52,11 +58,17 @@ export function buildScryfallQuery(filters: CatalogFilters): string {
   const parts: string[] = [];
   const q = filters.query.trim();
   if (q) parts.push(q);
+  if (filters.mtgCommanderOnly) parts.push('is:commander');
   if (filters.mtgColors && filters.mtgColors.length > 0) {
     const colorLetters = filters.mtgColors.join('').toLowerCase();
     parts.push(`c:${colorLetters}`);
   }
+  if (filters.mtgColorIdentity && filters.mtgColorIdentity.length > 0) {
+    const idLetters = filters.mtgColorIdentity.join('').toLowerCase();
+    parts.push(`id<=${idLetters}`);
+  }
   if (filters.mtgType) parts.push(`t:${filters.mtgType.toLowerCase()}`);
+  if (filters.mtgSet) parts.push(`e:${filters.mtgSet.toLowerCase()}`);
   if (filters.mtgRarity) parts.push(`r:${filters.mtgRarity.toLowerCase()}`);
   if (filters.mtgCmc) parts.push(`cmc${filters.mtgCmc}`);
   if (parts.length === 0) parts.push('game:paper');
@@ -123,6 +135,9 @@ export function buildTcgdexCatalogUrl(
 
   if (filters.pkmnType && category !== 'Trainer' && category !== 'Energy') {
     url.searchParams.set('types', filters.pkmnType);
+  }
+  if (filters.pkmnSet) {
+    url.searchParams.set('set.id', filters.pkmnSet);
   }
 
   if (filters.sort === 'name') {

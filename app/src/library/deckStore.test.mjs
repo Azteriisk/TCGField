@@ -18,6 +18,12 @@ import {
   buildYgoCatalogUrl,
 } from '../games/catalogQuery.ts';
 import {
+  buildGuidedSteps,
+  createAutoFillEntries,
+  getGuidedFormats,
+  getGuidedThemeChoices,
+} from './guidedDeck.ts';
+import {
   STARTER_PRECON_DECKS,
   validateVirtualDeck,
 } from './starterDecks.ts';
@@ -353,4 +359,37 @@ test('buildTcgdexCatalogUrl maps filters, stage, sort, and pagination cleanly', 
   assert.equal(url.searchParams.get('sort:order'), 'DESC');
   assert.equal(url.searchParams.get('pagination:page'), '2');
   assert.equal(url.searchParams.get('pagination:itemsPerPage'), '24');
+});
+
+test('guidedDeck generates game-native steps, Basic Land/Energy auto-fill, and collection queries', () => {
+  const mtgCmdSteps = buildGuidedSteps('mtg', 'commander-100', ['R', 'U']);
+  assert.equal(mtgCmdSteps.length, 4);
+  assert.equal(mtgCmdSteps[0].id, 'commander');
+  assert.equal(mtgCmdSteps[1].id, 'lands');
+  assert.equal(mtgCmdSteps[1].targetCount, 37);
+
+  const landQuery = buildScryfallQuery(mtgCmdSteps[1].filters);
+  assert.match(landQuery, /id<=ru/);
+  assert.match(landQuery, /t:land/);
+
+  const autoLands = createAutoFillEntries('mtg-lands', ['R', 'U'], 24);
+  assert.equal(autoLands.length, 2);
+  assert.equal(autoLands[0].count + autoLands[1].count, 24);
+  assert.equal(autoLands[0].name, 'Mountain');
+  assert.equal(autoLands[1].name, 'Island');
+
+  const pkmnEnergy = createAutoFillEntries('pkmn-energy', ['Water'], 12);
+  assert.equal(pkmnEnergy[0].name, 'Water Energy');
+  assert.equal(pkmnEnergy[0].count, 12);
+
+  assert.ok(getGuidedFormats('yugioh').length === 2);
+  assert.ok(getGuidedThemeChoices('mtg').options.length === 5);
+
+  const ygoColUrl = new URL(buildYgoCatalogUrl('', { query: '', sort: 'name', ygoArchetype: 'Blue-Eyes' }, 1, 24));
+  assert.equal(ygoColUrl.searchParams.get('archetype'), 'Blue-Eyes');
+
+  const pkmnSetUrl = new URL(buildTcgdexCatalogUrl({ query: '', sort: 'name', pkmnSet: 'sv03.5' }, 1, 24));
+  assert.equal(pkmnSetUrl.searchParams.get('set.id'), 'sv03.5');
+
+  assert.match(buildScryfallQuery({ query: '', sort: 'edhrec', mtgSet: 'blb' }), /e:blb/);
 });

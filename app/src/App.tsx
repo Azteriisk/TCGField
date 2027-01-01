@@ -29,15 +29,18 @@ import { captureBurstScan, type ScanFrameAnalysis } from './scanner/cardScanner'
 import { StatsView } from './components/StatsView';
 import { lookupCard } from './games/adapters';
 import {
+  MTG_COLLECTIONS,
   MTG_COLORS,
   MTG_SORTS,
   MTG_TYPES,
   PC_SUITS,
+  PKMN_COLLECTIONS,
   PKMN_SORTS,
   PKMN_SUBTYPES,
   PKMN_SUPERTYPES,
   PKMN_TYPES,
   YGO_ATTRIBUTES,
+  YGO_COLLECTIONS,
   YGO_SORTS,
   YGO_TYPES,
   createDefaultCatalogFilters,
@@ -64,6 +67,7 @@ import {
   type HoloHudData,
   type HoloMenuVisual,
   type HudParallaxMode,
+  type StageHitResult,
 } from './hologram/HologramStage';
 import {
   bindOrRemapNfcUid,
@@ -80,6 +84,7 @@ import {
   createVirtualDeck,
   dealVirtualDeckOpening,
   defaultMaxCopiesForGame,
+  deleteVirtualDeck,
   findOwnedLibraryCard,
   listVirtualDecks,
   saveVirtualDeck,
@@ -87,6 +92,12 @@ import {
   toVirtualDeckEntry,
   upsertDeckEntryCount,
 } from './library/deckStore';
+import {
+  buildGuidedSteps,
+  createAutoFillEntries,
+  getGuidedFormats,
+  getGuidedThemeChoices,
+} from './library/guidedDeck';
 import {
   getStarterDeckById,
   getStarterDecksForGame,
@@ -346,6 +357,27 @@ export function App() {
   const duelHoldTimerRef = useRef<number | null>(null);
   const duelHoldFiredRef = useRef(false);
   const fieldHitTestRef = useRef<((clientX: number, clientY: number) => string | null) | null>(null);
+  const stageHitTestRef = useRef<((clientX: number, clientY: number) => StageHitResult) | null>(null);
+  const [isPortrait, setIsPortrait] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? window.innerHeight > window.innerWidth && window.innerWidth < 900
+      : false,
+  );
+  const [portraitDismissed, setPortraitDismissed] = useState(false);
+  useEffect(() => {
+    const syncOrientation = () => {
+      const portrait = window.innerHeight > window.innerWidth && window.innerWidth < 900;
+      setIsPortrait(portrait);
+      if (!portrait) setPortraitDismissed(false);
+    };
+    syncOrientation();
+    window.addEventListener('resize', syncOrientation);
+    window.addEventListener('orientationchange', syncOrientation);
+    return () => {
+      window.removeEventListener('resize', syncOrientation);
+      window.removeEventListener('orientationchange', syncOrientation);
+    };
+  }, []);
   const arenaLastTapRef = useRef<{ x: number; y: number; t: number } | null>(null);
   const singleTapTimerRef = useRef<number | null>(null);
   const arenaScrollDragRef = useRef<{ lastY: number; moved: boolean } | null>(null);
@@ -541,6 +573,21 @@ export function App() {
     });
   }, []);
   const [galleryDeckId, setGalleryDeckId] = useState<string>('');
+  const [deckNameDraft, setDeckNameDraft] = useState<string>('');
+  const [creatingDeckOpen, setCreatingDeckOpen] = useState<boolean>(false);
+  const [newDeckNameDraft, setNewDeckNameDraft] = useState<string>('');
+  const [collectionNfcOnly, setCollectionNfcOnly] = useState<boolean>(false);
+  const [guidedSetupOpen, setGuidedSetupOpen] = useState<boolean>(false);
+  const [guidedDeckName, setGuidedDeckName] = useState<string>('');
+  const [guidedFormatId, setGuidedFormatId] = useState<string>('');
+  const [guidedThemes, setGuidedThemes] = useState<string[]>([]);
+  const [guidedSession, setGuidedSession] = useState<{
+    deckId: string;
+    gameId: string;
+    formatId: string;
+    themes: string[];
+    stepIdx: number;
+  } | null>(null);
   const galleryReturnScreenRef = useRef<HoloScreen>('start-menu');
   const galleryMotionRef = useRef<HoloGalleryMotion>({
     pos: 0,
@@ -3323,6 +3370,7 @@ export function App() {
     if (gallerySource === 'collection') {
       return libraryCards
         .filter((c) => c.gameId === game.id)
+        .filter((c) => !collectionNfcOnly || c.nfcUids.length > 0)
         .filter(
           (c) =>
             !q ||
@@ -3606,15 +3654,170 @@ export function App() {
     });
   }, []);
 
+  const collectionCountsByGame = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const c of libraryCards) {
+      counts[c.gameId] = (counts[c.gameId] ?? 0) + 1;
+    }
+    return counts;
+  }, [libraryCards]);
+
+  useEffect(() => {
+    setDeckNameDraft(activeGalleryDeck?.name ?? '');
+  }, [activeGalleryDeck?.id, activeGalleryDeck?.name]);
+
+  const guidedSteps = useMemo(
+    () =>
+      guidedSession && guidedSession.gameId === game.id
+        ? buildGuidedSteps(guidedSession.gameId, guidedSession.formatId, guidedSession.themes)
+        : [],
+    [game.id, guidedSession],
+  );
+  const activeGuidedStep =
+    guidedSession && guidedSteps.length > 0
+      ? guidedSteps[Math.max(0, Math.min(guidedSteps.length - 1, guidedSession.stepIdx))]
+      : null;
+  const guidedDeckObj = useMemo(
+    () =>
+      guidedSession
+        ? (virtualDecks.find((d) => d.id === guidedSession.deckId) ?? null)
+        : null,
+    [guidedSession, virtualDecks],
+  );
+
+  const handleRenameActiveDeck = useCallback(
+    async (rawName: string) => {
+      const trimmed = rawName.trim();
+      if (!trimmed || !activeGalleryDeck) return;
+      playKeyClick();
+      const isCustom = virtualDecks.some((d) => d.id === activeGalleryDeck.id);
+      if (isCustom) {
+        const saved = await saveVirtualDeck({ ...activeGalleryDeck, name: trimmed });
+        await refreshVirtualDecks();
+        setGalleryDeckId(saved.id);
+        setActiveDeckId(saved.id);
+        flashHoloCallout(`RENAMED: ${trimmed.slice(0, 18).toUpperCase()}`, '#A855F7', 1100);
+      } else {
+        // Fork built-in starter deck under the user's chosen name
+        const created = await createVirtualDeck(game.id, trimmed, activeGalleryDeck.description);
+        const saved = await saveVirtualDeck({
+          ...created,
+          entries: activeGalleryDeck.entries.map((e) => ({ ...e, stats: { ...e.stats } })),
+        });
+        await refreshVirtualDecks();
+        setGalleryDeckId(saved.id);
+        setActiveDeckId(saved.id);
+        flashHoloCallout(`SAVED AS: ${trimmed.slice(0, 18).toUpperCase()}`, '#2FC27B', 1150);
+      }
+    },
+    [activeGalleryDeck, flashHoloCallout, game.id, refreshVirtualDecks, virtualDecks],
+  );
+
+  const handleCreateNamedDeck = useCallback(
+    async (rawName: string) => {
+      const trimmed = rawName.trim() || `${game.name} Deck ${decksForSelectedGame.length + 1}`;
+      playKeyClick();
+      const created = await createVirtualDeck(game.id, trimmed);
+      await refreshVirtualDecks();
+      setGalleryDeckId(created.id);
+      setActiveDeckId(created.id);
+      setCreatingDeckOpen(false);
+      setNewDeckNameDraft('');
+      resetGalleryScroll(0);
+      flashHoloCallout(`CREATED: ${trimmed.slice(0, 18).toUpperCase()}`, '#A855F7', 1150);
+      return created;
+    },
+    [decksForSelectedGame.length, flashHoloCallout, game.id, game.name, refreshVirtualDecks, resetGalleryScroll],
+  );
+
+  const openGuidedDeckSetup = useCallback(() => {
+    playKeyClick();
+    const formats = getGuidedFormats(game.id);
+    const themeSpec = getGuidedThemeChoices(game.id);
+    setGuidedFormatId(formats[0]?.id ?? 'standard');
+    setGuidedThemes(themeSpec.options[0] ? [themeSpec.options[0].id] : []);
+    setGuidedDeckName('');
+    setCreatingDeckOpen(false);
+    setGuidedSetupOpen(true);
+  }, [game.id]);
+
+  const startGuidedDeckBuild = useCallback(async () => {
+    const formats = getGuidedFormats(game.id);
+    const fmt = guidedFormatId || formats[0]?.id || 'standard';
+    const themes = guidedThemes;
+    const steps = buildGuidedSteps(game.id, fmt, themes);
+    if (steps.length === 0) return;
+    const defaultName =
+      guidedDeckName.trim() ||
+      `${themes.length > 0 ? themes.join('/') + ' ' : ''}${game.name.split(':')[0]} Deck`;
+    const created = await createVirtualDeck(game.id, defaultName, `Guided ${formats.find((f) => f.id === fmt)?.label ?? 'Deck'}`);
+    await refreshVirtualDecks();
+    setGalleryDeckId(created.id);
+    setActiveDeckId(created.id);
+    setGuidedSession({
+      deckId: created.id,
+      gameId: game.id,
+      formatId: fmt,
+      themes,
+      stepIdx: 0,
+    });
+    setGuidedSetupOpen(false);
+    setGalleryVoidMenuOpen(false);
+    setGallerySource('catalog');
+    setGalleryFilters(steps[0].filters);
+    setGalleryPage(1);
+    resetGalleryScroll(0);
+    setCardFlipped(false);
+    flashHoloCallout(`STEP 1: ${steps[0].title}`, '#2FC27B', 1400);
+  }, [flashHoloCallout, game.id, game.name, guidedDeckName, guidedFormatId, guidedThemes, refreshVirtualDecks, resetGalleryScroll]);
+
+  const goToGuidedStep = useCallback(
+    (nextStepIdx: number) => {
+      if (!guidedSession || guidedSteps.length === 0) return;
+      const clamped = Math.max(0, Math.min(guidedSteps.length - 1, nextStepIdx));
+      const step = guidedSteps[clamped];
+      playKeyClick();
+      setGuidedSession({ ...guidedSession, stepIdx: clamped });
+      setGallerySource('catalog');
+      setGalleryFilters(step.filters);
+      setGalleryPage(1);
+      resetGalleryScroll(0);
+      setCardFlipped(false);
+      flashHoloCallout(`STEP ${clamped + 1}/${guidedSteps.length}: ${step.title}`, '#2FC27B', 1200);
+    },
+    [flashHoloCallout, guidedSession, guidedSteps, resetGalleryScroll],
+  );
+
+  const handleGuidedAutoFill = useCallback(async () => {
+    if (!guidedSession || !activeGuidedStep?.autoFillKind || !guidedDeckObj) return;
+    playKeyClick();
+    const curCount = activeGuidedStep.countMatching(guidedDeckObj.entries);
+    const needed = Math.max(1, activeGuidedStep.targetCount - curCount);
+    const additions = createAutoFillEntries(activeGuidedStep.autoFillKind, guidedSession.themes, needed);
+    let nextEntries = [...guidedDeckObj.entries];
+    for (const add of additions) {
+      nextEntries = upsertDeckEntryCount(nextEntries, add, add.count, 40);
+    }
+    const saved = await saveVirtualDeck({ ...guidedDeckObj, entries: nextEntries });
+    await refreshVirtualDecks();
+    setGalleryDeckId(saved.id);
+    setActiveDeckId(saved.id);
+    flashHoloCallout(
+      `+${needed} ${activeGuidedStep.autoFillKind === 'mtg-lands' ? 'BASIC LANDS' : 'BASIC ENERGY'} ADDED`,
+      '#2FC27B',
+      1300,
+    );
+  }, [activeGuidedStep, flashHoloCallout, guidedDeckObj, guidedSession, refreshVirtualDecks]);
+
   const classifyGalleryHit = useCallback(
     (clientX: number, clientY: number): 'center-card' | 'left-card' | 'right-card' | 'void' => {
       if (galleryItems.length === 0) return 'void';
-      const rx = clientX / Math.max(1, window.innerWidth);
-      const ry = clientY / Math.max(1, window.innerHeight);
-      if (rx >= 0.28 && rx <= 0.72 && ry >= 0.10 && ry <= 0.90) return 'center-card';
-      if (rx >= 0.04 && rx < 0.28 && ry >= 0.16 && ry <= 0.84 && safeGalleryIdx > 0) return 'left-card';
-      if (rx > 0.72 && rx <= 0.96 && ry >= 0.16 && ry <= 0.84 && safeGalleryIdx < galleryItems.length - 1) {
-        return 'right-card';
+      const hit = stageHitTestRef.current?.(clientX, clientY);
+      if (hit) {
+        if (hit.kind === 'gallery-center') return 'center-card';
+        if (hit.kind === 'gallery-left' && safeGalleryIdx > 0) return 'left-card';
+        if (hit.kind === 'gallery-right' && safeGalleryIdx < galleryItems.length - 1) return 'right-card';
+        return 'void';
       }
       return 'void';
     },
@@ -5660,19 +5863,16 @@ export function App() {
           e.preventDefault();
           playKeyClick();
           dismissTouchHint();
-          const hitId = fieldHitTestRef.current?.(e.clientX, e.clientY);
-          if (hitId) {
-            focusFieldCardById(hitId);
+          const hit = stageHitTestRef.current?.(e.clientX, e.clientY) ?? { kind: 'void' as const };
+          if (hit.kind === 'field-card') {
+            focusFieldCardById(hit.instanceId);
             setLifePadOpen(false);
             setToolsPopoverOpen(false);
             setCardSheetOpen(true);
             return;
           }
-          const rx = e.clientX / Math.max(1, window.innerWidth);
-          const ry = e.clientY / Math.max(1, window.innerHeight);
-          const onCard = Boolean(stageActiveCard) && rx >= 0.28 && rx <= 0.72 && ry >= 0.12 && ry <= 0.88;
           setLifePadOpen(false);
-          if (onCard) {
+          if (hit.kind === 'hero-card' && stageActiveCard) {
             setToolsPopoverOpen(false);
             setCardSheetOpen(true);
           } else {
@@ -5691,6 +5891,8 @@ export function App() {
           target?.closest('.floating-hand-pill') ||
           target?.closest('.void-action-pill') ||
           target?.closest('.install-app-pill') ||
+          target?.closest('.guided-step-bar') ||
+          target?.closest('.portrait-rotate-banner') ||
           target?.closest('.handheld-rail') ||
           target?.closest('.handheld-popover') ||
           target?.closest('.handheld-reaction-bar') ||
@@ -5768,13 +5970,15 @@ export function App() {
           window.clearTimeout(duelHoldTimerRef.current);
           duelHoldTimerRef.current = null;
         }
+        const stageHit =
+          holoScreen === 'duel' && !virtualHandOpen
+            ? (stageHitTestRef.current?.(e.clientX, e.clientY) ?? { kind: 'void' as const })
+            : { kind: 'void' as const };
         if (holoScreen === 'duel' && cardFlipped) {
           arenaScrollDragRef.current = { lastY: e.clientY, moved: false };
           duelDragRef.current = null;
         } else {
           arenaScrollDragRef.current = null;
-          const rx = e.clientX / Math.max(1, window.innerWidth);
-          const ry = e.clientY / Math.max(1, window.innerHeight);
           const onHeroCard =
             holoScreen === 'duel' &&
             !virtualHandOpen &&
@@ -5783,14 +5987,18 @@ export function App() {
             !toolsPopoverOpen &&
             !touchGuideOpen &&
             Boolean(stageActiveCard) &&
-            rx >= 0.24 &&
-            rx <= 0.76 &&
-            ry >= 0.12 &&
-            ry <= 0.84;
+            stageHit.kind === 'hero-card';
           duelDragRef.current =
             holoScreen === 'duel' && !virtualHandOpen
               ? { x: e.clientX, y: e.clientY, onHeroCard, active: false }
               : null;
+          if (onHeroCard && e.button === 0) {
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore synthetic pointer capture errors
+            }
+          }
         }
         if (
           holoScreen === 'duel' &&
@@ -5800,8 +6008,6 @@ export function App() {
           !toolsPopoverOpen &&
           !touchGuideOpen
         ) {
-          const cx = e.clientX;
-          const cy = e.clientY;
           duelHoldTimerRef.current = window.setTimeout(() => {
             duelHoldTimerRef.current = null;
             duelHoldFiredRef.current = true;
@@ -5809,19 +6015,15 @@ export function App() {
             setHeroDragUi(null);
             playKeyClick();
             dismissTouchHint();
-            const hitId = fieldHitTestRef.current?.(cx, cy);
-            if (hitId) {
-              focusFieldCardById(hitId);
+            if (stageHit.kind === 'field-card') {
+              focusFieldCardById(stageHit.instanceId);
               setLifePadOpen(false);
               setToolsPopoverOpen(false);
               setCardSheetOpen(true);
               return;
             }
-            const rx = cx / Math.max(1, window.innerWidth);
-            const ry = cy / Math.max(1, window.innerHeight);
-            const onCard = Boolean(stageActiveCard) && rx >= 0.28 && rx <= 0.72 && ry >= 0.12 && ry <= 0.88;
             setLifePadOpen(false);
-            if (onCard) {
+            if (stageHit.kind === 'hero-card' && stageActiveCard) {
               setToolsPopoverOpen(false);
               setCardSheetOpen(true);
             } else {
@@ -5900,15 +6102,16 @@ export function App() {
         ) {
           const dx = e.clientX - dDrag.x;
           const dy = e.clientY - dDrag.y;
-          if (Math.abs(dy) > 16 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+          const dragCommitPx = Math.max(36, Math.min(50, window.innerHeight * 0.11));
+          if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx) * 1.05) {
             dDrag.active = true;
-            if (dy < -16) {
+            if (dy < -12) {
               if (seatDisplay.viewingOpponent) {
                 setHeroDragUi({
                   dx,
                   dy,
                   mode: 'attack',
-                  label: dy < -54 ? 'RELEASE: TARGET ATTACK' : 'PUSH ↑ TO TARGET',
+                  label: dy < -dragCommitPx ? 'RELEASE: TARGET ATTACK' : 'PUSH ↑ TO TARGET',
                   attackChoiceIdx: 0,
                 });
               } else if (game.id === 'playing-cards') {
@@ -5918,10 +6121,10 @@ export function App() {
                   mode: 'attack',
                   label:
                     duel.variant === 'blackjack'
-                      ? dy < -54
+                      ? dy < -dragCommitPx
                         ? 'RELEASE: HIT (+1 CARD)'
                         : 'PUSH ↑ TO HIT'
-                      : dy < -54
+                      : dy < -dragCommitPx
                         ? 'RELEASE: FLIP & CLASH'
                         : 'PUSH ↑ TO FLIP',
                   attackChoiceIdx: 0,
@@ -5951,18 +6154,18 @@ export function App() {
                     dx,
                     dy,
                     mode: 'attack',
-                    label: dy < -54 ? `RELEASE: ${atkLabel}` : `PUSH ↑ ${atkLabel}`,
+                    label: dy < -dragCommitPx ? `RELEASE: ${atkLabel}` : `PUSH ↑ ${atkLabel}`,
                     attackChoiceIdx: pickIdx,
                   });
                 }
               }
-            } else if (dy > 16 && !seatDisplay.viewingOpponent && turnGuidance.pullActionLabel) {
+            } else if (dy > 12 && !seatDisplay.viewingOpponent && turnGuidance.pullActionLabel) {
               setHeroDragUi({
                 dx,
                 dy,
                 mode: 'utility',
                 label:
-                  dy > 54
+                  dy > dragCommitPx
                     ? `RELEASE: ${turnGuidance.pullActionLabel}`
                     : `PULL ↓ ${turnGuidance.pullActionLabel}`,
                 attackChoiceIdx: 0,
@@ -5970,7 +6173,7 @@ export function App() {
             } else {
               setHeroDragUi(null);
             }
-          } else if (dDrag.active && Math.abs(dy) <= 16) {
+          } else if (dDrag.active && Math.abs(dy) <= 12) {
             setHeroDragUi(null);
           }
         }
@@ -6055,6 +6258,13 @@ export function App() {
           return;
         }
 
+        try {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // ignore
+        }
         const drag = arenaScrollDragRef.current;
         arenaScrollDragRef.current = null;
         const start = arenaPointerStartRef.current;
@@ -6074,6 +6284,7 @@ export function App() {
         const dx = e.clientX - start.x;
         const dy = e.clientY - start.y;
         const now = Date.now();
+        const dragCommitPx = Math.max(36, Math.min(50, window.innerHeight * 0.11));
 
         // Direct manipulation on Hero Card in Duel: Push UP -> Attack / Hit / Target; Pull DOWN -> Defend / Tap / +Energy / Stand
         if (
@@ -6083,11 +6294,11 @@ export function App() {
           !cardFlipped &&
           duel.turn === player &&
           !duel.winner &&
-          Math.abs(dy) > 54 &&
-          Math.abs(dy) > Math.abs(dx) * 1.15
+          Math.abs(dy) > dragCommitPx &&
+          Math.abs(dy) > Math.abs(dx) * 1.05
         ) {
           dismissTouchHint();
-          if (dy < -54) {
+          if (dy < -dragCommitPx) {
             if (seatDisplay.viewingOpponent && activeOppFieldCard) {
               playClashLock();
               setClashTargetId(activeOppFieldCard.instanceId);
@@ -6098,7 +6309,7 @@ export function App() {
             } else {
               handleSmartAttackOrClash(curHeroDrag?.attackChoiceIdx ?? 0);
             }
-          } else if (dy > 54 && !seatDisplay.viewingOpponent) {
+          } else if (dy > dragCommitPx && !seatDisplay.viewingOpponent) {
             handlePullHeroAction();
           }
           arenaLastTapRef.current = null;
@@ -6111,8 +6322,8 @@ export function App() {
           !virtualHandOpen &&
           !cardFlipped &&
           !dDrag?.onHeroCard &&
-          dy < -54 &&
-          Math.abs(dy) > Math.abs(dx) * 1.25
+          dy < -dragCommitPx &&
+          Math.abs(dy) > Math.abs(dx) * 1.2
         ) {
           dismissTouchHint();
           if (game.cardSource.type === 'playing-cards') {
@@ -6150,27 +6361,24 @@ export function App() {
           arenaLastTapRef.current = null;
           return;
         }
-        // Pure Void Duel tap: tap flanking card to focus it, tap center card to flip, tap empty void to open hand
+        // Pure Void Duel tap: raycasted exact card hit (flanking focuses, hero flips, void never steals card tap!)
         if (holoScreen === 'duel' && !virtualHandOpen && !controlsVisible && Math.hypot(dx, dy) < 18) {
           dismissTouchHint();
-          const hitId = fieldHitTestRef.current?.(e.clientX, e.clientY);
-          if (hitId && focusFieldCardById(hitId)) {
+          const hit = stageHitTestRef.current?.(e.clientX, e.clientY) ?? { kind: 'void' as const };
+          if (hit.kind === 'field-card' && focusFieldCardById(hit.instanceId)) {
             arenaLastTapRef.current = { x: e.clientX, y: e.clientY, t: now };
             return;
           }
-          const ratio = e.clientX / Math.max(1, window.innerWidth);
-          if (ratio < 0.22 && (myField.length > 1 || oppField.length > 1)) {
-            handleCarouselStep(-1);
-          } else if (ratio > 0.78 && (myField.length > 1 || oppField.length > 1)) {
-            handleCarouselStep(1);
-          } else if (stageActiveCard) {
+          if (hit.kind === 'hero-card' && stageActiveCard) {
             playCardFlip();
             setCardFlipped((f) => !f);
             setInspectScroll(0);
-          } else if (game.cardSource.type === 'playing-cards') {
-            void handleDrawRandomCard(player);
-          } else {
-            handleOpenVirtualHand();
+          } else if (!stageActiveCard) {
+            if (game.cardSource.type === 'playing-cards') {
+              void handleDrawRandomCard(player);
+            } else {
+              handleOpenVirtualHand();
+            }
           }
           arenaLastTapRef.current = { x: e.clientX, y: e.clientY, t: now };
         } else {
@@ -6209,6 +6417,7 @@ export function App() {
           fieldPips={holoScreen === 'duel' ? seatDisplay.fieldPips : []}
           fieldBoard={fieldBoardSpec}
           fieldHitTestRef={fieldHitTestRef}
+          stageHitTestRef={stageHitTestRef}
           projectionMirrorMode={mirrorMode}
           vfxEvent={vfxEvent}
           mirrorMode="none"
@@ -6218,10 +6427,8 @@ export function App() {
               ? {
                   ...holoHudData,
                   bannerText:
-                    galleryItems.length > 0
-                      ? gallerySource === 'decks' && activeGalleryDeck
-                        ? `${game.name.toUpperCase()} · ${safeGalleryIdx + 1}/${galleryItems.length} · ${activeGalleryDeck.entries.reduce((s, e) => s + e.count, 0)} CARDS`
-                        : `${game.name.toUpperCase()} · ${galleryCountLabel}${gallerySource === 'collection' ? ' · MY CARDS' : ''}`
+                    activeGalleryItem
+                      ? activeGalleryItem.card.name.toUpperCase()
                       : `${game.name.toUpperCase()} · HOLD FOR MENU`,
                   bannerColor: '#A855F7',
                   accentHex: '#A855F7',
@@ -7504,7 +7711,97 @@ export function App() {
       {/* Pure Void 3D Card Library — zero persistent top/bottom bars; hold card or void for options */}
       {holoScreen === 'holo-library' && !controlsVisible && (
         <>
+          {/* Guided Deck Builder Floating Progress Bar (1-tap Add, Auto-Fill Basics, Next Step) */}
+          {guidedSession &&
+            guidedSession.gameId === game.id &&
+            activeGuidedStep &&
+            !galleryVoidMenuOpen &&
+            !galleryCardMenuOpen &&
+            !touchGuideOpen && (() => {
+              const curCount = guidedDeckObj ? activeGuidedStep.countMatching(guidedDeckObj.entries) : 0;
+              const deckTotal = guidedDeckObj ? guidedDeckObj.entries.reduce((s, e) => s + e.count, 0) : 0;
+              const isLast = guidedSession.stepIdx >= guidedSteps.length - 1;
+              return (
+                <div className="guided-step-bar" role="region" aria-label="Guided deck builder step">
+                  <div className="guided-step-copy">
+                    <strong>
+                      STEP {guidedSession.stepIdx + 1}/{guidedSteps.length} · {activeGuidedStep.title}{' '}
+                      ({curCount}/{activeGuidedStep.targetCount})
+                    </strong>
+                    <span>
+                      {guidedDeckObj?.name ?? 'New Deck'} ({deckTotal} total) — {activeGuidedStep.prompt}
+                    </span>
+                  </div>
+                  <div className="guided-step-actions">
+                    {activeGalleryItem && (
+                      <button
+                        type="button"
+                        className="dock-btn primary"
+                        onClick={() => void handleGalleryDeckDelta(1)}
+                      >
+                        +1 ADD{(activeGalleryItem.deckCount ?? 0) > 0 ? ` (×${activeGalleryItem.deckCount})` : ''}
+                      </button>
+                    )}
+                    {activeGuidedStep.autoFillKind && curCount < activeGuidedStep.targetCount && (
+                      <button
+                        type="button"
+                        className="dock-btn active"
+                        onClick={() => void handleGuidedAutoFill()}
+                      >
+                        + AUTO-FILL {activeGuidedStep.autoFillKind === 'mtg-lands' ? 'LANDS' : 'ENERGY'}
+                      </button>
+                    )}
+                    {guidedSession.stepIdx > 0 && (
+                      <button
+                        type="button"
+                        className="dock-btn"
+                        onClick={() => goToGuidedStep(guidedSession.stepIdx - 1)}
+                      >
+                        ◀ PREV
+                      </button>
+                    )}
+                    {!isLast ? (
+                      <button
+                        type="button"
+                        className="dock-btn active"
+                        onClick={() => goToGuidedStep(guidedSession.stepIdx + 1)}
+                      >
+                        NEXT: {guidedSteps[guidedSession.stepIdx + 1].shortLabel.toUpperCase()} ▸
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="dock-btn primary"
+                        onClick={() => {
+                          playKeyClick();
+                          setGuidedSession(null);
+                          setGallerySource('decks');
+                          resetGalleryScroll(0);
+                          flashHoloCallout('DECK READY!', '#2FC27B', 1300);
+                        }}
+                      >
+                        FINISH DECK ✓
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label="Exit guided deck builder"
+                      title="Exit guided builder"
+                      onClick={() => {
+                        playKeyClick();
+                        setGuidedSession(null);
+                      }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
           {touchHintsOn &&
+            !guidedSession &&
             !galleryCardMenuOpen &&
             !galleryVoidMenuOpen &&
             !touchGuideOpen &&
@@ -7558,18 +7855,30 @@ export function App() {
               {!galleryLoading && (
                 <div className="gallery-empty-pill-actions">
                   {gallerySource === 'decks' && (
-                    <button
-                      type="button"
-                      className="rail-btn primary"
-                      onClick={() => {
-                        playKeyClick();
-                        setGallerySource('catalog');
-                        resetGalleryScroll(0);
-                        setCardFlipped(false);
-                      }}
-                    >
-                      ALL CARDS
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="rail-btn primary"
+                        onClick={() => {
+                          setGalleryVoidMenuOpen(true);
+                          openGuidedDeckSetup();
+                        }}
+                      >
+                        GUIDED BUILD
+                      </button>
+                      <button
+                        type="button"
+                        className="rail-btn"
+                        onClick={() => {
+                          playKeyClick();
+                          setGallerySource('catalog');
+                          resetGalleryScroll(0);
+                          setCardFlipped(false);
+                        }}
+                      >
+                        ALL CARDS
+                      </button>
+                    </>
                   )}
                   <button
                     type="button"
@@ -7717,6 +8026,8 @@ export function App() {
                           playKeyClick();
                           setGalleryDeckId(e.target.value);
                           setActiveDeckId(e.target.value);
+                          setCreatingDeckOpen(false);
+                          setGuidedSetupOpen(false);
                           resetGalleryScroll(0);
                         }}
                       >
@@ -7724,7 +8035,7 @@ export function App() {
                           <optgroup label="Your Decks">
                             {decksForSelectedGame.map((d) => (
                               <option key={d.id} value={d.id}>
-                                {d.name}
+                                {d.name} ({d.entries.reduce((s, x) => s + x.count, 0)})
                               </option>
                             ))}
                           </optgroup>
@@ -7733,7 +8044,7 @@ export function App() {
                           <optgroup label="Starter Pre-Cons">
                             {starterDecksForSelectedGame.map((d) => (
                               <option key={d.id} value={d.id}>
-                                {d.name}
+                                {d.name} ({d.entries.reduce((s, x) => s + x.count, 0)})
                               </option>
                             ))}
                           </optgroup>
@@ -7743,21 +8054,177 @@ export function App() {
                         type="button"
                         className="dock-btn"
                         onClick={() => {
-                          void createVirtualDeck(
-                            game.id,
-                            `${game.name} Deck ${decksForSelectedGame.length + 1}`,
-                          ).then(async (created) => {
-                            await refreshVirtualDecks();
-                            setGalleryDeckId(created.id);
-                            setActiveDeckId(created.id);
-                            resetGalleryScroll(0);
-                            flashHoloCallout('NEW DECK READY', '#A855F7', 950);
-                          });
+                          playKeyClick();
+                          setGuidedSetupOpen(false);
+                          setNewDeckNameDraft('');
+                          setCreatingDeckOpen((v) => !v);
                         }}
                       >
                         + NEW DECK
                       </button>
+                      <button
+                        type="button"
+                        className="dock-btn active"
+                        onClick={openGuidedDeckSetup}
+                      >
+                        GUIDED BUILD
+                      </button>
                     </div>
+
+                    {/* Inline Create Named Deck Form */}
+                    {creatingDeckOpen && (
+                      <form
+                        className="gallery-menu-row deck-inline-form"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleCreateNamedDeck(newDeckNameDraft);
+                        }}
+                      >
+                        <input
+                          type="text"
+                          className="select-input gallery-menu-search"
+                          aria-label="New deck name"
+                          placeholder={`Name your ${game.name.split(':')[0]} deck…`}
+                          value={newDeckNameDraft}
+                          onChange={(e) => setNewDeckNameDraft(e.target.value)}
+                          autoFocus
+                        />
+                        <button type="submit" className="dock-btn primary">
+                          CREATE
+                        </button>
+                      </form>
+                    )}
+
+                    {/* Guided Deck Builder Setup Wizard */}
+                    {guidedSetupOpen && (() => {
+                      const formats = getGuidedFormats(game.id);
+                      const themeSpec = getGuidedThemeChoices(game.id);
+                      return (
+                        <div className="guided-wizard-card">
+                          <div className="handheld-popover-head" style={{ marginBottom: 8 }}>
+                            <strong className="gallery-menu-label" style={{ color: '#6ee7b7' }}>
+                              GUIDED DECK BUILDER · {game.name.split(':')[0].toUpperCase()}
+                            </strong>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              aria-label="Close guided setup"
+                              onClick={() => setGuidedSetupOpen(false)}
+                            >
+                              ×
+                            </button>
+                          </div>
+                          <input
+                            type="text"
+                            className="select-input gallery-menu-search"
+                            aria-label="Guided deck name"
+                            placeholder="Deck name (e.g. Red-Blue Dragons)…"
+                            value={guidedDeckName}
+                            onChange={(e) => setGuidedDeckName(e.target.value)}
+                          />
+                          {formats.length > 1 && (
+                            <div className="handheld-btn-grid">
+                              {formats.map((f) => (
+                                <button
+                                  key={f.id}
+                                  type="button"
+                                  className="dock-btn"
+                                  aria-pressed={guidedFormatId === f.id}
+                                  onClick={() => {
+                                    playKeyClick();
+                                    setGuidedFormatId(f.id);
+                                  }}
+                                >
+                                  {f.label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          <span className="muted-note" style={{ fontSize: '0.74rem' }}>
+                            {themeSpec.prompt}
+                          </span>
+                          <div className="handheld-btn-grid">
+                            {themeSpec.options.map((opt) => {
+                              const picked = guidedThemes.includes(opt.id);
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  className="dock-btn"
+                                  aria-pressed={picked}
+                                  style={picked ? { borderColor: opt.hex, color: opt.hex } : undefined}
+                                  onClick={() => {
+                                    playKeyClick();
+                                    if (themeSpec.multi) {
+                                      setGuidedThemes((prev) =>
+                                        prev.includes(opt.id)
+                                          ? prev.filter((x) => x !== opt.id)
+                                          : [...prev, opt.id],
+                                      );
+                                    } else {
+                                      setGuidedThemes((prev) => (prev[0] === opt.id ? [] : [opt.id]));
+                                    }
+                                  }}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <button
+                            type="button"
+                            className="dock-btn primary"
+                            onClick={() => void startGuidedDeckBuild()}
+                          >
+                            START GUIDED BUILD ▸
+                          </button>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Inline Rename (and Delete for custom decks) */}
+                    {activeGalleryDeck && !creatingDeckOpen && !guidedSetupOpen && (
+                      <form
+                        className="gallery-menu-row"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleRenameActiveDeck(deckNameDraft);
+                        }}
+                      >
+                        <input
+                          type="text"
+                          className="select-input gallery-menu-search"
+                          aria-label="Deck name"
+                          placeholder="Deck name…"
+                          value={deckNameDraft}
+                          onChange={(e) => setDeckNameDraft(e.target.value)}
+                        />
+                        <button
+                          type="submit"
+                          className="dock-btn"
+                          disabled={!deckNameDraft.trim() || deckNameDraft.trim() === activeGalleryDeck.name}
+                        >
+                          {virtualDecks.some((d) => d.id === activeGalleryDeck.id) ? 'RENAME' : 'SAVE COPY'}
+                        </button>
+                        {virtualDecks.some((d) => d.id === activeGalleryDeck.id) && (
+                          <button
+                            type="button"
+                            className="dock-btn ghost"
+                            onClick={() => {
+                              playKeyClick();
+                              void deleteVirtualDeck(activeGalleryDeck.id).then(async () => {
+                                await refreshVirtualDecks();
+                                setGalleryDeckId('');
+                                flashHoloCallout('DECK DELETED', '#FF5422', 950);
+                              });
+                            }}
+                          >
+                            DELETE
+                          </button>
+                        )}
+                      </form>
+                    )}
+
                     {activeGalleryDeck && (() => {
                       const v = validateVirtualDeck(activeGalleryDeck);
                       return (
@@ -7784,26 +8251,70 @@ export function App() {
                     })()}
                   </>
                 )}
+
+                {gallerySource === 'collection' && (
+                  <div className="handheld-btn-grid">
+                    <button
+                      type="button"
+                      className="dock-btn"
+                      aria-pressed={!collectionNfcOnly}
+                      onClick={() => {
+                        playKeyClick();
+                        setCollectionNfcOnly(false);
+                        resetGalleryScroll(0);
+                      }}
+                    >
+                      ALL SAVED ({collectionCountsByGame[game.id] ?? 0})
+                    </button>
+                    <button
+                      type="button"
+                      className="dock-btn"
+                      aria-pressed={collectionNfcOnly}
+                      onClick={() => {
+                        playKeyClick();
+                        setCollectionNfcOnly(true);
+                        resetGalleryScroll(0);
+                      }}
+                    >
+                      NFC TAGGED ONLY
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="gallery-menu-section">
-                <span className="gallery-menu-label">GAME</span>
-                <select
-                  className="select-input gallery-menu-select"
-                  aria-label="Change game"
-                  value={game.id}
-                  onChange={(e) => {
-                    playKeyClick();
-                    setSelectedGameId(e.target.value);
-                    setSelectedVariant(getDefaultVariant(e.target.value));
-                  }}
-                >
-                  {allGames.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name}
-                    </option>
-                  ))}
-                </select>
+                <span className="gallery-menu-label">GAME COLLECTIONS</span>
+                <div className="handheld-btn-grid" role="group" aria-label="Game collections">
+                  {allGames.map((g) => {
+                    const savedCnt = collectionCountsByGame[g.id] ?? 0;
+                    const shortName =
+                      g.id === 'mtg'
+                        ? 'Magic'
+                        : g.id === 'playing-cards'
+                          ? 'Cards'
+                          : g.id === 'custom-template'
+                            ? 'Homebrew'
+                            : g.name.split(' ')[0];
+                    return (
+                      <button
+                        key={g.id}
+                        type="button"
+                        className="dock-btn"
+                        aria-pressed={game.id === g.id}
+                        onClick={() => {
+                          playKeyClick();
+                          setSelectedGameId(g.id);
+                          setSelectedVariant(getDefaultVariant(g.id));
+                          setCreatingDeckOpen(false);
+                          setGuidedSetupOpen(false);
+                        }}
+                      >
+                        {shortName}
+                        {savedCnt > 0 ? ` (${savedCnt})` : ''}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="gallery-menu-section">
@@ -7836,6 +8347,17 @@ export function App() {
                 <div className="handheld-btn-grid">
                   {game.cardSource.type === 'ygoprodeck' && (
                     <>
+                      <select
+                        className="select-input gallery-chip-select"
+                        aria-label="Filter by Yu-Gi-Oh collection"
+                        value={galleryFilters.ygoArchetype ?? ''}
+                        onChange={(e) => updateGalleryFilters({ ygoArchetype: e.target.value || undefined })}
+                      >
+                        <option value="">All Collections</option>
+                        {YGO_COLLECTIONS.map((col) => (
+                          <option key={col.id} value={col.id}>{col.label}</option>
+                        ))}
+                      </select>
                       <select
                         className="select-input gallery-chip-select"
                         aria-label="Filter by Yu-Gi-Oh type"
@@ -7873,6 +8395,17 @@ export function App() {
 
                   {game.cardSource.type === 'scryfall' && (
                     <>
+                      <select
+                        className="select-input gallery-chip-select"
+                        aria-label="Filter by MTG set collection"
+                        value={galleryFilters.mtgSet ?? ''}
+                        onChange={(e) => updateGalleryFilters({ mtgSet: e.target.value || undefined })}
+                      >
+                        <option value="">All Sets</option>
+                        {MTG_COLLECTIONS.map((col) => (
+                          <option key={col.id} value={col.id}>{col.label}</option>
+                        ))}
+                      </select>
                       {MTG_COLORS.map((c) => {
                         const active = galleryFilters.mtgColors?.includes(c.id) ?? false;
                         return (
@@ -7917,6 +8450,17 @@ export function App() {
 
                   {game.cardSource.type === 'pokemontcg' && (
                     <>
+                      <select
+                        className="select-input gallery-chip-select"
+                        aria-label="Filter by Pokémon set collection"
+                        value={galleryFilters.pkmnSet ?? ''}
+                        onChange={(e) => updateGalleryFilters({ pkmnSet: e.target.value || undefined })}
+                      >
+                        <option value="">All Sets</option>
+                        {PKMN_COLLECTIONS.map((col) => (
+                          <option key={col.id} value={col.id}>{col.label}</option>
+                        ))}
+                      </select>
                       <select
                         className="select-input gallery-chip-select"
                         aria-label="Filter by Pokémon category"
@@ -9773,6 +10317,37 @@ export function App() {
             </section>
           )}
         </aside>
+      )}
+
+      {/* Portrait Rotation Recommendation Overlay (dismissible, auto-hides on landscape) */}
+      {isPortrait && !portraitDismissed && mirrorMode === 'none' && (
+        <div
+          className="portrait-rotate-banner"
+          role="dialog"
+          aria-modal="false"
+          aria-label="Rotate phone to landscape"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="portrait-rotate-card">
+            <div className="portrait-phone-icon" aria-hidden="true">
+              <span className="portrait-phone-screen" />
+            </div>
+            <strong>ROTATE TO LANDSCAPE</strong>
+            <p>
+              Turn your phone sideways for the full 3D hologram arena, fanned hand, and touch controls.
+            </p>
+            <button
+              type="button"
+              className="dock-btn"
+              onClick={() => {
+                playKeyClick();
+                setPortraitDismissed(true);
+              }}
+            >
+              CONTINUE IN PORTRAIT
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Subtle, dismissible Install App pill on Start Menu (hidden once already installed) */}

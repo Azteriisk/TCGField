@@ -152,6 +152,35 @@ export const PKMN_SORTS = [
 
 export const PC_SUITS = ['Spades', 'Hearts', 'Diamonds', 'Clubs', 'Wild'] as const;
 
+export const YGO_COLLECTIONS = [
+  { id: 'Dark Magician', label: 'Dark Magician' },
+  { id: 'Blue-Eyes', label: 'Blue-Eyes' },
+  { id: 'Branded', label: 'Branded / Albaz' },
+  { id: 'Red-Eyes', label: 'Red-Eyes' },
+  { id: 'Elemental HERO', label: 'Elemental HERO' },
+  { id: 'Sky Striker', label: 'Sky Striker' },
+  { id: 'Cyber Dragon', label: 'Cyber Dragon' },
+] as const;
+
+export const MTG_COLLECTIONS = [
+  { id: 'fdn', label: 'Foundations' },
+  { id: 'blb', label: 'Bloomburrow' },
+  { id: 'mh3', label: 'Modern Horizons 3' },
+  { id: 'dsk', label: 'Duskmourn' },
+  { id: 'ltr', label: 'Lord of the Rings' },
+  { id: 'cmm', label: 'Commander Masters' },
+  { id: 'neo', label: 'Kamigawa: Neon Dynasty' },
+] as const;
+
+export const PKMN_COLLECTIONS = [
+  { id: 'sv03.5', label: 'Scarlet & Violet — 151' },
+  { id: 'sv03', label: 'Obsidian Flames' },
+  { id: 'sv01', label: 'Scarlet & Violet Base' },
+  { id: 'sv08', label: 'Surging Sparks' },
+  { id: 'swsh12.5', label: 'Crown Zenith' },
+  { id: 'base1', label: 'Classic Base Set' },
+] as const;
+
 export function createDefaultCatalogFilters(sourceType: GameConfig['cardSource']['type']): CatalogFilters {
   if (sourceType === 'scryfall') return { query: '', sort: 'edhrec', mtgColors: [] };
   if (sourceType === 'pokemontcg') return { query: '', sort: '-set.releaseDate' };

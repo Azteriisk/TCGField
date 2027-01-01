@@ -1457,18 +1457,21 @@ export function LibraryWorkspace({
                 className={gameFilter === 'all' ? 'seg active' : 'seg'}
                 onClick={() => setGameFilter('all')}
               >
-                All Games
+                All Games ({cards.length})
               </button>
-              {allGames.map((g) => (
-                <button
-                  key={g.id}
-                  type="button"
-                  className={gameFilter === g.id ? 'seg active' : 'seg'}
-                  onClick={() => setGameFilter(g.id)}
-                >
-                  {g.name}
-                </button>
-              ))}
+              {allGames.map((g) => {
+                const cnt = cards.filter((c) => c.gameId === g.id).length;
+                return (
+                  <button
+                    key={g.id}
+                    type="button"
+                    className={gameFilter === g.id ? 'seg active' : 'seg'}
+                    onClick={() => setGameFilter(g.id)}
+                  >
+                    {g.name} ({cnt})
+                  </button>
+                );
+              })}
             </div>
 
             <div className="row-gap wrap">

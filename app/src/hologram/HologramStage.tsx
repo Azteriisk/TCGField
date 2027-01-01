@@ -196,6 +196,14 @@ function makeFieldBadgePillTexture(
   return tex;
 }
 
+export type StageHitResult =
+  | { kind: 'gallery-center' }
+  | { kind: 'gallery-left' }
+  | { kind: 'gallery-right' }
+  | { kind: 'hero-card' }
+  | { kind: 'field-card'; instanceId: string }
+  | { kind: 'void' };
+
 interface HologramStageProps {
   game: GameConfig;
   player: PlayerId;
@@ -207,6 +215,7 @@ interface HologramStageProps {
   fieldPips?: FieldPipSpec[];
   fieldBoard?: HoloFieldCardSpec[] | null;
   fieldHitTestRef?: MutableRefObject<((clientX: number, clientY: number) => string | null) | null>;
+  stageHitTestRef?: MutableRefObject<((clientX: number, clientY: number) => StageHitResult) | null>;
   projectionMirrorMode?: MirrorMode;
   vfxEvent: VfxEvent | null;
   mirrorMode: MirrorMode;
@@ -1656,6 +1665,7 @@ export function HologramStage({
   fieldPips,
   fieldBoard = null,
   fieldHitTestRef,
+  stageHitTestRef,
   projectionMirrorMode = 'none',
   vfxEvent,
   mirrorMode,
@@ -1689,6 +1699,7 @@ export function HologramStage({
     fieldPips,
     fieldBoard,
     fieldHitTestRef,
+    stageHitTestRef,
     projectionMirrorMode,
     headOffset,
     hudData,
@@ -1719,6 +1730,7 @@ export function HologramStage({
     fieldPips,
     fieldBoard,
     fieldHitTestRef,
+    stageHitTestRef,
     projectionMirrorMode,
     headOffset,
     hudData,
@@ -2284,22 +2296,27 @@ export function HologramStage({
     });
     let galleryScrollPos = 0;
 
-    // Pixel-accurate Raycaster for tapping flanking/backrow 3D cards directly on screen
+    // Pixel-accurate 3D Raycaster for BOTH Library cards & Duel hero/board cards (zero void stolen!)
     const boardRaycaster = new THREE.Raycaster();
     const boardPointerNdc = new THREE.Vector2();
-    const runFieldHitTest = (clientX: number, clientY: number): string | null => {
-      if (galleryModeActive !== 'board' || !galleryGroup.visible) return null;
+    const toNdc = (clientX: number, clientY: number): boolean => {
       const rect = renderer.domElement.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return null;
+      if (rect.width <= 0 || rect.height <= 0) return false;
       let nx = ((clientX - rect.left) / rect.width) * 2 - 1;
       let ny = -(((clientY - rect.top) / rect.height) * 2 - 1);
       const pm = stateRef.current.projectionMirrorMode;
       if (pm === 'flip-y') ny = -ny;
       else if (pm === 'flip-x') nx = -nx;
-      galleryGroup.updateMatrixWorld(true);
-      camera.updateMatrixWorld(true);
       boardPointerNdc.set(nx, ny);
+      camera.updateMatrixWorld(true);
       boardRaycaster.setFromCamera(boardPointerNdc, camera);
+      return true;
+    };
+
+    const runFieldHitTest = (clientX: number, clientY: number): string | null => {
+      if (galleryModeActive !== 'board' || !galleryGroup.visible) return null;
+      if (!toNdc(clientX, clientY)) return null;
+      galleryGroup.updateMatrixWorld(true);
       const targets = gallerySlots
         .filter((sl) => sl.group.visible && sl.fieldInstanceId)
         .map((sl) => sl.mesh);
@@ -2310,8 +2327,51 @@ export function HologramStage({
       const slot = gallerySlots.find((sl) => sl.mesh === hitMesh);
       return slot?.fieldInstanceId || null;
     };
+
+    const runStageHitTest = (clientX: number, clientY: number): StageHitResult => {
+      if (!toNdc(clientX, clientY)) return { kind: 'void' };
+
+      // 1. In-game 3D Card Gallery: intersect ONLY actual visible card slabs
+      if (galleryModeActive === 'library' && galleryGroup.visible) {
+        galleryGroup.updateMatrixWorld(true);
+        const visibleSlots = gallerySlots
+          .map((sl, slotIdx) => ({ sl, slotIdx }))
+          .filter(({ sl }) => sl.group.visible);
+        if (visibleSlots.length === 0) return { kind: 'void' };
+        const hits = boardRaycaster.intersectObjects(
+          visibleSlots.map((v) => v.sl.mesh),
+          false,
+        );
+        if (hits.length === 0) return { kind: 'void' };
+        const hitMesh = hits[0].object;
+        const match = visibleSlots.find((v) => v.sl.mesh === hitMesh);
+        if (!match) return { kind: 'void' };
+        if (match.slotIdx === GALLERY_CENTER) return { kind: 'gallery-center' };
+        return match.slotIdx < GALLERY_CENTER
+          ? { kind: 'gallery-left' }
+          : { kind: 'gallery-right' };
+      }
+
+      // 2. Duel Battlefield: test hero card first, then flanking/backrow board cards
+      if (cardGroup.visible && (cardSlab.visible || modelGroup.children.length > 0)) {
+        cardGroup.updateMatrixWorld(true);
+        const heroTargets: THREE.Object3D[] = [];
+        if (cardSlab.visible) heroTargets.push(cardSlab);
+        if (modelGroup.children.length > 0) heroTargets.push(modelGroup);
+        if (heroTargets.length > 0 && boardRaycaster.intersectObjects(heroTargets, true).length > 0) {
+          return { kind: 'hero-card' };
+        }
+      }
+      const boardHitId = runFieldHitTest(clientX, clientY);
+      if (boardHitId) return { kind: 'field-card', instanceId: boardHitId };
+      return { kind: 'void' };
+    };
+
     if (stateRef.current.fieldHitTestRef) {
       stateRef.current.fieldHitTestRef.current = runFieldHitTest;
+    }
+    if (stateRef.current.stageHitTestRef) {
+      stateRef.current.stageHitTestRef.current = runStageHitTest;
     }
 
     // Second 3D Card Slab for Side-by-Side "Duel Clash" Combat Preview
@@ -3550,6 +3610,9 @@ export function HologramStage({
       hudScoreOpp.visible = showScores;
       if (stateRef.current.fieldHitTestRef) {
         stateRef.current.fieldHitTestRef.current = runFieldHitTest;
+      }
+      if (stateRef.current.stageHitTestRef) {
+        stateRef.current.stageHitTestRef.current = runStageHitTest;
       }
       const backKeyNow = `${stateRef.current.game.id}|${stateRef.current.playingCardTheme?.id ?? ''}`;
       if (backKeyNow !== galleryFallbackBackKey) {
