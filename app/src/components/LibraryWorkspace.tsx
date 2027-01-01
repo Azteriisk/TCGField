@@ -4,6 +4,7 @@ import {
   CATALOG_PAGE_SIZE,
   MTG_CMCS,
   MTG_COLORS,
+  MTG_CREATURE_TYPES,
   MTG_RARITIES,
   MTG_SORTS,
   MTG_TYPES,
@@ -211,6 +212,7 @@ export function LibraryWorkspace({
   const [newDeckPaste, setNewDeckPaste] = useState('');
   const [newDeckBusy, setNewDeckBusy] = useState(false);
   const [deckEditName, setDeckEditName] = useState('');
+  const [deckEditDesc, setDeckEditDesc] = useState('');
   const [preconFilter, setPreconFilter] = useState<string>('all');
   const [inspectedCard, setInspectedCard] = useState<InspectableCard | null>(null);
 
@@ -312,7 +314,10 @@ export function LibraryWorkspace({
   );
 
   useEffect(() => {
-    if (builderDeck) setDeckEditName(builderDeck.name);
+    if (builderDeck) {
+      setDeckEditName(builderDeck.name);
+      setDeckEditDesc(builderDeck.description ?? '');
+    }
   }, [builderDeck]);
 
   const matchingCatalogDecks = useMemo(
@@ -578,12 +583,16 @@ export function LibraryWorkspace({
 
   const handleRenameBuilderDeck = async () => {
     if (!builderDeck || !deckEditName.trim()) return;
-    const updated = await saveVirtualDeck({ ...builderDeck, name: deckEditName.trim() });
+    const updated = await saveVirtualDeck({
+      ...builderDeck,
+      name: deckEditName.trim(),
+      description: deckEditDesc.trim() || undefined,
+    });
     setDecks((prev) =>
       [updated, ...prev.filter((d) => d.id !== updated.id)].sort((a, b) => b.updatedAt - a.updatedAt),
     );
     onDecksChanged?.();
-    setNotice(`Renamed deck to "${updated.name}".`);
+    setNotice(`Saved details for "${updated.name}".`);
   };
 
   const handleDuplicateDeck = async (deck: VirtualDeck) => {
@@ -2294,6 +2303,37 @@ export function LibraryWorkspace({
                     );
                   })}
                 </div>
+                {(catalogFilters.mtgColors?.length ?? 0) >= 2 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    title="Toggle Blended color identity (mono + multicolor) vs Multicolor Gold only"
+                    onClick={() => {
+                      playKeyClick();
+                      setCatalogFilters((f) => ({
+                        ...f,
+                        mtgColorMatch: f.mtgColorMatch === 'exact' ? 'blended' : 'exact',
+                      }));
+                    }}
+                  >
+                    {catalogFilters.mtgColorMatch === 'exact' ? 'Gold Only' : 'Blended Colors'}
+                  </button>
+                )}
+                <select
+                  className="select-input"
+                  aria-label="Magic species or creature type"
+                  value={catalogFilters.mtgSubtype ?? ''}
+                  onChange={(e) =>
+                    setCatalogFilters((f) => ({ ...f, mtgSubtype: e.target.value || undefined }))
+                  }
+                >
+                  <option value="">All Species</option>
+                  {MTG_CREATURE_TYPES.map((sp) => (
+                    <option key={sp} value={sp}>
+                      {sp}
+                    </option>
+                  ))}
+                </select>
                 <select
                   className="select-input"
                   aria-label="Magic card type"
@@ -2820,6 +2860,11 @@ export function LibraryWorkspace({
                           <span style={{ color: 'var(--felt)' }}>{summary.ownedCopies} NFC owned</span>
                           <span>{summary.virtualCopies} virtual</span>
                         </div>
+                        {deck.description && (
+                          <p className="muted-note" style={{ fontSize: '0.72rem', margin: 0 }}>
+                            {deck.description}
+                          </p>
+                        )}
                         <div className="deck-owned-meter" title={`${ownedPct}% NFC-verified owned`}>
                           <div className="deck-owned-fill" style={{ width: `${ownedPct}%` }} />
                         </div>
@@ -2908,7 +2953,7 @@ export function LibraryWorkspace({
                       className="btn btn-sm"
                       onClick={() => void handleRenameBuilderDeck()}
                     >
-                      Rename
+                      Save Details
                     </button>
                     <span
                       className={
@@ -2949,6 +2994,15 @@ export function LibraryWorkspace({
                     )}
                   </div>
                 </div>
+
+                <textarea
+                  className="code-box"
+                  rows={2}
+                  value={deckEditDesc}
+                  onChange={(e) => setDeckEditDesc(e.target.value)}
+                  placeholder="Deck description, gameplan, combos, or sideboard notes…"
+                  aria-label="Deck description"
+                />
 
                 {builderDeck.entries.length === 0 ? (
                   <p className="muted-note">

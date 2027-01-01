@@ -4403,6 +4403,26 @@ dialog.tcg-dialog::backdrop {
   background: rgba(24, 16, 36, 0.7);
 }
 
+.deck-desc-textarea {
+  inline-size: 100%;
+  box-sizing: border-box;
+  min-block-size: 58px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(245, 242, 234, 0.24);
+  background: rgba(24, 24, 28, 0.94);
+  color: var(--hud-bone);
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: 0.84rem;
+  line-height: 1.4;
+  resize: vertical;
+}
+
+.deck-desc-textarea:focus-visible {
+  outline: 2px solid var(--hud-signal);
+  outline-offset: 2px;
+}
+
 .guided-wizard-card {
   display: flex;
   flex-direction: column;
@@ -4467,6 +4487,98 @@ dialog.tcg-dialog::backdrop {
   min-block-size: 38px;
   padding: 6px 12px;
   font-size: 0.74rem;
+}
+
+.void-action-pill.warn-confirm {
+  border-color: #e5a93b;
+  background: rgba(66, 44, 10, 0.94);
+  color: #fde68a;
+  box-shadow: 0 0 22px rgba(229, 169, 59, 0.55);
+}
+
+.hand-limit-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 12px;
+  max-inline-size: min(92vw, 680px);
+  padding: 8px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(229, 169, 59, 0.65);
+  background: rgba(42, 28, 8, 0.92);
+  color: #fde68a;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-align: center;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.72);
+}
+
+.tribute-picker-sheet {
+  z-index: 64;
+  max-inline-size: min(92vw, 520px);
+}
+
+.tribute-picker-sub {
+  margin: 0 0 10px;
+  font-size: 0.8rem;
+  color: rgba(245, 242, 234, 0.82);
+}
+
+.tribute-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 8px;
+  max-block-size: 42vh;
+  overflow-y: auto;
+}
+
+.tribute-pick-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(245, 242, 234, 0.24);
+  background: rgba(20, 20, 24, 0.94);
+  color: #f5f2ea;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, transform 120ms ease;
+}
+
+.tribute-pick-btn strong {
+  font-size: 0.82rem;
+  line-height: 1.2;
+}
+
+.tribute-pick-btn span {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: rgba(245, 242, 234, 0.7);
+}
+
+.tribute-pick-state {
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #38bdf8;
+}
+
+.tribute-pick-btn.picked {
+  border-color: #e5a93b;
+  background: rgba(64, 44, 12, 0.96);
+  transform: translateY(-1px);
+  box-shadow: 0 0 18px rgba(229, 169, 59, 0.45);
+}
+
+.tribute-pick-btn.picked .tribute-pick-state {
+  color: #fde68a;
 }
 
 @media (pointer: coarse) {

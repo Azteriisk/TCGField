@@ -12,7 +12,25 @@ import type {
   PlayerId,
   StatusCondition,
   TurnStep,
-} from '../types';
+} from '../types.ts';
+import {
+  getSpecialSummonEligibility,
+  getYgoSpellTrapKind,
+  isHomebrewSpellCard,
+  isPkmnEnergyCard,
+  isPkmnEvolutionCard,
+  isPkmnTrainerCard,
+  isYgoHandActivatableTrap,
+  isYgoJinzoActive,
+  resolveHomebrewSpellEffect,
+  resolveMtgSpellEffect,
+  resolveOnPlayBonus,
+  resolvePokemonTrainerEffect,
+  resolveYgoSpellOrTrapEffect,
+  type CardEffectContext,
+  type DeckSearchInstruction,
+  type GyCandidate,
+} from './cardEffects.ts';
 
 let logIdSeq = 1;
 let promptIdSeq = 1;
@@ -216,8 +234,9 @@ export function extractCardMechanics(gameId: string, card: ActiveCard): CardMech
 
   let cardClass: CardMechanics['cardClass'] = 'custom';
   if (gameId === 'yugioh') {
-    if (/\btrap\b/.test(typeText)) cardClass = 'trap';
-    else if (/\bspell\b/.test(typeText)) cardClass = 'spell';
+    const ygoKind = getYgoSpellTrapKind(card);
+    if (ygoKind === 'normal-trap' || ygoKind === 'continuous-trap') cardClass = 'trap';
+    else if (ygoKind === 'normal-spell' || ygoKind === 'continuous-spell') cardClass = 'spell';
     else cardClass = 'monster';
   } else if (gameId === 'mtg') {
     if (/\binstant\b|\bsorcery\b/.test(typeText)) cardClass = 'instant';
@@ -500,12 +519,36 @@ export function resolveSeatDisplay(
 }
 
 // ---------------------------------------------------------------------------
-// Summon / Set / Cast Multi-Card Placement
+// Summon / Set / Cast Multi-Card Placement & Real Card Effect Resolution
 // ---------------------------------------------------------------------------
-export interface SummonOptions {
+export interface SummonOptions extends CardEffectContext {
   faceDown?: boolean;
   zone?: FieldZoneId;
   tributeIds?: string[];
+  isSpecialSummon?: boolean;
+}
+
+export interface SummonResolution {
+  next: DuelState;
+  summary: string;
+  lifeChanges?: Array<{ player: PlayerId; delta: number }>;
+  blocked?: boolean;
+  blockReason?: string;
+  needsTributes?: number;
+  needsGyTarget?: { title: string; candidates: GyCandidate[] };
+  drawCards?: number;
+  discardHandFirst?: boolean;
+  discardHandIndices?: number[];
+  searchDeck?: DeckSearchInstruction;
+  callout?: string;
+  calloutColor?: string;
+}
+
+function bumpPlays(state: DuelState, actor: PlayerId): Record<PlayerId, number> {
+  return {
+    p1: (state.playsThisTurn?.p1 ?? 0) + (actor === 'p1' ? 1 : 0),
+    p2: (state.playsThisTurn?.p2 ?? 0) + (actor === 'p2' ? 1 : 0),
+  };
 }
 
 export function resolveSummonRule(
@@ -514,7 +557,7 @@ export function resolveSummonRule(
   actor: PlayerId,
   card: ActiveCard,
   opts: SummonOptions = {},
-): { next: DuelState; summary: string } {
+): SummonResolution {
   const field = ensureField(state);
   const nextGrave: Record<PlayerId, ActiveCard[]> = {
     p1: [...(state.graveyard?.p1 ?? [])],
@@ -523,7 +566,7 @@ export function resolveSummonRule(
   const mech = extractCardMechanics(game.id, card);
   const casual = Boolean(state.casualMode);
 
-  // MTG Instant / Sorcery resolves to graveyard without overwriting creatures!
+  // ---- 1. MTG Instant / Sorcery: resolves real spell effects -> GY ----
   if (game.id === 'mtg' && mech.cardClass === 'instant') {
     const opp = opponentOf(actor);
     const hasCounterReady = field[opp].some((fc) => {
@@ -546,56 +589,361 @@ export function resolveSummonRule(
           field,
           graveyard: nextGrave,
           phase: 'ACTIVATED',
+          playsThisTurn: bumpPlays(state, actor),
           pendingReaction: rx,
           spotlight: { card, owner: actor, label: 'STACK', expiresAt: Date.now() + 2600 },
           actionLog: pushLog(state, actor, summary),
           lastEvent: summary,
         }),
         summary,
+        callout: `CAST ${card.name.slice(0, 14).toUpperCase()} (STACK)`,
+        calloutColor: '#E5A93B',
       };
     }
 
-    const lifeChanges: Array<{ player: PlayerId; delta: number }> = [];
-    const eff = card.effect ?? '';
-    const dmgMatch = eff.match(/deals?\s+(\d+)\s+damage/i);
-    if (dmgMatch) lifeChanges.push({ player: opp, delta: -Number(dmgMatch[1]) });
-    const healMatch = eff.match(/(?:gain|heal|recover)\s+(\d+)/i);
-    if (healMatch) lifeChanges.push({ player: actor, delta: Number(healMatch[1]) });
-    nextGrave[actor].unshift(card);
-    const nextLife = { ...state.life };
-    for (const ch of lifeChanges) nextLife[ch.player] = Math.max(0, nextLife[ch.player] + ch.delta);
-    const tel = applyDamageTelemetry(state, actor, card.name, lifeChanges);
-    const summary = `${actor.toUpperCase()} cast ${card.name}${lifeChanges.length ? ` (${lifeChanges.map((c) => `${c.player.toUpperCase()} ${c.delta >= 0 ? '+' : ''}${c.delta}`).join(', ')})` : ''} -> GY`;
+    const effRes = resolveMtgSpellEffect(state, actor, card, opts);
+    if (effRes.blocked) {
+      return {
+        next: { ...state, actionLog: pushLog(state, actor, effRes.summary), lastEvent: effRes.summary },
+        summary: effRes.summary,
+        blocked: true,
+        blockReason: effRes.blockReason,
+      };
+    }
+    const nextLife = { ...effRes.next.life };
+    for (const ch of effRes.lifeChanges) nextLife[ch.player] = Math.max(0, nextLife[ch.player] + ch.delta);
+    const tel = applyDamageTelemetry(state, actor, card.name, effRes.lifeChanges);
     return {
       next: syncActiveCards({
-        ...state,
-        field,
+        ...effRes.next,
         life: nextLife,
         winner: state.winner ?? detectWinner(game, nextLife),
         damageDealt: tel.damageDealt,
         biggestHit: tel.biggestHit,
-        graveyard: nextGrave,
-        phase: 'ACTIVATED',
-        spotlight: { card, owner: actor, label: 'CAST', expiresAt: Date.now() + 2200 },
+        playsThisTurn: bumpPlays(state, actor),
+        step: state.step === 'DRAW' ? 'MAIN' : state.step,
         cardsPlayed: [...(state.cardsPlayed ?? []), { player: actor, name: card.name, gameId: game.id }],
-        actionLog: pushLog(state, actor, summary),
-        lastEvent: summary,
+        actionLog: pushLog(state, actor, effRes.summary),
+        lastEvent: effRes.summary,
       }),
-      summary,
+      summary: effRes.summary,
+      lifeChanges: effRes.lifeChanges,
+      drawCards: effRes.drawCards,
+      searchDeck: effRes.searchDeck,
+      callout: effRes.callout,
+      calloutColor: effRes.calloutColor,
     };
   }
 
-  // Handle Yu-Gi-Oh! tributes cleanly
+  // ---- 2. MTG 1-Land-Per-Turn Guard ----
+  const landsPlayed = {
+    p1: state.landsPlayedThisTurn?.p1 ?? 0,
+    p2: state.landsPlayedThisTurn?.p2 ?? 0,
+  };
+  if (game.id === 'mtg' && mech.cardClass === 'land') {
+    if (!casual && !opts.isSpecialSummon && landsPlayed[actor] >= 1) {
+      const summary = 'Already played 1 Land this turn.';
+      return {
+        next: { ...state, actionLog: pushLog(state, actor, summary), lastEvent: summary },
+        summary,
+        blocked: true,
+        blockReason: '1 LAND PER TURN LIMIT',
+      };
+    }
+    landsPlayed[actor] += 1;
+  }
+
+  // ---- 3. Pokémon Energy & Trainer Cards (NEVER dumped onto Bench as Pokémon!) ----
+  if (game.id === 'pokemon' && isPkmnEnergyCard(card)) {
+    const att = resolveAttachEnergy(state, actor);
+    if (att.next === state || /already attached|no pokémon/i.test(att.summary)) {
+      return {
+        next: att.next,
+        summary: att.summary,
+        blocked: true,
+        blockReason: /no pokémon/i.test(att.summary)
+          ? 'PLAY A BASIC POKÉMON FIRST'
+          : '1 ENERGY PER TURN LIMIT',
+      };
+    }
+    return {
+      next: {
+        ...att.next,
+        playsThisTurn: bumpPlays(state, actor),
+        cardsPlayed: [...(state.cardsPlayed ?? []), { player: actor, name: card.name, gameId: game.id }],
+      },
+      summary: att.summary,
+      callout: '+1 ENERGY ⚡ ATTACHED',
+      calloutColor: '#FACC15',
+    };
+  }
+
+  if (game.id === 'pokemon' && isPkmnTrainerCard(card)) {
+    const tr = resolvePokemonTrainerEffect(state, actor, card);
+    if (tr.blocked) {
+      return {
+        next: { ...state, actionLog: pushLog(state, actor, tr.summary), lastEvent: tr.summary },
+        summary: tr.summary,
+        blocked: true,
+        blockReason: tr.blockReason,
+      };
+    }
+    return {
+      next: syncActiveCards({
+        ...tr.next,
+        playsThisTurn: bumpPlays(state, actor),
+        step: state.step === 'DRAW' ? 'MAIN' : state.step,
+        cardsPlayed: [...(state.cardsPlayed ?? []), { player: actor, name: card.name, gameId: game.id }],
+        actionLog: pushLog(state, actor, tr.summary),
+        lastEvent: tr.summary,
+      }),
+      summary: tr.summary,
+      drawCards: tr.drawCards,
+      discardHandFirst: tr.discardHandFirst,
+      searchDeck: tr.searchDeck,
+      callout: tr.callout,
+      calloutColor: tr.calloutColor,
+    };
+  }
+
+  if (game.id === 'pokemon' && isPkmnEvolutionCard(card) && !casual && !opts.isSpecialSummon) {
+    const target =
+      field[actor].find((fc) => fc.instanceId === state.selectedSlot?.[actor]) ??
+      field[actor].find((fc) => fc.zone === 'active') ??
+      field[actor][0];
+    if (!target) {
+      const summary = 'Play a Basic Pokémon onto your Active spot before evolving.';
+      return {
+        next: { ...state, actionLog: pushLog(state, actor, summary), lastEvent: summary },
+        summary,
+        blocked: true,
+        blockReason: 'PLAY A BASIC POKÉMON FIRST',
+      };
+    }
+    const evo = resolveEvolveCard(state, game, actor, target.instanceId, card);
+    return {
+      next: { ...evo.next, playsThisTurn: bumpPlays(state, actor) },
+      summary: evo.summary,
+      callout: `EVOLVED → ${card.name.slice(0, 14).toUpperCase()}`,
+      calloutColor: '#A855F7',
+    };
+  }
+
+  // ---- 4. Homebrew / Custom Spell Cards -> resolve effect & send to GY ----
+  if (
+    game.id !== 'yugioh' &&
+    game.id !== 'mtg' &&
+    game.id !== 'pokemon' &&
+    game.id !== 'playing-cards' &&
+    isHomebrewSpellCard(card)
+  ) {
+    const hb = resolveHomebrewSpellEffect(state, actor, card);
+    const nextLife = { ...hb.next.life };
+    for (const ch of hb.lifeChanges) nextLife[ch.player] = Math.max(0, nextLife[ch.player] + ch.delta);
+    const tel = applyDamageTelemetry(state, actor, card.name, hb.lifeChanges);
+    return {
+      next: syncActiveCards({
+        ...hb.next,
+        life: nextLife,
+        winner: state.winner ?? detectWinner(game, nextLife),
+        damageDealt: tel.damageDealt,
+        biggestHit: tel.biggestHit,
+        playsThisTurn: bumpPlays(state, actor),
+        cardsPlayed: [...(state.cardsPlayed ?? []), { player: actor, name: card.name, gameId: game.id }],
+        actionLog: pushLog(state, actor, hb.summary),
+        lastEvent: hb.summary,
+      }),
+      summary: hb.summary,
+      lifeChanges: hb.lifeChanges,
+      drawCards: hb.drawCards,
+      callout: hb.callout,
+      calloutColor: hb.calloutColor,
+    };
+  }
+
+  // ---- 5. Yu-Gi-Oh! Spell Cards (Normal Spells resolve -> GY; Continuous stay in Spell/Trap Zone) ----
+  let effectiveFaceDown = Boolean(opts.faceDown);
+  let spellExtraDraw: number | undefined;
+  let spellExtraSearch: DeckSearchInstruction | undefined;
+  let spellDiscardIndices: number[] | undefined;
+  let customCallout: string | undefined;
+  let customCalloutColor: string | undefined;
+  const extraLifeChanges: Array<{ player: PlayerId; delta: number }> = [];
+
+  if (game.id === 'yugioh' && mech.cardClass === 'spell' && !effectiveFaceDown) {
+    const effRes = resolveYgoSpellOrTrapEffect(state, actor, card, opts);
+    if (effRes.blocked) {
+      return {
+        next: { ...state, actionLog: pushLog(state, actor, effRes.summary), lastEvent: effRes.summary },
+        summary: effRes.summary,
+        blocked: true,
+        blockReason: effRes.blockReason,
+        needsGyTarget: effRes.needsGyTarget,
+      };
+    }
+    if (effRes.sendSourceToGraveyard) {
+      const nextLife = { ...effRes.next.life };
+      for (const ch of effRes.lifeChanges) nextLife[ch.player] = Math.max(0, nextLife[ch.player] + ch.delta);
+      const tel = applyDamageTelemetry(state, actor, card.name, effRes.lifeChanges);
+      return {
+        next: syncActiveCards({
+          ...effRes.next,
+          life: nextLife,
+          winner: state.winner ?? detectWinner(game, nextLife),
+          damageDealt: tel.damageDealt,
+          biggestHit: tel.biggestHit,
+          playsThisTurn: bumpPlays(state, actor),
+          step: state.step === 'DRAW' ? 'MAIN' : state.step,
+          cardsPlayed: [...(state.cardsPlayed ?? []), { player: actor, name: card.name, gameId: game.id }],
+          actionLog: pushLog(state, actor, effRes.summary),
+          lastEvent: effRes.summary,
+        }),
+        summary: effRes.summary,
+        lifeChanges: effRes.lifeChanges,
+        drawCards: effRes.drawCards,
+        discardHandIndices: effRes.discardHandIndices,
+        searchDeck: effRes.searchDeck,
+        callout: effRes.callout,
+        calloutColor: effRes.calloutColor,
+      };
+    }
+    // Continuous / Field / Equip Spell stays face-up in Spell/Trap Zone + applies its activation effect
+    spellExtraDraw = effRes.drawCards;
+    spellExtraSearch = effRes.searchDeck;
+    spellDiscardIndices = effRes.discardHandIndices;
+    customCallout = effRes.callout;
+    customCalloutColor = effRes.calloutColor;
+    extraLifeChanges.push(...effRes.lifeChanges);
+  }
+
+  // ---- 6. Yu-Gi-Oh! Trap Cards: Must be Set Face-Down (unless hand-activatable like Infinite Impermanence) ----
+  if (game.id === 'yugioh' && mech.cardClass === 'trap') {
+    if (!effectiveFaceDown && isYgoHandActivatableTrap(card, field[actor])) {
+      const effRes = resolveYgoSpellOrTrapEffect(state, actor, card, opts);
+      if (effRes.blocked) {
+        return {
+          next: { ...state, actionLog: pushLog(state, actor, effRes.summary), lastEvent: effRes.summary },
+          summary: effRes.summary,
+          blocked: true,
+          blockReason: effRes.blockReason,
+        };
+      }
+      if (effRes.sendSourceToGraveyard) {
+        return {
+          next: syncActiveCards({
+            ...effRes.next,
+            playsThisTurn: bumpPlays(state, actor),
+            cardsPlayed: [...(state.cardsPlayed ?? []), { player: actor, name: card.name, gameId: game.id }],
+            actionLog: pushLog(state, actor, effRes.summary),
+            lastEvent: effRes.summary,
+          }),
+          summary: effRes.summary,
+          callout: effRes.callout,
+          calloutColor: effRes.calloutColor,
+        };
+      }
+    } else if (!effectiveFaceDown) {
+      effectiveFaceDown = true;
+      customCallout = 'TRAP SET FACE-DOWN';
+      customCalloutColor = '#E5A93B';
+    }
+  }
+
+  // ---- 7. Yu-Gi-Oh! Monsters: STRICT Tribute Enforcement + Guaranteed Removal to GY ----
   let tributeNote = '';
   const normalSummoned = {
     p1: Boolean(state.normalSummonedThisTurn?.p1),
     p2: Boolean(state.normalSummonedThisTurn?.p2),
   };
+  let isSpecial = Boolean(opts.isSpecialSummon);
+  let monsterDiscardIndices: number[] | undefined;
+
   if (game.id === 'yugioh' && mech.cardClass === 'monster') {
-    if (opts.tributeIds && opts.tributeIds.length > 0) {
+    if (!casual && !isSpecial) {
+      const spec = getSpecialSummonEligibility(
+        card,
+        actor,
+        state,
+        opts.hand ?? [],
+        opts.sourceHandIndex,
+      );
+      if (spec.mustSpecialSummon) {
+        if (!spec.canSpecialSummon) {
+          const reason = spec.reason ?? `${card.name} must be Special Summoned.`;
+          return {
+            next: { ...state, actionLog: pushLog(state, actor, reason), lastEvent: reason },
+            summary: reason,
+            blocked: true,
+            blockReason: reason,
+          };
+        }
+        isSpecial = true;
+        tributeNote = ' (Special Summoned)';
+        customCallout = spec.label ?? 'SPECIAL SUMMON';
+        customCalloutColor = '#38BDF8';
+        if (spec.discardIndex !== undefined) {
+          const discarded = (opts.hand ?? [])[spec.discardIndex];
+          if (discarded) nextGrave[actor].unshift(discarded);
+          monsterDiscardIndices = [spec.discardIndex];
+        }
+      }
+    }
+
+    if (!casual && !isSpecial && normalSummoned[actor]) {
+      const summary = 'Already Normal Summoned this turn (1 Normal Summon / turn).';
+      return {
+        next: { ...state, actionLog: pushLog(state, actor, summary), lastEvent: summary },
+        summary,
+        blocked: true,
+        blockReason: '1 NORMAL SUMMON PER TURN',
+      };
+    }
+
+    const req = requiredYgoTributes(card);
+    if (!casual && !isSpecial && req > 0) {
+      const myMonsters = field[actor].filter((fc) => fc.zone === 'monster');
+      const validIds = Array.from(
+        new Set(
+          (opts.tributeIds ?? []).filter((id) => myMonsters.some((m) => m.instanceId === id)),
+        ),
+      );
+      if (validIds.length < req) {
+        if (myMonsters.length < req) {
+          const summary = `${card.name} (Lv${toNumber(card.stats.level) ?? 0}) requires ${req} tribute${req > 1 ? 's' : ''} (you have ${myMonsters.length} monster${myMonsters.length === 1 ? '' : 's'}).`;
+          return {
+            next: { ...state, actionLog: pushLog(state, actor, summary), lastEvent: summary },
+            summary,
+            blocked: true,
+            blockReason: `NEEDS ${req} TRIBUTE${req > 1 ? 'S' : ''} (${myMonsters.length}/${req} ON FIELD)`,
+          };
+        }
+        const summary = `Select ${req} monster${req > 1 ? 's' : ''} to tribute for ${card.name}.`;
+        return {
+          next: state,
+          summary,
+          blocked: true,
+          needsTributes: req,
+          blockReason: `SELECT ${req} MONSTER${req > 1 ? 'S' : ''} TO TRIBUTE`,
+        };
+      }
+      const sacrificeSet = new Set(validIds.slice(0, req));
       const removed: string[] = [];
       field[actor] = field[actor].filter((fc) => {
-        if (opts.tributeIds!.includes(fc.instanceId)) {
+        if (sacrificeSet.has(fc.instanceId)) {
+          nextGrave[actor].unshift(fc.card);
+          removed.push(fc.card.name);
+          return false;
+        }
+        return true;
+      });
+      tributeNote = ` (tributed ${removed.join(', ')})`;
+      customCallout = `TRIBUTED ${removed.length} → ${card.name.slice(0, 14).toUpperCase()}`;
+      customCalloutColor = '#E5A93B';
+    } else if (opts.tributeIds && opts.tributeIds.length > 0) {
+      const sacrificeSet = new Set(opts.tributeIds);
+      const removed: string[] = [];
+      field[actor] = field[actor].filter((fc) => {
+        if (sacrificeSet.has(fc.instanceId)) {
           nextGrave[actor].unshift(fc.card);
           removed.push(fc.card.name);
           return false;
@@ -604,24 +952,8 @@ export function resolveSummonRule(
       });
       if (removed.length > 0) tributeNote = ` (tributed ${removed.join(', ')})`;
     }
-    const req = requiredYgoTributes(card);
-    if (!casual && !opts.faceDown && opts.tributeIds === undefined && req > 0) {
-      // Allow placement in casual mode or report tribute reminder cleanly without blocking demos
-      tributeNote = ` (Lv${toNumber(card.stats.level) ?? 0} — ${req} tribute${req > 1 ? 's' : ''})`;
-    }
-    if (!casual && normalSummoned[actor]) {
-      const summary = `Already Normal Summoned this turn (toggle CASUAL or use Special/Spell).`;
-      return {
-        next: syncActiveCards({
-          ...state,
-          field,
-          actionLog: pushLog(state, actor, summary),
-          lastEvent: summary,
-        }),
-        summary,
-      };
-    }
-    normalSummoned[actor] = true;
+
+    if (!isSpecial) normalSummoned[actor] = true;
   }
 
   // Determine target zone per game
@@ -639,7 +971,7 @@ export function resolveSummonRule(
     }
   }
 
-  // Enforce zone slot caps (replacing only when 1-card War flip replaces previous flip)
+  // Enforce zone slot caps (checked AFTER removing tributed monsters!)
   if (game.id === 'playing-cards' && state.variant !== 'blackjack') {
     field[actor] = field[actor].filter((fc) => fc.zone !== 'hand');
   } else {
@@ -655,11 +987,13 @@ export function resolveSummonRule(
           lastEvent: summary,
         }),
         summary,
+        blocked: true,
+        blockReason: `${zone.toUpperCase()} ZONE FULL (${zoneLimit}/${zoneLimit})`,
       };
     }
   }
 
-  const faceDown = Boolean(opts.faceDown);
+  const faceDown = effectiveFaceDown;
   const pos: CardPosition = faceDown ? 'defense' : card.position ?? 'attack';
   const instanceId = `fc-${actor}-${slotIdSeq++}`;
   const placed: FieldCard = {
@@ -698,21 +1032,51 @@ export function resolveSummonRule(
     [actor]: instanceId,
   };
 
+  let nextState: DuelState = syncActiveCards({
+    ...state,
+    field,
+    selectedSlot: sel,
+    graveyard: nextGrave,
+    normalSummonedThisTurn: normalSummoned,
+    landsPlayedThisTurn: landsPlayed,
+    playsThisTurn: bumpPlays(state, actor),
+    phase: 'SUMMONED',
+    step: state.step === 'DRAW' ? 'MAIN' : state.step,
+    cardsPlayed: [...(state.cardsPlayed ?? []), { player: actor, name: card.name, gameId: game.id }],
+    actionLog: pushLog(state, actor, summary),
+    activePrompt: prompt,
+    lastEvent: summary,
+  });
+
+  // Apply On-Summon / ETB bonuses (e.g. Magician's Rod, Kalonian Hydra, Spark Cat)
+  const etb = resolveOnPlayBonus(nextState, game, actor, placed);
+  nextState = syncActiveCards(etb.next);
+  extraLifeChanges.push(...etb.lifeChanges);
+
+  if (extraLifeChanges.length > 0) {
+    const nextLife = { ...nextState.life };
+    for (const ch of extraLifeChanges) {
+      nextLife[ch.player] = Math.max(0, nextLife[ch.player] + ch.delta);
+    }
+    const tel = applyDamageTelemetry(nextState, actor, card.name, extraLifeChanges);
+    nextState = {
+      ...nextState,
+      life: nextLife,
+      winner: nextState.winner ?? detectWinner(game, nextLife),
+      damageDealt: tel.damageDealt,
+      biggestHit: tel.biggestHit,
+    };
+  }
+
   return {
-    next: syncActiveCards({
-      ...state,
-      field,
-      selectedSlot: sel,
-      graveyard: nextGrave,
-      normalSummonedThisTurn: normalSummoned,
-      phase: 'SUMMONED',
-      step: state.step === 'DRAW' ? 'MAIN' : state.step,
-      cardsPlayed: [...(state.cardsPlayed ?? []), { player: actor, name: card.name, gameId: game.id }],
-      actionLog: pushLog(state, actor, summary),
-      activePrompt: prompt,
-      lastEvent: summary,
-    }),
-    summary,
+    next: nextState,
+    summary: etb.note ? `${summary} · ${etb.note}` : summary,
+    lifeChanges: extraLifeChanges.length > 0 ? extraLifeChanges : undefined,
+    drawCards: spellExtraDraw ?? etb.drawCards,
+    discardHandIndices: monsterDiscardIndices ?? spellDiscardIndices,
+    searchDeck: spellExtraSearch ?? etb.searchDeck,
+    callout: customCallout ?? (etb.note ? etb.note.slice(0, 26).toUpperCase() : undefined),
+    calloutColor: customCalloutColor,
   };
 }
 
@@ -764,6 +1128,7 @@ export function resolveReviveFromGraveyard(
     game,
     actor,
     card,
+    { isSpecialSummon: true },
   );
   return {
     next: { ...res.next, casualMode: state.casualMode },
@@ -817,19 +1182,32 @@ export function resolveToggleTap(
   const fc = field[actor].find((x) => x.instanceId === (instanceId ?? state.selectedSlot?.[actor]));
   if (!fc) return { next: state, summary: 'No card selected.' };
   fc.tapped = !fc.tapped;
-  const isLand =
+  const mech = state.gameId === 'mtg' ? extractCardMechanics('mtg', fc.card) : null;
+  const isLand = mech?.cardClass === 'land';
+  const effLow = (fc.card.effect ?? '').toLowerCase();
+  const isManaRock =
     state.gameId === 'mtg' &&
-    extractCardMechanics('mtg', fc.card).cardClass === 'land';
+    !isLand &&
+    /\{t\}:.*add\s+(?:\{[wubrgc]\}|one mana|two mana|three mana)/i.test(effLow);
+  const manaGain = isLand
+    ? 1
+    : isManaRock
+      ? /\{c\}\{c\}|two mana/i.test(effLow)
+        ? 2
+        : /three mana/i.test(effLow)
+          ? 3
+          : 1
+      : 0;
   const manaPool = {
     p1: state.manaPool?.p1 ?? 0,
     p2: state.manaPool?.p2 ?? 0,
   };
-  if (isLand && fc.tapped) {
-    manaPool[actor] += 1;
+  if (manaGain > 0 && fc.tapped) {
+    manaPool[actor] += manaGain;
   }
   const summary =
-    isLand && fc.tapped
-      ? `${fc.card.name} tapped (+1 Mana)`
+    manaGain > 0 && fc.tapped
+      ? `${fc.card.name} tapped (+${manaGain} Mana)`
       : `${fc.card.name} ${fc.tapped ? 'tapped' : 'untapped'}`;
   return {
     next: syncActiveCards({
@@ -895,6 +1273,7 @@ export function resolveAttachEnergy(
       ...state,
       field,
       energyAttachedThisTurn: attached,
+      playsThisTurn: bumpPlays(state, actor),
       actionLog: pushLog(state, actor, summary),
       lastEvent: summary,
     }),
@@ -952,6 +1331,7 @@ export function resolveEvolveCard(
     next: syncActiveCards({
       ...state,
       field,
+      playsThisTurn: bumpPlays(state, actor),
       phase: 'SUMMONED',
       cardsPlayed: [...(state.cardsPlayed ?? []), { player: actor, name: evolvedCard.name, gameId: game.id }],
       actionLog: pushLog(state, actor, summary),
@@ -1243,8 +1623,8 @@ export function resolveAttackRule(
     }
   }
 
-  // Yu-Gi-Oh! Trap reaction window
-  if (game.id === 'yugioh' && !opts.bypassReaction) {
+  // Yu-Gi-Oh! Trap reaction window (blocked if Jinzo is face-up!)
+  if (game.id === 'yugioh' && !opts.bypassReaction && !isYgoJinzoActive(state)) {
     const defTrap = field[defender].find((fc) => fc.zone === 'spell-trap' && fc.faceDown);
     if (defTrap) {
       const rx: PendingReaction = {
@@ -1319,7 +1699,7 @@ export function resolveAttackRule(
   let spotlight = state.spotlight ?? null;
 
   if (game.id === 'yugioh') {
-    const { atk } = getEffectiveStats(atkFc);
+    const { atk } = getEffectiveStats(atkFc, state);
     const defMonsters = field[defender].filter((fc) => fc.zone === 'monster');
     const defFc =
       (opts.targetId ? defMonsters.find((x) => x.instanceId === opts.targetId) : undefined) ??
@@ -1332,7 +1712,7 @@ export function resolveAttackRule(
       summary = `${atkFc.card.name} attacks directly! ${defender.toUpperCase()} -${atk} LP.`;
     } else {
       defFc.faceDown = false; // Attacking a face-down monster flips it face-up!
-      const { atk: defAtk, def: defDef } = getEffectiveStats(defFc);
+      const { atk: defAtk, def: defDef } = getEffectiveStats(defFc, state);
       if (defFc.position === 'attack') {
         if (atk > defAtk) {
           const diff = atk - defAtk;
@@ -1581,20 +1961,10 @@ export function resolveReactionResponse(
       if (trapFc) {
         trapFc.faceDown = false;
         const act = resolveActivateEffect({ ...cleared, field }, game, responder, trapFc.instanceId);
-        // Move used Trap to graveyard after resolving
-        const nextField = ensureField(act.next);
-        nextField[responder] = nextField[responder].filter((fc) => fc.instanceId !== trapFc.instanceId);
-        const nextGrave = {
-          p1: [...(act.next.graveyard?.p1 ?? [])],
-          p2: [...(act.next.graveyard?.p2 ?? [])],
-        };
-        nextGrave[responder].unshift(trapFc.card);
         return {
           ...act,
           next: syncActiveCards({
             ...act.next,
-            field: nextField,
-            graveyard: nextGrave,
             spotlight: { card: trapFc.card, owner: responder, faceDown: false, label: 'TRAP!', expiresAt: Date.now() + 2500 },
           }),
         };
@@ -1637,33 +2007,20 @@ export function resolveReactionResponse(
         summary,
       };
     }
-    // Pass: resolve the original spell!
-    return resolveSummonRule(cleared, game, rx.actor, rx.sourceCard, { zone: 'hand' }).next === cleared
-      ? { next: cleared, lifeChanges: [], summary: 'Spell fizzled.' }
-      : (() => {
-          const eff = rx.sourceCard.effect ?? '';
-          const lifeChanges: Array<{ player: PlayerId; delta: number }> = [];
-          const dmgMatch = eff.match(/deals?\s+(\d+)\s+damage/i);
-          if (dmgMatch) lifeChanges.push({ player: responder, delta: -Number(dmgMatch[1]) });
-          const healMatch = eff.match(/(?:gain|heal|recover)\s+(\d+)/i);
-          if (healMatch) lifeChanges.push({ player: rx.actor, delta: Number(healMatch[1]) });
-          nextGrave[rx.actor].unshift(rx.sourceCard);
-          const tel = applyDamageTelemetry(cleared, rx.actor, rx.sourceCard.name, lifeChanges);
-          const summary = `${rx.sourceCard.name} resolved -> GY`;
-          return {
-            next: syncActiveCards({
-              ...cleared,
-              field,
-              graveyard: nextGrave,
-              damageDealt: tel.damageDealt,
-              biggestHit: tel.biggestHit,
-              actionLog: pushLog(cleared, rx.actor, summary),
-              lastEvent: summary,
-            }),
-            lifeChanges,
-            summary,
-          };
-        })();
+    // Pass: resolve the original spell via full MTG spell resolver!
+    const effRes = resolveMtgSpellEffect(cleared, rx.actor, rx.sourceCard);
+    const tel = applyDamageTelemetry(cleared, rx.actor, rx.sourceCard.name, effRes.lifeChanges);
+    return {
+      next: syncActiveCards({
+        ...effRes.next,
+        damageDealt: tel.damageDealt,
+        biggestHit: tel.biggestHit,
+        actionLog: pushLog(cleared, rx.actor, effRes.summary),
+        lastEvent: effRes.summary,
+      }),
+      lifeChanges: effRes.lifeChanges,
+      summary: effRes.summary,
+    };
   }
 
   return { next: cleared, lifeChanges: [], summary: 'Reaction passed.' };
@@ -1701,9 +2058,10 @@ export function resolveDefendToggle(
 
 export function resolveActivateEffect(
   state: DuelState,
-  _game: GameConfig,
+  game: GameConfig,
   actor: PlayerId,
   instanceId?: string,
+  ctx: CardEffectContext = {},
 ): RuleResolution {
   const defender = opponentOf(actor);
   const field = ensureField(state);
@@ -1722,6 +2080,42 @@ export function resolveActivateEffect(
       next: { ...state, phase: 'ACTIVATED', actionLog: pushLog(state, actor, summary), lastEvent: summary },
       lifeChanges,
       summary,
+    };
+  }
+
+  // Delegate Yu-Gi-Oh! Spell/Trap activations on the field to the real card effects resolver!
+  if (game.id === 'yugioh' && fc.zone === 'spell-trap') {
+    const effRes = resolveYgoSpellOrTrapEffect(state, actor, fc.card, ctx);
+    if (effRes.blocked) {
+      return {
+        next: { ...state, actionLog: pushLog(state, actor, effRes.summary), lastEvent: effRes.summary },
+        lifeChanges: [],
+        summary: effRes.summary,
+        blocked: true,
+        blockReason: effRes.blockReason,
+      };
+    }
+    const postField = ensureField(effRes.next);
+    if (effRes.sendSourceToGraveyard) {
+      postField[actor] = postField[actor].filter((x) => x.instanceId !== fc.instanceId);
+    } else {
+      const slot = postField[actor].find((x) => x.instanceId === fc.instanceId);
+      if (slot) slot.faceDown = false;
+    }
+    const tel = applyDamageTelemetry(state, actor, fc.card.name, effRes.lifeChanges);
+    return {
+      next: syncActiveCards({
+        ...effRes.next,
+        field: postField,
+        playsThisTurn: bumpPlays(state, actor),
+        damageDealt: tel.damageDealt,
+        biggestHit: tel.biggestHit,
+        actionLog: pushLog(state, actor, effRes.summary),
+        activePrompt: null,
+        lastEvent: effRes.summary,
+      }),
+      lifeChanges: effRes.lifeChanges,
+      summary: effRes.summary,
     };
   }
 
@@ -1766,6 +2160,7 @@ export function resolveActivateEffect(
       ...state,
       field,
       graveyard: nextGrave,
+      playsThisTurn: bumpPlays(state, actor),
       phase: 'ACTIVATED',
       spotlight: { card: fc.card, owner: actor, faceDown: false, label: 'EFFECT', expiresAt: Date.now() + 2200 },
       damageDealt: tel.damageDealt,
@@ -1833,6 +2228,9 @@ export function advanceTurnStep(state: DuelState, endTurn = false): DuelState {
     phase: 'IDLE',
     normalSummonedThisTurn: { p1: false, p2: false },
     energyAttachedThisTurn: { p1: false, p2: false },
+    landsPlayedThisTurn: { p1: 0, p2: 0 },
+    drawsThisTurn: { p1: 0, p2: 0 },
+    playsThisTurn: { p1: 0, p2: 0 },
     pendingReaction: null,
     actionLog: pushLog(state, nextTurn, summary),
     activePrompt: null,
@@ -1844,7 +2242,7 @@ export function advanceTurnStep(state: DuelState, endTurn = false): DuelState {
 // Tactical Tabletop Utilities: Effective Stats, Duel Clash Preview,
 // Buffs/Debuffs, Tokens, LIFO Chain Stack & Phase Reminders
 // ---------------------------------------------------------------------------
-export function getEffectiveStats(fc: FieldCard): {
+export function getEffectiveStats(fc: FieldCard, state?: DuelState): {
   atk: number;
   def: number;
   atkMod: number;
@@ -1852,7 +2250,15 @@ export function getEffectiveStats(fc: FieldCard): {
 } {
   const baseAtk = toNumber(fc.card.stats.atk ?? fc.card.stats.power) ?? 0;
   const baseDef = toNumber(fc.card.stats.def ?? fc.card.stats.toughness) ?? 0;
-  const atkMod = fc.atkMod ?? 0;
+  let passiveAtk = 0;
+  if (state && /dark magician girl/i.test(fc.card.name)) {
+    const allGy = [...(state.graveyard?.p1 ?? []), ...(state.graveyard?.p2 ?? [])];
+    const dmCount = allGy.filter((c) =>
+      /^(dark magician|magician of black chaos)$/i.test(c.name.trim()),
+    ).length;
+    passiveAtk += dmCount * 300;
+  }
+  const atkMod = (fc.atkMod ?? 0) + passiveAtk;
   const defMod = fc.defMod ?? 0;
   const counters = fc.counters ?? 0;
   return {

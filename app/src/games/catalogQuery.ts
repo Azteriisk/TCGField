@@ -11,9 +11,11 @@ export interface CatalogFilters {
   ygoArchetype?: string;
   // Magic: The Gathering
   mtgColors?: string[];
+  mtgColorMatch?: 'blended' | 'exact';
   mtgColorIdentity?: string[];
   mtgCommanderOnly?: boolean;
   mtgType?: string;
+  mtgSubtype?: string;
   mtgRarity?: string;
   mtgCmc?: string;
   mtgSet?: string;
@@ -61,13 +63,30 @@ export function buildScryfallQuery(filters: CatalogFilters): string {
   if (filters.mtgCommanderOnly) parts.push('is:commander');
   if (filters.mtgColors && filters.mtgColors.length > 0) {
     const colorLetters = filters.mtgColors.join('').toLowerCase();
-    parts.push(`c:${colorLetters}`);
+    if (filters.mtgColorMatch === 'blended') {
+      parts.push(`id<=${colorLetters}`);
+    } else {
+      parts.push(`c:${colorLetters}`);
+    }
   }
   if (filters.mtgColorIdentity && filters.mtgColorIdentity.length > 0) {
     const idLetters = filters.mtgColorIdentity.join('').toLowerCase();
-    parts.push(`id<=${idLetters}`);
+    const token = `id<=${idLetters}`;
+    if (!parts.includes(token)) parts.push(token);
   }
-  if (filters.mtgType) parts.push(`t:${filters.mtgType.toLowerCase()}`);
+  if (filters.mtgType) {
+    if (filters.mtgType === 'Noncreature') {
+      parts.push('(t:instant OR t:sorcery OR t:enchantment OR t:artifact)');
+    } else {
+      parts.push(`t:${filters.mtgType.toLowerCase()}`);
+    }
+  }
+  if (filters.mtgSubtype && filters.mtgSubtype.trim()) {
+    const sub = filters.mtgSubtype.trim().toLowerCase().replace(/["\\]/g, '');
+    if (sub) {
+      parts.push(sub.includes(' ') ? `t:"${sub}"` : `t:${sub}`);
+    }
+  }
   if (filters.mtgSet) parts.push(`e:${filters.mtgSet.toLowerCase()}`);
   if (filters.mtgRarity) parts.push(`r:${filters.mtgRarity.toLowerCase()}`);
   if (filters.mtgCmc) parts.push(`cmc${filters.mtgCmc}`);

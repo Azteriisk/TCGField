@@ -14,7 +14,15 @@ import type {
   VirtualDeck,
 } from '../types.ts';
 import type { ReactionChoice } from './rulesEngine.ts';
-import { evaluateBlackjackHand } from './rulesEngine.ts';
+import { evaluateBlackjackHand, requiredYgoTributes } from './rulesEngine.ts';
+import {
+  getSpecialSummonEligibility,
+  getYgoSpellTrapKind,
+  isPkmnEnergyCard,
+  isPkmnEvolutionCard,
+  isPkmnTrainerCard,
+  isYgoMonsterCard,
+} from './cardEffects.ts';
 
 export interface BotSessionState {
   difficulty: BotDifficulty;
@@ -34,7 +42,15 @@ export interface BotSessionState {
 
 export type BotAction =
   | { type: 'draw'; label: string }
-  | { type: 'summon'; handIndex: number; faceDown?: boolean; label: string }
+  | {
+      type: 'summon';
+      handIndex: number;
+      faceDown?: boolean;
+      tributeIds?: string[];
+      isSpecialSummon?: boolean;
+      gyTarget?: { owner: PlayerId; graveIndex: number };
+      label: string;
+    }
   | { type: 'cast-commander'; label: string }
   | { type: 'attach-energy'; targetInstanceId: string; handIndex?: number; label: string }
   | { type: 'evolve'; targetInstanceId: string; handIndex: number; label: string }
@@ -103,35 +119,34 @@ function isMtgSpell(card: ActiveCard): boolean {
 }
 
 function isYgoTrap(card: ActiveCard): boolean {
-  return /\btrap\b/i.test(card.type ?? '') || String(card.stats?.attribute ?? '').toUpperCase() === 'TRAP';
+  const k = getYgoSpellTrapKind(card);
+  return k === 'normal-trap' || k === 'continuous-trap';
 }
 
 function isYgoSpell(card: ActiveCard): boolean {
-  return /\bspell\b/i.test(card.type ?? '') || String(card.stats?.attribute ?? '').toUpperCase() === 'SPELL';
+  const k = getYgoSpellTrapKind(card);
+  return k === 'normal-spell' || k === 'continuous-spell';
 }
 
 function isYgoMonster(card: ActiveCard): boolean {
-  return !isYgoTrap(card) && !isYgoSpell(card);
+  return isYgoMonsterCard(card);
 }
 
 function isPkmnEnergy(card: ActiveCard): boolean {
-  return /\benergy\b/i.test(card.type ?? '') || /\benergy\b/i.test(card.name);
+  return isPkmnEnergyCard(card);
 }
 
 function isPkmnTrainer(card: ActiveCard): boolean {
-  return /\btrainer\b/i.test(card.type ?? '') || String(card.stats?.types ?? '').toLowerCase() === 'trainer';
+  return isPkmnTrainerCard(card);
 }
 
 function isPkmnBasic(card: ActiveCard): boolean {
   if (isPkmnEnergy(card) || isPkmnTrainer(card)) return false;
-  const st = `${card.type ?? ''} ${card.stats?.stage ?? ''}`.toLowerCase();
-  return st.includes('basic') || (!st.includes('stage 1') && !st.includes('stage1') && !st.includes('stage 2') && !st.includes('stage2'));
+  return !isPkmnEvolutionCard(card);
 }
 
 function isPkmnEvolution(card: ActiveCard): boolean {
-  if (isPkmnEnergy(card) || isPkmnTrainer(card)) return false;
-  const st = `${card.type ?? ''} ${card.stats?.stage ?? ''}`.toLowerCase();
-  return st.includes('stage 1') || st.includes('stage1') || st.includes('stage 2') || st.includes('stage2');
+  return isPkmnEvolutionCard(card);
 }
 
 function cardCombatPower(card: ActiveCard, gameId: string): number {
@@ -428,41 +443,153 @@ export function decideNextBotStep(
   if (game.id === 'yugioh') {
     const botMonsters = botField.filter((fc) => fc.zone === 'monster');
     const botBackrow = botField.filter((fc) => fc.zone === 'spell-trap');
+    const enemyMonsters = enemyField.filter((fc) => fc.zone === 'monster');
+    const enemyBackrow = enemyField.filter((fc) => fc.zone === 'spell-trap');
     const maxPlays = diff === 'easy' ? 1 : diff === 'medium' ? 2 : 3;
+    const alreadyNormalSummoned = Boolean(state.normalSummonedThisTurn?.[botPlayer]);
 
     if (bot.playsThisTurn < maxPlays) {
-      // Summon strongest monster if monster zone has room and hasn't summoned monster yet (or hard tempo)
-      const monsterIndices = bot.hand
-        .map((c, idx) => ({ c, idx, atk: cardCombatPower(c, 'yugioh') }))
-        .filter(({ c }) => isYgoMonster(c));
-
-      if (monsterIndices.length > 0 && botMonsters.length < 5 && (bot.playsThisTurn === 0 || diff === 'hard')) {
-        monsterIndices.sort((a, b) => b.atk - a.atk);
-        const chosen =
-          diff === 'easy' && monsterIndices.length > 1 && rng() < 0.45
-            ? monsterIndices[monsterIndices.length - 1]
-            : monsterIndices[0];
-        return {
-          type: 'summon',
-          handIndex: chosen.idx,
-          faceDown: false,
-          label: `BOT SUMMONS ${chosen.c.name.toUpperCase()}`,
-        };
+      // 2a. Check legal Special Summons first (e.g. Blue-Eyes Alternative White Dragon)
+      if (botMonsters.length < 5) {
+        for (let idx = 0; idx < bot.hand.length; idx++) {
+          const c = bot.hand[idx];
+          if (!isYgoMonster(c)) continue;
+          const spec = getSpecialSummonEligibility(c, botPlayer, state, bot.hand, idx);
+          if (spec.canSpecialSummon && spec.mustSpecialSummon) {
+            return {
+              type: 'summon',
+              handIndex: idx,
+              isSpecialSummon: true,
+              faceDown: false,
+              label: `BOT SPECIAL SUMMONS ${c.name.toUpperCase()}`,
+            };
+          }
+        }
       }
 
-      // Play Spell or Set Trap if backrow has room
-      if (botBackrow.length < 4) {
-        const spellIdx = bot.hand.findIndex((c) => isYgoSpell(c));
-        if (spellIdx >= 0 && (diff !== 'easy' || rng() < 0.5)) {
+      // 2b. Legal Normal Summon / Tribute Summon (STRICTly enforces 0 / 1 / 2 tributes!)
+      if (!alreadyNormalSummoned) {
+        const sortedBoardWeakest = [...botMonsters].sort(
+          (a, b) => cardCombatPower(a.card, 'yugioh') - cardCombatPower(b.card, 'yugioh'),
+        );
+        const legalMonsters: Array<{
+          c: ActiveCard;
+          idx: number;
+          atk: number;
+          tributeIds?: string[];
+        }> = [];
+
+        for (let idx = 0; idx < bot.hand.length; idx++) {
+          const c = bot.hand[idx];
+          if (!isYgoMonster(c)) continue;
+          const spec = getSpecialSummonEligibility(c, botPlayer, state, bot.hand, idx);
+          if (spec.mustSpecialSummon) continue;
+          const req = requiredYgoTributes(c);
+          const atk = cardCombatPower(c, 'yugioh');
+          if (req === 0) {
+            if (botMonsters.length < 5) legalMonsters.push({ c, idx, atk });
+          } else if (botMonsters.length >= req) {
+            const toSac = sortedBoardWeakest.slice(0, req);
+            const maxSacAtk = toSac.reduce(
+              (m, fc) => Math.max(m, cardCombatPower(fc.card, 'yugioh')),
+              0,
+            );
+            if (atk > maxSacAtk) {
+              legalMonsters.push({
+                c,
+                idx,
+                atk,
+                tributeIds: toSac.map((fc) => fc.instanceId),
+              });
+            }
+          }
+        }
+
+        if (legalMonsters.length > 0) {
+          legalMonsters.sort((a, b) => b.atk - a.atk);
+          const chosen =
+            diff === 'easy' && legalMonsters.length > 1 && rng() < 0.45
+              ? legalMonsters[legalMonsters.length - 1]
+              : legalMonsters[0];
+          const isTrib = Boolean(chosen.tributeIds && chosen.tributeIds.length > 0);
           return {
             type: 'summon',
-            handIndex: spellIdx,
+            handIndex: chosen.idx,
             faceDown: false,
-            label: `BOT ACTIVATES ${bot.hand[spellIdx].name.toUpperCase()}`,
+            tributeIds: chosen.tributeIds,
+            label: isTrib
+              ? `BOT TRIBUTES FOR ${chosen.c.name.toUpperCase()}`
+              : `BOT SUMMONS ${chosen.c.name.toUpperCase()}`,
           };
         }
+      }
+
+      // 2c. Activate legal Spells (with real preconditions & GY targets!) or Set Traps
+      for (let idx = 0; idx < bot.hand.length; idx++) {
+        const c = bot.hand[idx];
+        if (!isYgoSpell(c)) continue;
+        const nm = c.name.trim().toLowerCase();
+        const kind = getYgoSpellTrapKind(c);
+        if (kind === 'continuous-spell' && botBackrow.length >= 5) continue;
+
+        if (nm === 'monster reborn') {
+          if (botMonsters.length >= 5) continue;
+          const gyCandidates: Array<{ owner: PlayerId; graveIndex: number; atk: number }> = [];
+          for (const owner of [botPlayer, enemy] as const) {
+            (state.graveyard?.[owner] ?? []).forEach((gc, graveIndex) => {
+              if (isYgoMonster(gc)) {
+                gyCandidates.push({ owner, graveIndex, atk: cardCombatPower(gc, 'yugioh') });
+              }
+            });
+          }
+          if (gyCandidates.length === 0) continue;
+          gyCandidates.sort((a, b) => b.atk - a.atk);
+          return {
+            type: 'summon',
+            handIndex: idx,
+            faceDown: false,
+            gyTarget: { owner: gyCandidates[0].owner, graveIndex: gyCandidates[0].graveIndex },
+            label: `BOT ACTIVATES ${c.name.toUpperCase()}`,
+          };
+        }
+        if (nm === 'return of the dragon lords') {
+          if (botMonsters.length >= 5) continue;
+          const dragonIdx = (state.graveyard?.[botPlayer] ?? []).findIndex(
+            (gc) => isYgoMonster(gc) && (parseNum(gc.stats?.level) === 7 || parseNum(gc.stats?.level) === 8),
+          );
+          if (dragonIdx < 0) continue;
+          return {
+            type: 'summon',
+            handIndex: idx,
+            faceDown: false,
+            gyTarget: { owner: botPlayer, graveIndex: dragonIdx },
+            label: `BOT ACTIVATES ${c.name.toUpperCase()}`,
+          };
+        }
+        if (nm === 'raigeki' && enemyMonsters.length === 0) continue;
+        if (nm === "harpie's feather duster" && enemyBackrow.length === 0) continue;
+        if (nm === 'called by the grave' && !(state.graveyard?.[enemy] ?? []).some((gc) => isYgoMonster(gc))) continue;
+        if (
+          nm === 'trade-in' &&
+          !bot.hand.some((hc, hi) => hi !== idx && isYgoMonster(hc) && parseNum(hc.stats?.level) === 8)
+        ) {
+          continue;
+        }
+        if (nm === 'the melody of awakening dragon' && bot.hand.length < 2) continue;
+
+        if (diff !== 'easy' || rng() < 0.6) {
+          return {
+            type: 'summon',
+            handIndex: idx,
+            faceDown: false,
+            label: `BOT ACTIVATES ${c.name.toUpperCase()}`,
+          };
+        }
+      }
+
+      if (botBackrow.length < 4) {
         const trapIdx = bot.hand.findIndex((c) => isYgoTrap(c));
-        if (trapIdx >= 0 && (diff !== 'easy' || rng() < 0.45)) {
+        if (trapIdx >= 0 && (diff !== 'easy' || rng() < 0.5)) {
           return {
             type: 'summon',
             handIndex: trapIdx,
@@ -481,7 +608,6 @@ export function decideNextBotStep(
           fc.position !== 'defense' &&
           !bot.attackedIds.includes(fc.instanceId),
       );
-      const enemyMonsters = enemyField.filter((fc) => fc.zone === 'monster');
 
       for (const atk of readyAttackers) {
         const myAtk = cardCombatPower(atk.card, 'yugioh');

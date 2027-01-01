@@ -31,7 +31,8 @@ import {
   getAttackGuardReason,
   extractCardMechanics,
 } from './rulesEngine.ts';
-import { computeTurnGuidance } from './turnHints.ts';
+import { computeTurnGuidance, getPullActionLabel, shouldRemindPlayBeforeEndTurn } from './turnHints.ts';
+import { getStandardHandLimit } from './cardEffects.ts';
 
 const GAMES_DIR = path.resolve(import.meta.dirname, '..', '..', '..', 'games');
 const loadGame = (id) => JSON.parse(fs.readFileSync(path.join(GAMES_DIR, id, 'game.json'), 'utf8'));
@@ -130,7 +131,7 @@ test('Yu-Gi-Oh: multi-card board, hidden Set card privacy, and Trap reaction wip
   assert.equal(rxRes.next.graveyard.p2[0].name, 'Mirror Force');
 });
 
-test('Yu-Gi-Oh: Flip Summon reveals face-down monster and tribute moves monsters to GY', () => {
+test('Yu-Gi-Oh: Flip Summon reveals face-down monster and strict tribute count moves sacrifices to GY', () => {
   let st = makeState(ygo, 'standard');
   st = resolveSummonRule(st, ygo, 'p1', CELTIC_GUARD, { faceDown: true }).next;
   assert.equal(st.field.p1[0].faceDown, true);
@@ -138,11 +139,34 @@ test('Yu-Gi-Oh: Flip Summon reveals face-down monster and tribute moves monsters
   assert.equal(st.field.p1[0].faceDown, false);
   assert.equal(st.field.p1[0].position, 'attack');
 
+  // Level 7 Dark Magician requires 2 tributes: 1 monster on field MUST be blocked and stay in play!
   st.normalSummonedThisTurn = { p1: false, p2: false };
-  const tribId = st.field.p1[0].instanceId;
-  st = resolveSummonRule(st, ygo, 'p1', DARK_MAGICIAN, { tributeIds: [tribId] }).next;
-  assert.equal(st.field.p1[0].card.name, 'Dark Magician');
-  assert.equal(st.graveyard.p1[0].name, 'Celtic Guardian');
+  const trib1 = st.field.p1[0].instanceId;
+  const blocked1 = resolveSummonRule(st, ygo, 'p1', DARK_MAGICIAN, { tributeIds: [trib1] });
+  assert.equal(blocked1.blocked, true);
+  assert.match(blocked1.blockReason ?? '', /NEEDS 2 TRIBUTES/i);
+  assert.equal(blocked1.next.field.p1.length, 1);
+
+  // Summon a 2nd Level 4 monster next turn -> now 2 monsters on field!
+  st.normalSummonedThisTurn = { p1: false, p2: false };
+  st = resolveSummonRule(st, ygo, 'p1', { ...CELTIC_GUARD, id: 'cg2', name: 'Vorse Raider' }).next;
+  assert.equal(st.field.p1.length, 2);
+
+  // Without tributeIds, requests tribute picker (needsTributes: 2)
+  st.normalSummonedThisTurn = { p1: false, p2: false };
+  const askPicker = resolveSummonRule(st, ygo, 'p1', DARK_MAGICIAN);
+  assert.equal(askPicker.blocked, true);
+  assert.equal(askPicker.needsTributes, 2);
+
+  // With both tributeIds, BOTH sacrificed monsters leave play -> Graveyard, only Dark Magician remains!
+  const [m1, m2] = st.field.p1.map((f) => f.instanceId);
+  const ok2 = resolveSummonRule(st, ygo, 'p1', DARK_MAGICIAN, { tributeIds: [m1, m2] });
+  assert.equal(ok2.blocked, undefined);
+  assert.equal(ok2.next.field.p1.length, 1);
+  assert.equal(ok2.next.field.p1[0].card.name, 'Dark Magician');
+  assert.equal(ok2.next.graveyard.p1.length, 2);
+  assert.ok(ok2.next.graveyard.p1.some((c) => c.name === 'Celtic Guardian'));
+  assert.ok(ok2.next.graveyard.p1.some((c) => c.name === 'Vorse Raider'));
 });
 
 test('MTG: multi-creature board, Instant -> GY without overwrite, Flying blocker, Trample & Lifelink', () => {
@@ -318,8 +342,8 @@ test('Yu-Gi-Oh utilities: Duel Clash preview math, stat mods, tokens, LIFO chain
     source: 'api',
   };
   let st = makeState(ygo, 'standard');
-  st = resolveSummonRule(st, ygo, 'p1', DARK_MAGICIAN).next;
-  st = resolveSummonRule(st, ygo, 'p2', BLUE_EYES).next;
+  st = resolveSummonRule(st, ygo, 'p1', DARK_MAGICIAN, { isSpecialSummon: true }).next;
+  st = resolveSummonRule(st, ygo, 'p2', BLUE_EYES, { isSpecialSummon: true }).next;
 
   // Dark Magician (2500) vs Blue-Eyes (3000) -> YOU -500 LP · KO (never +500!)
   const lossPrev = previewCombatOutcome(st, ygo, 'p1');
@@ -409,8 +433,8 @@ test('MTG Commander Damage (21 lethal) & Pokémon Weakness 2x KO math', () => {
     stats: { hp: 120, types: 'Fire', weakness: 'Water ×2', attack: 'Fire Spin (100)' },
     source: 'api',
   };
-  p = resolveSummonRule(p, pkmn, 'p1', blastoise).next;
-  p = resolveSummonRule(p, pkmn, 'p2', charizard).next;
+  p = resolveSummonRule(p, pkmn, 'p1', blastoise, { isSpecialSummon: true }).next;
+  p = resolveSummonRule(p, pkmn, 'p2', charizard, { isSpecialSummon: true }).next;
   const hit = resolveAttackRule(p, pkmn, 'p1', 0);
   assert.match(hit.summary, /WEAKNESS ×2!/i);
   assert.match(hit.summary, /KO!/i);
@@ -536,4 +560,133 @@ test('5-game regression fixes: MTG Lands/Instants, Homebrew Power vs Shield, Bla
     source: 'api',
   });
   assert.equal(vulpixMech.attacks[0]?.name, 'Confuse Ray');
+});
+
+test('Gameplay mechanics: Monster Reborn spell, Raigeki, Trade-In, hand limit 5, play-before-pass reminder, MTG/Pkmn effects', () => {
+  // 1. Monster Reborn is strictly a Spell (never a Monster), requires a GY monster, revives it, and goes to GY!
+  const monsterReborn = {
+    id: '83764719',
+    name: 'Monster Reborn',
+    type: 'Spell Card',
+    stats: { atk: '-', def: '-', level: '-', attribute: 'SPELL' },
+    effect: 'Target 1 monster in either GY; Special Summon it.',
+    source: 'api',
+  };
+  assert.equal(extractCardMechanics('yugioh', monsterReborn).cardClass, 'spell');
+
+  let st = makeState(ygo, 'standard');
+  const emptyReborn = resolveSummonRule(st, ygo, 'p1', monsterReborn);
+  assert.equal(emptyReborn.blocked, true);
+  assert.match(emptyReborn.blockReason ?? '', /NO MONSTERS IN EITHER GY/i);
+  assert.equal(emptyReborn.next.field.p1.length, 0);
+
+  // Put Dark Magician in Opponent's GY -> Monster Reborn asks for GY target picker!
+  st.graveyard.p2 = [DARK_MAGICIAN];
+  const pickReborn = resolveSummonRule(st, ygo, 'p1', monsterReborn);
+  assert.equal(pickReborn.blocked, true);
+  assert.equal(pickReborn.needsGyTarget?.candidates.length, 1);
+  assert.equal(pickReborn.needsGyTarget?.candidates[0].owner, 'p2');
+
+  // Confirm GY target -> Special Summons Dark Magician to P1's field (0 tributes, keeps Normal Summon!) & sends Monster Reborn to P1 GY
+  const okReborn = resolveSummonRule(st, ygo, 'p1', monsterReborn, {
+    gyTarget: { owner: 'p2', graveIndex: 0 },
+  });
+  assert.equal(okReborn.blocked, undefined);
+  assert.equal(okReborn.next.field.p1.length, 1);
+  assert.equal(okReborn.next.field.p1[0].card.name, 'Dark Magician');
+  assert.equal(okReborn.next.graveyard.p1[0].name, 'Monster Reborn');
+  assert.equal(okReborn.next.graveyard.p2.length, 0);
+  assert.equal(okReborn.next.normalSummonedThisTurn?.p1, false);
+
+  // 2. Raigeki destroys all opponent monsters and goes to GY
+  const raigeki = {
+    id: '12580477',
+    name: 'Raigeki',
+    type: 'Spell Card',
+    stats: { attribute: 'SPELL' },
+    effect: 'Destroy all monsters your opponent controls.',
+    source: 'api',
+  };
+  let st2 = resolveSummonRule(okReborn.next, ygo, 'p2', CELTIC_GUARD).next;
+  assert.equal(st2.field.p2.length, 1);
+  const raiRes = resolveSummonRule(st2, ygo, 'p1', raigeki);
+  assert.equal(raiRes.blocked, undefined);
+  assert.equal(raiRes.next.field.p2.length, 0);
+  assert.equal(raiRes.next.graveyard.p2[0].name, 'Celtic Guardian');
+  assert.equal(raiRes.next.graveyard.p1[0].name, 'Raigeki');
+
+  // 3. Trade-In requires Level 8 monster in hand; discards it and returns drawCards: 2
+  const tradeIn = {
+    id: '38120068',
+    name: 'Trade-In',
+    type: 'Spell Card',
+    stats: { attribute: 'SPELL' },
+    effect: 'Discard 1 Level 8 monster; draw 2 cards.',
+    source: 'api',
+  };
+  const bewd = {
+    id: '89631142',
+    name: 'Blue-Eyes White Dragon',
+    type: 'Normal Monster',
+    stats: { atk: 3000, def: 2500, level: 8, attribute: 'LIGHT' },
+    source: 'api',
+  };
+  const noLv8 = resolveSummonRule(st2, ygo, 'p1', tradeIn, { hand: [tradeIn, CELTIC_GUARD], sourceHandIndex: 0 });
+  assert.equal(noLv8.blocked, true);
+  const okTrade = resolveSummonRule(st2, ygo, 'p1', tradeIn, { hand: [tradeIn, bewd], sourceHandIndex: 0 });
+  assert.equal(okTrade.blocked, undefined);
+  assert.equal(okTrade.drawCards, 2);
+  assert.deepEqual(okTrade.discardHandIndices, [1]);
+
+  // 4. Yu-Gi-Oh! hand limit = 5 & play-before-ending-turn reminder
+  assert.equal(getStandardHandLimit('yugioh'), 5);
+  const freshYgo = makeState(ygo, 'standard');
+  assert.equal(
+    shouldRemindPlayBeforeEndTurn({ duel: freshYgo, game: ygo, player: 'p1', myField: [], hand: [CELTIC_GUARD] }),
+    true,
+  );
+  const afterPlay = resolveSummonRule(freshYgo, ygo, 'p1', CELTIC_GUARD).next;
+  assert.equal(
+    shouldRemindPlayBeforeEndTurn({ duel: afterPlay, game: ygo, player: 'p1', myField: afterPlay.field.p1, hand: [CELTIC_GUARD] }),
+    false,
+  );
+
+  // Pull label on a Spell/Trap must NEVER say DEFENSE 90°
+  const trapPlaced = resolveSummonRule(freshYgo, ygo, 'p1', MIRROR_FORCE).next;
+  assert.equal(trapPlaced.field.p1[0].faceDown, true);
+  assert.equal(getPullActionLabel(ygo, 'standard', trapPlaced.field.p1[0]), 'FLIP / ACTIVATE');
+
+  // 5. MTG 1-Land-Per-Turn enforcement + Swords to Plowshares exile & life gain + Sol Ring +2 Mana
+  let m = makeState(mtg, 'standard');
+  const mountain = { id: 'mtn', name: 'Mountain', type: 'Basic Land — Mountain', stats: { typeLine: 'Basic Land — Mountain' }, source: 'api' };
+  const solRing = { id: 'sr', name: 'Sol Ring', type: 'Artifact', stats: { typeLine: 'Artifact', manaCost: '{1}' }, effect: '{T}: Add {C}{C}.', source: 'api' };
+  const swords = { id: 'stp', name: 'Swords to Plowshares', type: 'Instant', stats: { typeLine: 'Instant', manaCost: '{W}' }, effect: 'Exile target creature. Its controller gains life equal to its power.', source: 'api' };
+  const bear = { id: 'bear', name: 'Grizzly Bears', type: 'Creature — Bear', stats: { power: '2', toughness: '2', typeLine: 'Creature — Bear' }, source: 'api' };
+  m = resolveSummonRule(m, mtg, 'p1', mountain).next;
+  const secondLand = resolveSummonRule(m, mtg, 'p1', mountain);
+  assert.equal(secondLand.blocked, true);
+  assert.match(secondLand.blockReason ?? '', /1 LAND PER TURN/i);
+  m = resolveSummonRule(m, mtg, 'p1', solRing).next;
+  m = resolveToggleTap(m, 'p1').next;
+  assert.equal(m.manaPool.p1, 2);
+  m = resolveSummonRule(m, mtg, 'p2', bear).next;
+  const stpRes = resolveSummonRule(m, mtg, 'p1', swords);
+  assert.equal(stpRes.next.field.p2.length, 0);
+  assert.equal(stpRes.next.life.p2, 22);
+
+  // 6. Pokémon Energy attaches instead of benching; Trainer Bill resolves to Discard with drawCards: 2
+  let pk = makeState(pkmn, 'standard');
+  const pika = { id: 'pika', name: 'Pikachu', type: 'Pokémon · Basic', stats: { hp: 60, attack: 'Gnaw (10)' }, source: 'api' };
+  const energy = { id: 'le', name: 'Lightning Energy', type: 'Basic Energy', stats: { types: 'Energy', stage: 'Basic Energy' }, source: 'api' };
+  const bill = { id: 'bill', name: 'Bill', type: 'Trainer', stats: { types: 'Trainer', stage: 'Trainer' }, effect: 'Draw 2 cards.', source: 'api' };
+  pk = resolveSummonRule(pk, pkmn, 'p1', pika).next;
+  const enRes = resolveSummonRule(pk, pkmn, 'p1', energy);
+  assert.equal(enRes.blocked, undefined);
+  assert.equal(enRes.next.field.p1.length, 1);
+  assert.equal(enRes.next.field.p1[0].attachedEnergy, 1);
+  const billRes = resolveSummonRule(enRes.next, pkmn, 'p1', bill);
+  assert.equal(billRes.blocked, undefined);
+  assert.equal(billRes.drawCards, 2);
+  assert.equal(billRes.next.field.p1.length, 1);
+  assert.equal(billRes.next.graveyard.p1[0].name, 'Bill');
 });

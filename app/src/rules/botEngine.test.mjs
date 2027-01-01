@@ -79,14 +79,7 @@ test('Yu-Gi-Oh bot draws, summons strongest monster, attacks, and ends turn', ()
   assert.equal(a1.type, 'draw');
   bot = { ...bot, hand: [...bot.hand, bot.pile[0]], pile: bot.pile.slice(1), drewThisTurn: true };
 
-  // Step 2: Summon a card from hand
-  const a2 = decideNextBotStep(state, bot, game, 'p2', () => 0.5);
-  assert.equal(a2.type, 'summon');
-  const card = bot.hand[a2.handIndex];
-  bot = { ...bot, hand: bot.hand.filter((_, i) => i !== a2.handIndex), playsThisTurn: 1 };
-  state = resolveSummonRule(state, game, 'p2', card, { faceDown: Boolean(a2.faceDown) }).next;
-
-  // Continue until end-turn (bounded so it can never loop infinitely)
+  // Step 2: Play legal cards respecting tributes & 1 Normal Summon / turn
   let steps = 0;
   let sawEnd = false;
   while (steps < 12) {
@@ -98,8 +91,17 @@ test('Yu-Gi-Oh bot draws, summons strongest monster, attacks, and ends turn', ()
     }
     if (act.type === 'summon') {
       const c = bot.hand[act.handIndex];
+      const res = resolveSummonRule(state, game, 'p2', c, {
+        faceDown: Boolean(act.faceDown),
+        tributeIds: act.tributeIds,
+        isSpecialSummon: act.isSpecialSummon,
+        gyTarget: act.gyTarget,
+        hand: bot.hand,
+        sourceHandIndex: act.handIndex,
+      });
+      assert.equal(res.blocked, undefined, `Bot should only choose legal YGO plays (blocked on ${c.name}: ${res.blockReason})`);
       bot = { ...bot, hand: bot.hand.filter((_, i) => i !== act.handIndex), playsThisTurn: bot.playsThisTurn + 1 };
-      state = resolveSummonRule(state, game, 'p2', c, { faceDown: Boolean(act.faceDown) }).next;
+      state = res.next;
     } else if (act.type === 'attack') {
       bot = { ...bot, attackedIds: [...bot.attackedIds, act.attackerInstanceId] };
       state = resolveAttackRule(state, game, 'p2', 0, { targetId: act.targetInstanceId }).next;

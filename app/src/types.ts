@@ -370,6 +370,10 @@ export interface DuelState {
   targetSlot?: Record<PlayerId, string | null>;
   normalSummonedThisTurn?: Record<PlayerId, boolean>;
   energyAttachedThisTurn?: Record<PlayerId, boolean>;
+  landsPlayedThisTurn?: Record<PlayerId, number>;
+  drawsThisTurn?: Record<PlayerId, number>;
+  playsThisTurn?: Record<PlayerId, number>;
+  handLimitDisabled?: Record<PlayerId, boolean>;
   manaPool?: Record<PlayerId, number>;
   pendingReaction?: PendingReaction | null;
   spotlight?: CardSpotlight | null;

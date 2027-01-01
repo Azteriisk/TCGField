@@ -5,6 +5,13 @@ import {
   getAttackGuardReason,
   requiredYgoTributes,
 } from './rulesEngine.ts';
+import {
+  getSpecialSummonEligibility,
+  getYgoSpellTrapKind,
+  isPkmnEnergyCard,
+  isPkmnEvolutionCard,
+  isPkmnTrainerCard,
+} from './cardEffects.ts';
 
 export type TurnEmphasis = 'hand' | 'push-attack' | 'pull-utility' | 'end-turn' | 'neutral';
 
@@ -33,17 +40,15 @@ function isMtgLand(card: ActiveCard): boolean {
 }
 
 function isPkmnEnergy(card: ActiveCard): boolean {
-  return /\benergy\b/i.test(card.type ?? '') || /\benergy\b/i.test(card.name);
+  return isPkmnEnergyCard(card);
 }
 
 function isPkmnTrainer(card: ActiveCard): boolean {
-  return /\btrainer\b/i.test(card.type ?? '') || String(card.stats?.types ?? '').toLowerCase() === 'trainer';
+  return isPkmnTrainerCard(card);
 }
 
 function isPkmnEvolution(card: ActiveCard): boolean {
-  if (isPkmnEnergy(card) || isPkmnTrainer(card)) return false;
-  const st = `${card.type ?? ''} ${card.stats?.stage ?? ''}`.toLowerCase();
-  return st.includes('stage 1') || st.includes('stage1') || st.includes('stage 2') || st.includes('stage2');
+  return isPkmnEvolutionCard(card);
 }
 
 function isPkmnBasic(card: ActiveCard): boolean {
@@ -61,6 +66,9 @@ export function getPullActionLabel(
   }
   if (!focused) return null;
   if (game.id === 'yugioh') {
+    if (focused.zone === 'spell-trap') {
+      return focused.faceDown ? 'FLIP / ACTIVATE' : 'ACTIVATE EFFECT';
+    }
     if (focused.faceDown) return 'FLIP FACE-UP';
     return focused.position === 'defense' ? 'SWITCH TO ATK' : 'DEFENSE 90°';
   }
@@ -214,7 +222,14 @@ export function computeTurnGuidance(params: {
   // ---- Yu-Gi-Oh! ----
   if (game.id === 'yugioh') {
     const canNormalSummon = !duel.normalSummonedThisTurn?.[player];
-    const hasMonsterInHand = hand.some((c) => extractCardMechanics('yugioh', c).cardClass === 'monster');
+    const playsDone = duel.playsThisTurn?.[player] ?? 0;
+    const myMonsters = myField.filter((fc) => fc.zone === 'monster');
+    const hasPlayableMonster = hand.some((c, idx) => {
+      if (extractCardMechanics('yugioh', c).cardClass !== 'monster') return false;
+      const spec = getSpecialSummonEligibility(c, player, duel, hand, idx);
+      if (spec.mustSpecialSummon) return spec.canSpecialSummon;
+      return requiredYgoTributes(c) <= myMonsters.length;
+    });
     const hasSpellTrapInHand = hand.some((c) => {
       const cls = extractCardMechanics('yugioh', c).cardClass;
       return cls === 'spell' || cls === 'trap';
@@ -223,10 +238,26 @@ export function computeTurnGuidance(params: {
     if (myField.length === 0) {
       return {
         text: isGlassConsole
-          ? 'PRESS ACTION TO OPEN HAND & SUMMON A MONSTER'
-          : 'TAP ▲ HAND TO SUMMON A MONSTER OR SET A CARD',
+          ? 'PRESS ACTION TO OPEN HAND & PLAY A CARD'
+          : 'TAP ▲ HAND TO SUMMON A MONSTER, ACTIVATE A SPELL, OR SET A TRAP',
         emphasis: 'hand',
         heroReadyToAttack: false,
+        heroAttackLabel: 'ATTACK',
+        pullActionLabel,
+        highlightLandsInHand: false,
+      };
+    }
+    if (playsDone === 0 && (canNormalSummon && hasPlayableMonster || hasSpellTrapInHand)) {
+      return {
+        text: heroReadyToAttack
+          ? isGlassConsole
+            ? 'PLAY FROM HAND OR PRESS ACTION TO ATTACK'
+            : 'YOU HAVEN’T PLAYED A CARD YET · TAP ▲ HAND OR PUSH ↑ TO ATTACK'
+          : isGlassConsole
+            ? 'YOU HAVEN’T PLAYED A CARD YET · PRESS ACTION FOR HAND'
+            : 'YOU HAVEN’T PLAYED A CARD THIS TURN · TAP ▲ HAND BEFORE ENDING',
+        emphasis: 'hand',
+        heroReadyToAttack,
         heroAttackLabel: 'ATTACK',
         pullActionLabel,
         highlightLandsInHand: false,
@@ -256,7 +287,7 @@ export function computeTurnGuidance(params: {
         highlightLandsInHand: false,
       };
     }
-    if (canNormalSummon && hasMonsterInHand) {
+    if (canNormalSummon && hasPlayableMonster) {
       return {
         text: isGlassConsole
           ? 'YOU CAN STILL NORMAL SUMMON · ACTION FOR HAND'
@@ -271,7 +302,7 @@ export function computeTurnGuidance(params: {
     if (turnNum === 1) {
       return {
         text: hasSpellTrapInHand
-          ? 'TURN 1: NO BATTLE · SET A CARD IN ▲ HAND OR END TURN ▸'
+          ? 'TURN 1: NO BATTLE · PLAY/SET FROM ▲ HAND OR END TURN ▸'
           : 'TURN 1: NO BATTLE PHASE · PULL ↓ FOR DEF OR END TURN ▸',
         emphasis: 'end-turn',
         heroReadyToAttack: false,
@@ -491,11 +522,12 @@ export function getHandCardHintBadge(
     return null;
   }
   if (gameId === 'yugioh') {
-    const cls = extractCardMechanics('yugioh', card).cardClass;
-    if (cls === 'trap') return { label: 'TRAP · SET', tone: 'set' };
-    if (cls === 'spell') return { label: 'SPELL', tone: 'neutral' };
+    const kind = getYgoSpellTrapKind(card);
+    if (kind === 'normal-trap' || kind === 'continuous-trap') return { label: 'TRAP · SET', tone: 'set' };
+    if (kind === 'normal-spell') return { label: 'SPELL', tone: 'neutral' };
+    if (kind === 'continuous-spell') return { label: 'CONT. SPELL', tone: 'neutral' };
     const tribs = requiredYgoTributes(card);
-    if (tribs > 0) return { label: `${tribs} TRIBUTE`, tone: 'tribute' };
+    if (tribs > 0) return { label: `${tribs} TRIBUTE${tribs > 1 ? 'S' : ''}`, tone: 'tribute' };
     return null;
   }
   if (gameId === 'pokemon') {
@@ -506,6 +538,55 @@ export function getHandCardHintBadge(
     return null;
   }
   return null;
+}
+
+/**
+ * Returns true if the player is trying to end their turn without having played any card
+ * yet while holding at least one playable card in hand — used to show a gentle, non-blocking
+ * reminder before passing the turn.
+ */
+export function shouldRemindPlayBeforeEndTurn(params: {
+  duel: DuelState;
+  game: GameConfig;
+  player: PlayerId;
+  myField: FieldCard[];
+  hand: ActiveCard[];
+}): boolean {
+  const { duel, game, player, myField, hand } = params;
+  if (duel.turn !== player || duel.winner) return false;
+  if (game.id === 'playing-cards') return false;
+  if ((duel.playsThisTurn?.[player] ?? 0) > 0) return false;
+  if (hand.length === 0) return false;
+
+  if (game.id === 'yugioh') {
+    const myMonsters = myField.filter((fc) => fc.zone === 'monster').length;
+    const myBackrow = myField.filter((fc) => fc.zone === 'spell-trap').length;
+    const allGyMonsters =
+      (duel.graveyard?.p1 ?? []).some((c) => getYgoSpellTrapKind(c) === 'monster') ||
+      (duel.graveyard?.p2 ?? []).some((c) => getYgoSpellTrapKind(c) === 'monster');
+    return hand.some((c, idx) => {
+      const kind = getYgoSpellTrapKind(c);
+      if (kind === 'normal-trap' || kind === 'continuous-trap') return myBackrow < 5;
+      if (kind === 'continuous-spell') return myBackrow < 5;
+      if (kind === 'normal-spell') {
+        if (/monster reborn/i.test(c.name)) return allGyMonsters && myMonsters < 5;
+        return true;
+      }
+      const spec = getSpecialSummonEligibility(c, player, duel, hand, idx);
+      if (spec.mustSpecialSummon) return spec.canSpecialSummon && myMonsters < 5;
+      return requiredYgoTributes(c) <= myMonsters && (myMonsters < 5 || requiredYgoTributes(c) > 0);
+    });
+  }
+
+  if (game.id === 'pokemon') {
+    return hand.some((c) => {
+      if (isPkmnEnergy(c)) return myField.length > 0 && !duel.energyAttachedThisTurn?.[player];
+      if (isPkmnEvolution(c)) return myField.length > 0;
+      return true;
+    });
+  }
+
+  return true;
 }
 
 export function getHowToPlayGuide(
@@ -566,9 +647,10 @@ export function getHowToPlayGuide(
   let rules: string[] = [];
   if (game.id === 'yugioh') {
     rules = [
+      'Start with 5 cards (standard hand limit 5) and draw 1 card per turn (going first skips Turn 1 draw).',
+      '1 Normal Summon per turn. Level 5–6 monsters require 1 Tribute; Level 7+ require 2 (sacrificed monsters go to GY).',
+      'Normal Spells (like Monster Reborn & Raigeki) resolve their effect and go to the Graveyard; Traps are Set face-down first.',
       'No Battle Phase on Turn 1 — summon or set your defenses, then End Turn.',
-      '1 Normal Summon per turn. Level 5–6 monsters normally need 1 Tribute; Level 7+ need 2.',
-      'ATK vs ATK deals the difference to LP. Face-down Set Traps trigger when the opponent attacks.',
     ];
   } else if (game.id === 'mtg') {
     rules = [

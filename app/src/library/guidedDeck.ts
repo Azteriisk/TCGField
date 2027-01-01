@@ -138,27 +138,132 @@ function isPkmnTrainerEntry(e: VirtualDeckEntry): boolean {
   return /\btrainer\b/i.test(`${e.type ?? ''} ${e.stats?.types ?? ''}`);
 }
 
+export interface GuidedDeckOptions {
+  mtgSubtype?: string;
+  mtgColorMatch?: 'blended' | 'exact';
+}
+
+export const MTG_GUIDED_SPECIES = [
+  'Human',
+  'Vampire',
+  'Goblin',
+  'Dragon',
+  'Elf',
+  'Zombie',
+  'Angel',
+  'Wizard',
+  'Merfolk',
+  'Dinosaur',
+  'Knight',
+  'Sliver',
+  'Cat',
+  'Demon',
+  'Spirit',
+  'Soldier',
+  'Rogue',
+  'Eldrazi',
+] as const;
+
+const WUBRG_ORDER = ['W', 'U', 'B', 'R', 'G'];
+
+const MTG_BLEND_NAMES: Record<string, string> = {
+  W: 'Mono-White',
+  U: 'Mono-Blue',
+  B: 'Mono-Black',
+  R: 'Mono-Red',
+  G: 'Mono-Green',
+  WU: 'Azorius',
+  UB: 'Dimir',
+  BR: 'Rakdos',
+  RG: 'Gruul',
+  WG: 'Selesnya',
+  WB: 'Orzhov',
+  UR: 'Izzet',
+  BG: 'Golgari',
+  WR: 'Boros',
+  UG: 'Simic',
+  WUB: 'Esper',
+  UBR: 'Grixis',
+  BRG: 'Jund',
+  WRG: 'Naya',
+  WUG: 'Bant',
+  WBG: 'Abzan',
+  WUR: 'Jeskai',
+  UBG: 'Sultai',
+  WBR: 'Mardu',
+  URG: 'Temur',
+  WUBRG: '5-Color',
+};
+
+export function getMtgColorBlendName(colors: string[]): string {
+  const unique = Array.from(new Set(colors.map((c) => c.toUpperCase()))).filter((c) =>
+    WUBRG_ORDER.includes(c),
+  );
+  unique.sort((a, b) => WUBRG_ORDER.indexOf(a) - WUBRG_ORDER.indexOf(b));
+  const key = unique.join('');
+  if (!key) return 'Colorless';
+  return MTG_BLEND_NAMES[key] ?? `${unique.join('/')} Blend`;
+}
+
+export function suggestGuidedDeckMeta(
+  gameId: string,
+  formatId: string,
+  themes: string[],
+  opts: GuidedDeckOptions = {},
+): { name: string; description: string } {
+  const formatLabel = getGuidedFormats(gameId).find((f) => f.id === formatId)?.label ?? 'Custom Deck';
+  if (gameId === 'mtg') {
+    const blend = getMtgColorBlendName(themes);
+    const species = opts.mtgSubtype?.trim();
+    const matchNote =
+      themes.length >= 2
+        ? opts.mtgColorMatch === 'exact'
+          ? 'multicolor gold'
+          : 'blended color'
+        : 'mono-color';
+    return {
+      name: species ? `${blend} ${species}s` : `${blend} Deck`,
+      description: `${formatLabel} · ${blend}${species ? ` ${species}` : ''} (${matchNote}) deck.`,
+    };
+  }
+  const themeTag = themes.length > 0 ? `${themes.join('/')} ` : '';
+  const shortGame = gameId === 'yugioh' ? 'Yu-Gi-Oh!' : gameId === 'pokemon' ? 'Pokémon' : 'Homebrew';
+  return {
+    name: `${themeTag}${shortGame} Deck`,
+    description: `${formatLabel}${themes.length > 0 ? ` · ${themes.join('/')}` : ''} deck.`,
+  };
+}
+
 export function buildGuidedSteps(
   gameId: string,
   formatId: string,
   themes: string[],
+  opts: GuidedDeckOptions = {},
 ): GuidedDeckStep[] {
   if (gameId === 'mtg') {
     const colors = themes.length > 0 ? themes : ['R'];
     const isCommander = formatId === 'commander-100';
+    const subtype = opts.mtgSubtype?.trim() || undefined;
+    const colorMatch = opts.mtgColorMatch ?? 'blended';
+    const blendName = getMtgColorBlendName(colors);
+    const colorFilterPatch: Partial<CatalogFilters> =
+      colorMatch === 'exact' && colors.length >= 2
+        ? { mtgColors: colors, mtgColorMatch: 'exact' }
+        : { mtgColorIdentity: colors, mtgColorMatch: 'blended' };
     const steps: GuidedDeckStep[] = [];
 
     if (isCommander) {
       steps.push({
         id: 'commander',
-        title: 'PICK YOUR COMMANDER',
+        title: subtype ? `PICK ${subtype.toUpperCase()} COMMANDER` : 'PICK YOUR COMMANDER',
         shortLabel: 'Commander',
-        prompt: 'Choose 1 Legendary Creature to lead your 100-card Commander deck.',
+        prompt: `Choose 1 Legendary ${subtype ?? 'Creature'} to lead your ${blendName} Commander deck.`,
         targetCount: 1,
         filters: {
           query: '',
           sort: 'edhrec',
-          mtgColors: colors,
+          ...colorFilterPatch,
+          mtgSubtype: subtype,
           mtgCommanderOnly: true,
         },
         countMatching: (entries) => Math.min(1, sumCounts(entries, isMtgLegendaryCreature)),
@@ -170,7 +275,7 @@ export function buildGuidedSteps(
         id: 'lands',
         title: 'ADD LANDS',
         shortLabel: 'Lands',
-        prompt: `Add ${isCommander ? 37 : 24} Lands for your colors — or tap + Auto-Fill Basics.`,
+        prompt: `Add ${isCommander ? 37 : 24} ${blendName} Lands — or tap + Auto-Fill Basics.`,
         targetCount: isCommander ? 37 : 24,
         filters: {
           query: '',
@@ -183,29 +288,32 @@ export function buildGuidedSteps(
       },
       {
         id: 'creatures',
-        title: 'ADD CREATURES',
-        shortLabel: 'Creatures',
-        prompt: `Pick ${isCommander ? 30 : 22} Creatures across low and high mana costs.`,
+        title: subtype ? `ADD ${subtype.toUpperCase()}S` : 'ADD CREATURES',
+        shortLabel: subtype ? `${subtype}s` : 'Creatures',
+        prompt: subtype
+          ? `Pick ${isCommander ? 30 : 22} ${blendName} ${subtype} creatures across your mana curve.`
+          : `Pick ${isCommander ? 30 : 22} ${blendName} Creatures across low and high mana costs.`,
         targetCount: isCommander ? 30 : 22,
         filters: {
           query: '',
           sort: 'edhrec',
           mtgType: 'Creature',
-          mtgColorIdentity: colors,
+          mtgSubtype: subtype,
+          ...colorFilterPatch,
         },
         countMatching: (entries) => sumCounts(entries, isMtgCreatureEntry),
       },
       {
         id: 'spells',
-        title: 'ADD INSTANTS & SPELLS',
+        title: 'ADD SPELLS & SUPPORT',
         shortLabel: 'Spells',
-        prompt: `Round out your deck with ${isCommander ? 32 : 14} Instants, Sorceries, or Artifacts.`,
+        prompt: `Round out your ${blendName} deck with ${isCommander ? 32 : 14} Instants, Sorceries, Enchantments, or Artifacts.`,
         targetCount: isCommander ? 32 : 14,
         filters: {
           query: '',
           sort: 'edhrec',
-          mtgType: 'Instant',
-          mtgColorIdentity: colors,
+          mtgType: 'Noncreature',
+          ...colorFilterPatch,
         },
         countMatching: (entries) =>
           sumCounts(entries, (e) => !isMtgLandEntry(e) && !isMtgCreatureEntry(e)),

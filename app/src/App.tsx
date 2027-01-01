@@ -31,6 +31,7 @@ import { lookupCard } from './games/adapters';
 import {
   MTG_COLLECTIONS,
   MTG_COLORS,
+  MTG_CREATURE_TYPES,
   MTG_SORTS,
   MTG_TYPES,
   PC_SUITS,
@@ -93,10 +94,13 @@ import {
   upsertDeckEntryCount,
 } from './library/deckStore';
 import {
+  MTG_GUIDED_SPECIES,
   buildGuidedSteps,
   createAutoFillEntries,
   getGuidedFormats,
   getGuidedThemeChoices,
+  getMtgColorBlendName,
+  suggestGuidedDeckMeta,
 } from './library/guidedDeck';
 import {
   getStarterDeckById,
@@ -143,11 +147,23 @@ import {
   resolveToggleTap,
   type ReactionChoice,
   type RuleResolution,
+  type SummonOptions,
+  type SummonResolution,
 } from './rules/rulesEngine';
+import {
+  getStandardHandLimit,
+  getYgoSpellTrapKind,
+  isPkmnEnergyCard,
+  isPkmnTrainerCard,
+  isYgoHandActivatableTrap,
+  type DeckSearchInstruction,
+  type GyCandidate,
+} from './rules/cardEffects';
 import {
   computeTurnGuidance,
   getHandCardHintBadge,
   getHowToPlayGuide,
+  shouldRemindPlayBeforeEndTurn,
 } from './rules/turnHints';
 import {
   BOT_DIFFICULTY_META,
@@ -228,6 +244,10 @@ function createInitialState(gameId: string, variant?: string): DuelState {
     targetSlot: { p1: null, p2: null },
     normalSummonedThisTurn: { p1: false, p2: false },
     energyAttachedThisTurn: { p1: false, p2: false },
+    landsPlayedThisTurn: { p1: 0, p2: 0 },
+    drawsThisTurn: { p1: 1, p2: 1 },
+    playsThisTurn: { p1: 0, p2: 0 },
+    handLimitDisabled: { p1: false, p2: false },
     manaPool: { p1: 0, p2: 0 },
     pendingReaction: null,
     spotlight: null,
@@ -574,18 +594,25 @@ export function App() {
   }, []);
   const [galleryDeckId, setGalleryDeckId] = useState<string>('');
   const [deckNameDraft, setDeckNameDraft] = useState<string>('');
+  const [deckDescDraft, setDeckDescDraft] = useState<string>('');
   const [creatingDeckOpen, setCreatingDeckOpen] = useState<boolean>(false);
   const [newDeckNameDraft, setNewDeckNameDraft] = useState<string>('');
+  const [newDeckDescDraft, setNewDeckDescDraft] = useState<string>('');
   const [collectionNfcOnly, setCollectionNfcOnly] = useState<boolean>(false);
   const [guidedSetupOpen, setGuidedSetupOpen] = useState<boolean>(false);
   const [guidedDeckName, setGuidedDeckName] = useState<string>('');
+  const [guidedDeckDesc, setGuidedDeckDesc] = useState<string>('');
   const [guidedFormatId, setGuidedFormatId] = useState<string>('');
   const [guidedThemes, setGuidedThemes] = useState<string[]>([]);
+  const [guidedMtgSubtype, setGuidedMtgSubtype] = useState<string>('');
+  const [guidedMtgColorMatch, setGuidedMtgColorMatch] = useState<'blended' | 'exact'>('blended');
   const [guidedSession, setGuidedSession] = useState<{
     deckId: string;
     gameId: string;
     formatId: string;
     themes: string[];
+    mtgSubtype?: string;
+    mtgColorMatch?: 'blended' | 'exact';
     stepIdx: number;
   } | null>(null);
   const galleryReturnScreenRef = useRef<HoloScreen>('start-menu');
@@ -682,6 +709,25 @@ export function App() {
   const [handCardFlipped, setHandCardFlipped] = useState(false);
   const [handCardMenuOpen, setHandCardMenuOpen] = useState(false);
   const [handDeckMenuOpen, setHandDeckMenuOpen] = useState(false);
+  const [pendingTribute, setPendingTribute] = useState<{
+    handIdx: number;
+    card: ActiveCard;
+    required: number;
+    faceDown: boolean;
+    selectedIds: string[];
+  } | null>(null);
+  const [pendingGyTarget, setPendingGyTarget] = useState<{
+    handIdx?: number;
+    card: ActiveCard;
+    title: string;
+    candidates: GyCandidate[];
+  } | null>(null);
+  const [confirmPassWithoutPlay, setConfirmPassWithoutPlay] = useState(false);
+  const confirmPassTimerRef = useRef<number | null>(null);
+  const [endTurnDiscardPending, setEndTurnDiscardPending] = useState(false);
+  const lastAutoDrawTurnRef = useRef<number>(1);
+  const virtualPileRef = useRef<ActiveCard[]>([]);
+  virtualPileRef.current = virtualPile;
   const handCardGestureRef = useRef<{
     idx: number;
     x: number;
@@ -1096,35 +1142,191 @@ export function App() {
     [flashLifeChange, game, sendMsg],
   );
 
+  const applyHumanDeckEffects = useCallback(
+    (
+      res: SummonResolution,
+      opts?: { removeHandIdx?: number },
+    ) => {
+      let nextHand = [...virtualHandRef.current];
+      let nextPile = [...virtualPileRef.current];
+      const toRemove = new Set<number>();
+      if (opts?.removeHandIdx !== undefined) toRemove.add(opts.removeHandIdx);
+      for (const idx of res.discardHandIndices ?? []) toRemove.add(idx);
+
+      let extraGyCards: ActiveCard[] = [];
+      if (res.discardHandFirst) {
+        extraGyCards = nextHand.filter((_, i) => !toRemove.has(i));
+        nextHand = [];
+      } else if (toRemove.size > 0) {
+        nextHand = nextHand.filter((_, i) => !toRemove.has(i));
+      }
+
+      if (res.drawCards && res.drawCards > 0 && nextPile.length > 0) {
+        const take = Math.min(res.drawCards, nextPile.length);
+        nextHand = [...nextHand, ...nextPile.slice(0, take)];
+        nextPile = nextPile.slice(take);
+      }
+
+      let extraLandOnBoard: ActiveCard[] = [];
+      let extraSearchGy: ActiveCard[] = [];
+      if (res.searchDeck && nextPile.length > 0) {
+        const instr: DeckSearchInstruction = res.searchDeck;
+        const found: ActiveCard[] = [];
+        const remaining: ActiveCard[] = [];
+        for (const c of nextPile) {
+          if (found.length < instr.maxCount && instr.filter(c)) {
+            found.push(c);
+          } else {
+            remaining.push(c);
+          }
+        }
+        nextPile = shuffleCards(remaining);
+        if (found.length > 0) {
+          if (instr.destination === 'hand') {
+            nextHand = [...nextHand, ...found];
+          } else if (instr.destination === 'graveyard') {
+            extraSearchGy = found;
+          } else if (instr.destination === 'battlefield-tapped') {
+            if (instr.secondToHand && found.length >= 2) {
+              extraLandOnBoard = [found[0]];
+              nextHand = [...nextHand, ...found.slice(1)];
+            } else {
+              extraLandOnBoard = found;
+            }
+          }
+        }
+      }
+
+      setVirtualHand(nextHand);
+      setVirtualPile(nextPile);
+
+      let finalState = res.next;
+      if (extraGyCards.length > 0 || extraSearchGy.length > 0) {
+        const curGy = finalState.graveyard ?? { p1: [], p2: [] };
+        finalState = {
+          ...finalState,
+          graveyard: {
+            ...curGy,
+            [player]: [...extraSearchGy, ...extraGyCards, ...curGy[player]],
+          },
+        };
+      }
+      if (extraLandOnBoard.length > 0) {
+        for (const landCard of extraLandOnBoard) {
+          const placed = resolveSummonRule(finalState, game, player, landCard, {
+            isSpecialSummon: true,
+          });
+          const fList = [...(placed.next.field?.[player] ?? [])];
+          if (fList.length > 0) {
+            fList[fList.length - 1] = { ...fList[fList.length - 1], tapped: true };
+          }
+          finalState = {
+            ...placed.next,
+            field: {
+              p1: player === 'p1' ? fList : (placed.next.field?.p1 ?? []),
+              p2: player === 'p2' ? fList : (placed.next.field?.p2 ?? []),
+            },
+          };
+        }
+      }
+      return finalState;
+    },
+    [game, player],
+  );
+
   const handleSummon = useCallback(
-    (targetPlayer: PlayerId, rawCard: ActiveCard, broadcast = true) => {
+    (
+      targetPlayer: PlayerId,
+      rawCard: ActiveCard,
+      broadcast = true,
+      extraOpts?: SummonOptions & { removeHandIdx?: number },
+    ): SummonResolution => {
       const ownedHit = !rawCard.nfcUid
         ? findOwnedLibraryCard(ownedLookup, game.id, rawCard.id, rawCard.name)
         : null;
       const card: ActiveCard = ownedHit ? { ...rawCard, nfcUid: ownedHit.nfcUids[0] } : rawCard;
-      pushUndo(duelRef.current);
-      const { next } = resolveSummonRule(duelRef.current, game, targetPlayer, card, {
-        faceDown: targetPlayer === player ? setFaceDownMode : false,
+      const res = resolveSummonRule(duelRef.current, game, targetPlayer, card, {
+        faceDown: extraOpts?.faceDown ?? (targetPlayer === player ? setFaceDownMode : false),
+        zone: extraOpts?.zone,
+        tributeIds: extraOpts?.tributeIds,
+        isSpecialSummon: extraOpts?.isSpecialSummon,
+        hand: extraOpts?.hand ?? (targetPlayer === player ? virtualHandRef.current : undefined),
+        sourceHandIndex: extraOpts?.sourceHandIndex ?? extraOpts?.removeHandIdx,
+        gyTarget: extraOpts?.gyTarget,
+        targetInstanceId: extraOpts?.targetInstanceId,
       });
-      setDuel(next);
+
+      if (res.blocked) {
+        if (targetPlayer === player) {
+          if (res.needsTributes && extraOpts?.removeHandIdx !== undefined) {
+            playKeyClick();
+            setPendingTribute({
+              handIdx: extraOpts.removeHandIdx,
+              card,
+              required: res.needsTributes,
+              faceDown: Boolean(extraOpts.faceDown ?? setFaceDownMode),
+              selectedIds: [],
+            });
+            return res;
+          }
+          if (res.needsGyTarget) {
+            playKeyClick();
+            setPendingGyTarget({
+              handIdx: extraOpts?.removeHandIdx,
+              card,
+              title: res.needsGyTarget.title,
+              candidates: res.needsGyTarget.candidates,
+            });
+            return res;
+          }
+          playKeyClick();
+          flashHoloCallout(
+            (res.blockReason ?? res.summary).slice(0, 42).toUpperCase(),
+            '#E5A93B',
+            2000,
+          );
+        }
+        return res;
+      }
+
+      pushUndo(duelRef.current);
+      if (confirmPassTimerRef.current !== null) {
+        window.clearTimeout(confirmPassTimerRef.current);
+        confirmPassTimerRef.current = null;
+      }
+      setConfirmPassWithoutPlay(false);
+
+      let finalState = res.next;
+      if (targetPlayer === player) {
+        finalState = applyHumanDeckEffects(res, { removeHandIdx: extraOpts?.removeHandIdx });
+      }
+      for (const ch of res.lifeChanges ?? []) {
+        flashLifeChange(ch.player, ch.delta);
+      }
+      setDuel(finalState);
+
       if (targetPlayer === player) {
         setInspectSide('self');
         setLocalInspectId(null);
         setCardFlipped(false);
         setInspectScroll(0);
         const mech = extractCardMechanics(game.id, card);
-        if (setFaceDownMode) {
+        const effFaceDown = Boolean(extraOpts?.faceDown ?? setFaceDownMode);
+        if (res.callout) {
+          flashHoloCallout(res.callout, res.calloutColor ?? '#2FC27B', 1550);
+        } else if (effFaceDown) {
           flashHoloCallout('SET FACE-DOWN', '#E5A93B', 1250);
-        } else if (game.id === 'yugioh' && mech.cardClass === 'monster' && requiredYgoTributes(card) > 0) {
-          const req = requiredYgoTributes(card);
-          flashHoloCallout(`LV ${card.stats.level ?? ''} · ${req} TRIBUTE HINT`, '#E5A93B', 1700);
+        } else if (game.id === 'yugioh' && mech.cardClass === 'spell') {
+          flashHoloCallout(`SPELL: ${card.name.slice(0, 18).toUpperCase()}`, '#2FC27B', 1400);
+        } else if (game.id === 'yugioh' && mech.cardClass === 'trap') {
+          flashHoloCallout('TRAP SET FACE-DOWN', '#E5A93B', 1300);
         } else if (game.id === 'mtg' && mech.cardClass === 'instant') {
           flashHoloCallout(`CAST ${card.name.slice(0, 14).toUpperCase()} → GY`, '#38BDF8', 1350);
         } else if (game.id === 'mtg' && mech.cardClass !== 'land') {
           const manaStr = String(card.stats.manaCost ?? '');
           const cmc = (manaStr.match(/\{([^}]+)\}/g) ?? []).reduce((sum, tok) => {
             const inner = tok.slice(1, -1).toUpperCase();
-            return sum + (/^\d+$/.test(inner) ? Number(inner) : inner === 'X' ? 1 : 1);
+            return sum + (/^\d+$/.test(inner) ? Number(inner) : 1);
           }, 0);
           const myLands = (duelRef.current.field?.[player] ?? []).filter(
             (fc) => extractCardMechanics('mtg', fc.card).cardClass === 'land',
@@ -1140,17 +1342,37 @@ export function App() {
       } else {
         flashHoloCallout(card.name.toUpperCase().slice(0, 18), card.accentColor ?? '#38BDF8', 1100);
       }
-      fireVfx('summon', targetPlayer, card.accentColor ?? '#FF5422', false, card);
+
+      const vfxKind: VfxKind =
+        (game.id === 'yugioh' && (extractCardMechanics('yugioh', card).cardClass === 'spell' || extractCardMechanics('yugioh', card).cardClass === 'trap')) ||
+        (game.id === 'mtg' && extractCardMechanics('mtg', card).cardClass === 'instant') ||
+        (game.id === 'pokemon' && (isPkmnEnergyCard(card) || isPkmnTrainerCard(card)))
+          ? 'activate'
+          : 'summon';
+      fireVfx(vfxKind, targetPlayer, card.accentColor ?? '#FF5422', false, card);
       if (broadcast) {
         void upsertScannedCard(game, card, {
           visualHash: card.visualHash,
           scanThumbUrl: card.scanThumbUrl,
         }).then(() => refreshLibraryCount());
         sendMsg({ type: 'SUMMON_CARD', player: targetPlayer, card, startAt: Date.now() + 80 });
-        sendMsg({ type: 'STATE_SYNC', state: next });
+        sendMsg({ type: 'STATE_SYNC', state: finalState });
       }
+      return res;
     },
-    [fireVfx, flashHoloCallout, game, ownedLookup, player, pushUndo, refreshLibraryCount, sendMsg, setFaceDownMode],
+    [
+      applyHumanDeckEffects,
+      fireVfx,
+      flashHoloCallout,
+      flashLifeChange,
+      game,
+      ownedLookup,
+      player,
+      pushUndo,
+      refreshLibraryCount,
+      sendMsg,
+      setFaceDownMode,
+    ],
   );
 
   const dealBlackjackOpeningHands = useCallback(
@@ -1358,6 +1580,26 @@ export function App() {
     if (!fc) return;
     if (game.id === 'yugioh') {
       pushUndo(d);
+      if (fc.zone === 'spell-trap') {
+        const res = resolveActivateEffect(d, game, player, fc.instanceId);
+        if (res.blocked) {
+          playKeyClick();
+          flashHoloCallout(
+            (res.blockReason ?? res.summary).slice(0, 36).toUpperCase(),
+            '#E5A93B',
+            1600,
+          );
+          return;
+        }
+        applyRuleResolution(res, true);
+        flashHoloCallout(
+          fc.faceDown ? `ACTIVATED ${fc.card.name.slice(0, 14).toUpperCase()}` : `${fc.card.name.slice(0, 16).toUpperCase()} EFFECT`,
+          '#2FC27B',
+          1350,
+        );
+        fireVfx('activate', player);
+        return;
+      }
       if (fc.faceDown) {
         const r = resolveFlipCard(d, game, player, fc.instanceId);
         setDuel(r.next);
@@ -1513,56 +1755,106 @@ export function App() {
   );
 
   const drawFromVirtualDeck = useCallback(
-    (count = 1) => {
-      if (virtualPile.length === 0) {
+    (count = 1, opts?: { byEffect?: boolean }) => {
+      if (virtualPileRef.current.length === 0) {
         flashHoloCallout('DECK EMPTY', '#FF5422', 1100);
         return;
       }
-      const n = Math.min(count, virtualPile.length);
-      const drawn = virtualPile.slice(0, n);
+      const d = duelRef.current;
+      const byEffect = Boolean(opts?.byEffect);
+      if (!byEffect && !d.casualMode) {
+        const alreadyDrew = (d.drawsThisTurn?.[player] ?? 0) >= 1;
+        if (alreadyDrew) {
+          playKeyClick();
+          flashHoloCallout(
+            (d.turnNumber ?? 1) === 1
+              ? 'TURN 1: START WITH 5 · USE EFFECT DRAW IF NEEDED'
+              : '1 DRAW / TURN LIMIT · USE DECK OPTIONS FOR EFFECT DRAW',
+            '#E5A93B',
+            2000,
+          );
+          return;
+        }
+      }
+      const n = Math.min(count, virtualPileRef.current.length);
+      const drawn = virtualPileRef.current.slice(0, n);
+      const nextHandLen = virtualHandRef.current.length + drawn.length;
       setVirtualPile((p) => p.slice(n));
       setVirtualHand((h) => [...h, ...drawn]);
+      if (!byEffect) {
+        setDuel((prev) => {
+          const nextDraws = {
+            p1: (prev.drawsThisTurn?.p1 ?? 0) + (player === 'p1' ? n : 0),
+            p2: (prev.drawsThisTurn?.p2 ?? 0) + (player === 'p2' ? n : 0),
+          };
+          const next = { ...prev, drawsThisTurn: nextDraws };
+          sendMsg({ type: 'STATE_SYNC', state: next });
+          return next;
+        });
+      }
       playDialTick();
-      flashHoloCallout(`DRAW +${n}`, '#38BDF8', 900);
+      const handLimit = getStandardHandLimit(game.id);
+      if (handLimit && !d.handLimitDisabled?.[player] && nextHandLen > handLimit) {
+        flashHoloCallout(`DRAW +${n} · OVER HAND LIMIT (${nextHandLen}/${handLimit})`, '#E5A93B', 1450);
+      } else {
+        flashHoloCallout(byEffect ? `EFFECT DRAW +${n}` : `DRAW +${n}`, '#38BDF8', 950);
+      }
     },
-    [flashHoloCallout, virtualPile],
+    [flashHoloCallout, game.id, player, sendMsg],
   );
 
   const playFromVirtualHand = useCallback(
     (handIdx: number, mode: 'summon' | 'set' | 'peek' | 'discard') => {
-      const card = virtualHand[handIdx];
+      const card = virtualHandRef.current[handIdx];
       if (!card) return;
       if (mode === 'peek') {
         handlePrivateInspectCard(card);
         return;
       }
-      setVirtualHand((h) => h.filter((_, i) => i !== handIdx));
-      if (mode === 'summon') {
-        handleSummon(player, card, true);
-        setVirtualHandOpen(false);
-      } else if (mode === 'set') {
-        pushUndo(duelRef.current);
-        const { next } = resolveSummonRule(duelRef.current, game, player, card, { faceDown: true });
-        setDuel(next);
-        sendMsg({ type: 'STATE_SYNC', state: next });
-        fireVfx('summon', player, '#E5A93B', true, card);
-        flashHoloCallout('SET FACE-DOWN', '#E5A93B', 1150);
-        setVirtualHandOpen(false);
-      } else {
+      if (mode === 'discard') {
+        setVirtualHand((h) => h.filter((_, i) => i !== handIdx));
         pushUndo(duelRef.current);
         const curGy = duelRef.current.graveyard ?? { p1: [], p2: [] };
         const next: DuelState = {
           ...duelRef.current,
           graveyard: { ...curGy, [player]: [card, ...curGy[player]] },
-          lastEvent: `${player.toUpperCase()} SENT ${card.name.toUpperCase()} TO GY`,
+          lastEvent: `${player.toUpperCase()} DISCARDED ${card.name.toUpperCase()} TO GY`,
         };
         setDuel(next);
         sendMsg({ type: 'STATE_SYNC', state: next });
         playKeyClick();
-        flashHoloCallout('SENT TO GY', '#A855F7', 950);
+        const limit = getStandardHandLimit(game.id);
+        const remainingLen = Math.max(0, virtualHandRef.current.length - 1);
+        if (endTurnDiscardPending && limit !== null && remainingLen <= limit) {
+          setEndTurnDiscardPending(false);
+          flashHoloCallout(`HAND AT ${remainingLen}/${limit} · READY TO END TURN`, '#2FC27B', 1400);
+        } else {
+          flashHoloCallout('DISCARDED TO GY', '#A855F7', 950);
+        }
+        return;
+      }
+
+      if (mode === 'set') {
+        const res = handleSummon(player, card, true, {
+          faceDown: true,
+          removeHandIdx: handIdx,
+        });
+        if (!res.blocked) {
+          setVirtualHandOpen(false);
+        }
+        return;
+      }
+
+      // mode === 'summon' (Play / Summon / Activate Spell / Set Trap)
+      const res = handleSummon(player, card, true, {
+        faceDown: false,
+        removeHandIdx: handIdx,
+      });
+      if (!res.blocked) {
+        setVirtualHandOpen(false);
       }
     },
-    [fireVfx, flashHoloCallout, game, handlePrivateInspectCard, handleSummon, player, pushUndo, sendMsg, virtualHand],
+    [endTurnDiscardPending, flashHoloCallout, game.id, handlePrivateInspectCard, handleSummon, player, pushUndo, sendMsg],
   );
 
   const tutorFromVirtualPile = useCallback(
@@ -1876,9 +2168,60 @@ export function App() {
 
   const handleStepOrTurn = useCallback(
     (endTurn: boolean) => {
+      const cur = duelRef.current;
+      if (endTurn && cur.turn === player && !cur.winner) {
+        // 1. Hand Size Limit check at End Phase (5 in Yu-Gi-Oh!, 7 in MTG; bypassable if card effect removes limit)
+        const handLimit = getStandardHandLimit(game.id);
+        const limitDisabled = Boolean(cur.handLimitDisabled?.[player]) || Boolean(cur.casualMode);
+        if (handLimit !== null && !limitDisabled && virtualHandRef.current.length > handLimit) {
+          const excess = virtualHandRef.current.length - handLimit;
+          playKeyClick();
+          setEndTurnDiscardPending(true);
+          setVirtualHandOpen(true);
+          flashHoloCallout(
+            `HAND LIMIT (${handLimit}): DISCARD ${excess} CARD${excess > 1 ? 'S' : ''} TO END TURN`,
+            '#E5A93B',
+            2400,
+          );
+          return;
+        }
+
+        // 2. Soft non-blocking reminder if player hasn't played any card this turn yet
+        if (
+          !confirmPassWithoutPlay &&
+          shouldRemindPlayBeforeEndTurn({
+            duel: cur,
+            game,
+            player,
+            myField: cur.field?.[player] ?? [],
+            hand: virtualHandRef.current,
+          })
+        ) {
+          playKeyClick();
+          setConfirmPassWithoutPlay(true);
+          if (confirmPassTimerRef.current !== null) window.clearTimeout(confirmPassTimerRef.current);
+          confirmPassTimerRef.current = window.setTimeout(() => {
+            setConfirmPassWithoutPlay(false);
+            confirmPassTimerRef.current = null;
+          }, 5500);
+          flashHoloCallout(
+            'NO CARD PLAYED THIS TURN · OPEN ▲ HAND OR TAP PASS ANYWAY',
+            '#E5A93B',
+            2600,
+          );
+          return;
+        }
+      }
+
+      if (confirmPassTimerRef.current !== null) {
+        window.clearTimeout(confirmPassTimerRef.current);
+        confirmPassTimerRef.current = null;
+      }
+      setConfirmPassWithoutPlay(false);
+      setEndTurnDiscardPending(false);
       playKeyClick();
       setClashTargetId(null);
-      pushUndo(duelRef.current);
+      pushUndo(cur);
       setDuel((prev) => {
         const next = advanceTurnStep(prev, endTurn);
         sendMsg({ type: 'STATE_SYNC', state: next });
@@ -1899,7 +2242,7 @@ export function App() {
         return next;
       });
     },
-    [flashHoloCallout, player, pushUndo, sendMsg],
+    [confirmPassWithoutPlay, flashHoloCallout, game, player, pushUndo, sendMsg],
   );
 
   // Auto-save match and transition smoothly to 3D Post-Match Victory screen inside the hologram
@@ -3022,11 +3365,12 @@ export function App() {
                 : undefined;
 
   // Auto-swap view to opponent's side on opponent's turn (strictly masking face-down cards & hand),
-  // and auto-return to your own side when your turn begins.
+  // and auto-return to your own side + run your 1-card Draw Phase when your turn begins on Turn 2+.
   const prevDuelTurnRef = useRef<PlayerId>(duel.turn);
   useEffect(() => {
     if (holoScreen !== 'duel') {
       prevDuelTurnRef.current = duel.turn;
+      lastAutoDrawTurnRef.current = duel.turnNumber ?? 1;
       return;
     }
     if (prevDuelTurnRef.current !== duel.turn) {
@@ -3036,15 +3380,47 @@ export function App() {
       setInspectScroll(0);
       setLocalInspectId(null);
       setViewScope('field');
+      setConfirmPassWithoutPlay(false);
+      setEndTurnDiscardPending(false);
+      setPendingTribute(null);
+      setPendingGyTarget(null);
       if (duel.turn === enemyId) {
         setInspectSide('enemy');
         setCardSheetOpen(false);
         setVirtualHandOpen(false);
       } else {
         setInspectSide('self');
+        const curTurnNum = duel.turnNumber ?? 1;
+        if (
+          curTurnNum > 1 &&
+          lastAutoDrawTurnRef.current !== curTurnNum &&
+          game.cardSource.type !== 'playing-cards' &&
+          virtualPileRef.current.length > 0 &&
+          (duelRef.current.drawsThisTurn?.[player] ?? 0) === 0
+        ) {
+          lastAutoDrawTurnRef.current = curTurnNum;
+          const [drawn, ...rest] = virtualPileRef.current;
+          if (drawn) {
+            setVirtualPile(rest);
+            setVirtualHand((h) => [...h, drawn]);
+            setDuel((prev) => {
+              const next: DuelState = {
+                ...prev,
+                drawsThisTurn: {
+                  p1: (prev.drawsThisTurn?.p1 ?? 0) + (player === 'p1' ? 1 : 0),
+                  p2: (prev.drawsThisTurn?.p2 ?? 0) + (player === 'p2' ? 1 : 0),
+                },
+              };
+              sendMsg({ type: 'STATE_SYNC', state: next });
+              return next;
+            });
+            playDialTick();
+            flashHoloCallout(`DRAW PHASE · +1 ${drawn.name.slice(0, 16).toUpperCase()}`, '#38BDF8', 1500);
+          }
+        }
       }
     }
-  }, [duel.turn, enemyId, holoScreen]);
+  }, [duel.turn, duel.turnNumber, enemyId, flashHoloCallout, game.cardSource.type, holoScreen, player, sendMsg]);
 
   // While watching opponent's turn, keep hero spotlight tracking their newest played card
   const oppSelectedSlotId = duel.selectedSlot?.[enemyId] ?? null;
@@ -3101,21 +3477,40 @@ export function App() {
         const suit = String(card.stats.suit ?? '').trim().slice(0, 1);
         return { text: `${rank} ${suit}`.trim() || undefined };
       }
+      if (game.id === 'yugioh') {
+        const ygoKind = getYgoSpellTrapKind(card);
+        if (ygoKind === 'normal-spell' || ygoKind === 'continuous-spell') {
+          return { text: 'SPELL', color: '#2FC27B' };
+        }
+        if (ygoKind === 'normal-trap' || ygoKind === 'continuous-trap') {
+          return { text: 'TRAP', color: '#EC4899' };
+        }
+      } else if (game.id === 'mtg') {
+        const mClass = extractCardMechanics('mtg', card).cardClass;
+        if (mClass === 'land') return { text: 'LAND', color: '#2FC27B' };
+        if (mClass === 'instant') return { text: 'SPELL', color: '#38BDF8' };
+      } else if (game.id === 'pokemon') {
+        if (isPkmnTrainerCard(card)) return { text: 'TRAINER', color: '#38BDF8' };
+        if (isPkmnEnergyCard(card)) return { text: 'ENERGY', color: '#FACC15' };
+      }
       const primaryKey = game.statFields[0]?.key;
       const primaryVal = primaryKey ? card.stats[primaryKey] : undefined;
-      if (primaryVal !== undefined && primaryVal !== null && primaryVal !== '') {
-        if (fc && (fc.atkMod || fc.counters) && (primaryKey === 'atk' || primaryKey === 'power')) {
-          const eff = getEffectiveStats({
-            instanceId: '',
-            zone: 'monster',
-            card,
-            position: 'attack',
-            summonedOnTurn: 1,
-            atkMod: fc.atkMod,
-            defMod: fc.defMod,
-            counters: fc.counters,
-          });
-          const modTotal = (fc.atkMod ?? 0) + (fc.counters ?? 0);
+      if (primaryVal !== undefined && primaryVal !== null && primaryVal !== '' && String(primaryVal) !== '-') {
+        if (fc && (fc.atkMod || fc.counters || /dark magician girl/i.test(card.name)) && (primaryKey === 'atk' || primaryKey === 'power')) {
+          const eff = getEffectiveStats(
+            {
+              instanceId: '',
+              zone: 'monster',
+              card,
+              position: 'attack',
+              summonedOnTurn: 1,
+              atkMod: fc.atkMod,
+              defMod: fc.defMod,
+              counters: fc.counters,
+            },
+            duel,
+          );
+          const modTotal = eff.atkMod + (fc.counters ?? 0);
           return {
             text: `${game.statFields[0].label} ${eff.atk}`.slice(0, 14),
             color: modTotal > 0 ? '#2FC27B' : modTotal < 0 ? '#FF5422' : undefined,
@@ -3664,12 +4059,16 @@ export function App() {
 
   useEffect(() => {
     setDeckNameDraft(activeGalleryDeck?.name ?? '');
-  }, [activeGalleryDeck?.id, activeGalleryDeck?.name]);
+    setDeckDescDraft(activeGalleryDeck?.description ?? '');
+  }, [activeGalleryDeck?.id, activeGalleryDeck?.name, activeGalleryDeck?.description]);
 
   const guidedSteps = useMemo(
     () =>
       guidedSession && guidedSession.gameId === game.id
-        ? buildGuidedSteps(guidedSession.gameId, guidedSession.formatId, guidedSession.themes)
+        ? buildGuidedSteps(guidedSession.gameId, guidedSession.formatId, guidedSession.themes, {
+            mtgSubtype: guidedSession.mtgSubtype,
+            mtgColorMatch: guidedSession.mtgColorMatch,
+          })
         : [],
     [game.id, guidedSession],
   );
@@ -3685,21 +4084,26 @@ export function App() {
     [guidedSession, virtualDecks],
   );
 
-  const handleRenameActiveDeck = useCallback(
-    async (rawName: string) => {
+  const handleSaveActiveDeckDetails = useCallback(
+    async (rawName: string, rawDesc: string) => {
       const trimmed = rawName.trim();
       if (!trimmed || !activeGalleryDeck) return;
+      const cleanDesc = rawDesc.trim() || undefined;
       playKeyClick();
       const isCustom = virtualDecks.some((d) => d.id === activeGalleryDeck.id);
       if (isCustom) {
-        const saved = await saveVirtualDeck({ ...activeGalleryDeck, name: trimmed });
+        const saved = await saveVirtualDeck({
+          ...activeGalleryDeck,
+          name: trimmed,
+          description: cleanDesc,
+        });
         await refreshVirtualDecks();
         setGalleryDeckId(saved.id);
         setActiveDeckId(saved.id);
-        flashHoloCallout(`RENAMED: ${trimmed.slice(0, 18).toUpperCase()}`, '#A855F7', 1100);
+        flashHoloCallout(`SAVED: ${trimmed.slice(0, 18).toUpperCase()}`, '#2FC27B', 1100);
       } else {
-        // Fork built-in starter deck under the user's chosen name
-        const created = await createVirtualDeck(game.id, trimmed, activeGalleryDeck.description);
+        // Fork built-in starter deck under the user's chosen name & description
+        const created = await createVirtualDeck(game.id, trimmed, cleanDesc);
         const saved = await saveVirtualDeck({
           ...created,
           entries: activeGalleryDeck.entries.map((e) => ({ ...e, stats: { ...e.stats } })),
@@ -3714,15 +4118,17 @@ export function App() {
   );
 
   const handleCreateNamedDeck = useCallback(
-    async (rawName: string) => {
+    async (rawName: string, rawDesc = '') => {
       const trimmed = rawName.trim() || `${game.name} Deck ${decksForSelectedGame.length + 1}`;
+      const cleanDesc = rawDesc.trim() || undefined;
       playKeyClick();
-      const created = await createVirtualDeck(game.id, trimmed);
+      const created = await createVirtualDeck(game.id, trimmed, cleanDesc);
       await refreshVirtualDecks();
       setGalleryDeckId(created.id);
       setActiveDeckId(created.id);
       setCreatingDeckOpen(false);
       setNewDeckNameDraft('');
+      setNewDeckDescDraft('');
       resetGalleryScroll(0);
       flashHoloCallout(`CREATED: ${trimmed.slice(0, 18).toUpperCase()}`, '#A855F7', 1150);
       return created;
@@ -3736,7 +4142,10 @@ export function App() {
     const themeSpec = getGuidedThemeChoices(game.id);
     setGuidedFormatId(formats[0]?.id ?? 'standard');
     setGuidedThemes(themeSpec.options[0] ? [themeSpec.options[0].id] : []);
+    setGuidedMtgSubtype('');
+    setGuidedMtgColorMatch('blended');
     setGuidedDeckName('');
+    setGuidedDeckDesc('');
     setCreatingDeckOpen(false);
     setGuidedSetupOpen(true);
   }, [game.id]);
@@ -3745,12 +4154,16 @@ export function App() {
     const formats = getGuidedFormats(game.id);
     const fmt = guidedFormatId || formats[0]?.id || 'standard';
     const themes = guidedThemes;
-    const steps = buildGuidedSteps(game.id, fmt, themes);
+    const opts =
+      game.id === 'mtg'
+        ? { mtgSubtype: guidedMtgSubtype.trim() || undefined, mtgColorMatch: guidedMtgColorMatch }
+        : {};
+    const steps = buildGuidedSteps(game.id, fmt, themes, opts);
     if (steps.length === 0) return;
-    const defaultName =
-      guidedDeckName.trim() ||
-      `${themes.length > 0 ? themes.join('/') + ' ' : ''}${game.name.split(':')[0]} Deck`;
-    const created = await createVirtualDeck(game.id, defaultName, `Guided ${formats.find((f) => f.id === fmt)?.label ?? 'Deck'}`);
+    const suggested = suggestGuidedDeckMeta(game.id, fmt, themes, opts);
+    const finalName = guidedDeckName.trim() || suggested.name;
+    const finalDesc = guidedDeckDesc.trim() || suggested.description;
+    const created = await createVirtualDeck(game.id, finalName, finalDesc);
     await refreshVirtualDecks();
     setGalleryDeckId(created.id);
     setActiveDeckId(created.id);
@@ -3759,6 +4172,8 @@ export function App() {
       gameId: game.id,
       formatId: fmt,
       themes,
+      mtgSubtype: opts.mtgSubtype,
+      mtgColorMatch: opts.mtgColorMatch,
       stepIdx: 0,
     });
     setGuidedSetupOpen(false);
@@ -3769,7 +4184,18 @@ export function App() {
     resetGalleryScroll(0);
     setCardFlipped(false);
     flashHoloCallout(`STEP 1: ${steps[0].title}`, '#2FC27B', 1400);
-  }, [flashHoloCallout, game.id, game.name, guidedDeckName, guidedFormatId, guidedThemes, refreshVirtualDecks, resetGalleryScroll]);
+  }, [
+    flashHoloCallout,
+    game.id,
+    guidedDeckDesc,
+    guidedDeckName,
+    guidedFormatId,
+    guidedMtgColorMatch,
+    guidedMtgSubtype,
+    guidedThemes,
+    refreshVirtualDecks,
+    resetGalleryScroll,
+  ]);
 
   const goToGuidedStep = useCallback(
     (nextStepIdx: number) => {
@@ -4189,17 +4615,70 @@ export function App() {
           setBotStepTick((n) => n + 1);
           return;
         }
-        const nextHand = bot.hand.filter((_, i) => i !== action.handIndex);
+        const res = resolveSummonRule(cur, game, enemyId, card, {
+          faceDown: Boolean(action.faceDown),
+          tributeIds: action.tributeIds,
+          isSpecialSummon: action.isSpecialSummon,
+          gyTarget: action.gyTarget,
+          hand: bot.hand,
+          sourceHandIndex: action.handIndex,
+        });
+        if (res.blocked) {
+          botSessionRef.current = { ...bot, playsThisTurn: bot.playsThisTurn + 1 };
+          setBotStepTick((n) => n + 1);
+          return;
+        }
+        const removeSet = new Set<number>([action.handIndex, ...(res.discardHandIndices ?? [])]);
+        let nextHand = res.discardHandFirst ? [] : bot.hand.filter((_, i) => !removeSet.has(i));
+        let nextPile = [...bot.pile];
+        if (res.drawCards && res.drawCards > 0 && nextPile.length > 0) {
+          const take = Math.min(res.drawCards, nextPile.length);
+          nextHand = [...nextHand, ...nextPile.slice(0, take)];
+          nextPile = nextPile.slice(take);
+        }
+        let nextState = res.next;
+        if (res.searchDeck && nextPile.length > 0) {
+          const instr = res.searchDeck;
+          const found: ActiveCard[] = [];
+          const rem: ActiveCard[] = [];
+          for (const c of nextPile) {
+            if (found.length < instr.maxCount && instr.filter(c)) found.push(c);
+            else rem.push(c);
+          }
+          nextPile = shuffleCards(rem);
+          if (instr.destination === 'hand') {
+            nextHand = [...nextHand, ...found];
+          } else if (instr.destination === 'graveyard' && found.length > 0) {
+            const curGy = nextState.graveyard ?? { p1: [], p2: [] };
+            nextState = {
+              ...nextState,
+              graveyard: { ...curGy, [enemyId]: [...found, ...curGy[enemyId]] },
+            };
+          } else if (instr.destination === 'battlefield-tapped' && found.length > 0) {
+            const toBoard = instr.secondToHand && found.length >= 2 ? [found[0]] : found;
+            if (instr.secondToHand && found.length >= 2) nextHand = [...nextHand, ...found.slice(1)];
+            for (const landC of toBoard) {
+              nextState = resolveSummonRule(nextState, game, enemyId, landC, { isSpecialSummon: true }).next;
+            }
+          }
+        }
         const isLand = /\bland\b/i.test(card.type ?? '') || /\bland\b/i.test(String(card.stats?.typeLine ?? ''));
         botSessionRef.current = {
           ...bot,
           hand: nextHand,
+          pile: nextPile,
           playsThisTurn: bot.playsThisTurn + 1,
           landsPlayedThisTurn: bot.landsPlayedThisTurn + (isLand ? 1 : 0),
         };
-        const res = resolveSummonRule(cur, game, enemyId, card, { faceDown: Boolean(action.faceDown) });
-        setDuel(res.next);
-        flashHoloCallout(action.label.slice(0, 26), action.faceDown ? '#E5A93B' : meta.color, 1050);
+        for (const ch of res.lifeChanges ?? []) {
+          flashLifeChange(ch.player, ch.delta);
+        }
+        setDuel(nextState);
+        flashHoloCallout(
+          (res.callout ?? action.label).slice(0, 28),
+          action.faceDown ? '#E5A93B' : (res.calloutColor ?? meta.color),
+          1150,
+        );
         fireVfx('summon', enemyId, card.accentColor ?? meta.color, false, card);
         return;
       }
@@ -7776,8 +8255,9 @@ export function App() {
                           playKeyClick();
                           setGuidedSession(null);
                           setGallerySource('decks');
+                          setGalleryVoidMenuOpen(true);
                           resetGalleryScroll(0);
-                          flashHoloCallout('DECK READY!', '#2FC27B', 1300);
+                          flashHoloCallout('DECK READY · ADD NOTES BELOW', '#2FC27B', 1400);
                         }}
                       >
                         FINISH DECK ✓
@@ -8074,10 +8554,11 @@ export function App() {
                     {/* Inline Create Named Deck Form */}
                     {creatingDeckOpen && (
                       <form
-                        className="gallery-menu-row deck-inline-form"
+                        className="stack deck-inline-form"
+                        style={{ gap: 8 }}
                         onSubmit={(e) => {
                           e.preventDefault();
-                          void handleCreateNamedDeck(newDeckNameDraft);
+                          void handleCreateNamedDeck(newDeckNameDraft, newDeckDescDraft);
                         }}
                       >
                         <input
@@ -8089,9 +8570,26 @@ export function App() {
                           onChange={(e) => setNewDeckNameDraft(e.target.value)}
                           autoFocus
                         />
-                        <button type="submit" className="dock-btn primary">
-                          CREATE
-                        </button>
+                        <textarea
+                          rows={2}
+                          className="select-input deck-desc-textarea"
+                          aria-label="New deck description"
+                          placeholder="Optional deck description or strategy notes…"
+                          value={newDeckDescDraft}
+                          onChange={(e) => setNewDeckDescDraft(e.target.value)}
+                        />
+                        <div className="gallery-menu-row">
+                          <button type="submit" className="dock-btn primary">
+                            CREATE DECK
+                          </button>
+                          <button
+                            type="button"
+                            className="dock-btn ghost"
+                            onClick={() => setCreatingDeckOpen(false)}
+                          >
+                            CANCEL
+                          </button>
+                        </div>
                       </form>
                     )}
 
@@ -8099,9 +8597,17 @@ export function App() {
                     {guidedSetupOpen && (() => {
                       const formats = getGuidedFormats(game.id);
                       const themeSpec = getGuidedThemeChoices(game.id);
+                      const suggestedMeta = suggestGuidedDeckMeta(
+                        game.id,
+                        guidedFormatId || formats[0]?.id || 'standard',
+                        guidedThemes,
+                        game.id === 'mtg'
+                          ? { mtgSubtype: guidedMtgSubtype, mtgColorMatch: guidedMtgColorMatch }
+                          : {},
+                      );
                       return (
                         <div className="guided-wizard-card">
-                          <div className="handheld-popover-head" style={{ marginBottom: 8 }}>
+                          <div className="handheld-popover-head" style={{ marginBottom: 4 }}>
                             <strong className="gallery-menu-label" style={{ color: '#6ee7b7' }}>
                               GUIDED DECK BUILDER · {game.name.split(':')[0].toUpperCase()}
                             </strong>
@@ -8118,7 +8624,7 @@ export function App() {
                             type="text"
                             className="select-input gallery-menu-search"
                             aria-label="Guided deck name"
-                            placeholder="Deck name (e.g. Red-Blue Dragons)…"
+                            placeholder={`Deck name (e.g. ${suggestedMeta.name})…`}
                             value={guidedDeckName}
                             onChange={(e) => setGuidedDeckName(e.target.value)}
                           />
@@ -8142,6 +8648,9 @@ export function App() {
                           )}
                           <span className="muted-note" style={{ fontSize: '0.74rem' }}>
                             {themeSpec.prompt}
+                            {game.id === 'mtg' && guidedThemes.length > 0
+                              ? ` — ${getMtgColorBlendName(guidedThemes)}`
+                              : ''}
                           </span>
                           <div className="handheld-btn-grid">
                             {themeSpec.options.map((opt) => {
@@ -8171,6 +8680,81 @@ export function App() {
                               );
                             })}
                           </div>
+
+                          {game.id === 'mtg' && guidedThemes.length >= 2 && (
+                            <div className="handheld-btn-grid" role="group" aria-label="Color blend mode">
+                              <button
+                                type="button"
+                                className="dock-btn"
+                                aria-pressed={guidedMtgColorMatch === 'blended'}
+                                onClick={() => {
+                                  playKeyClick();
+                                  setGuidedMtgColorMatch('blended');
+                                }}
+                              >
+                                BLENDED COLORS (MONO + GOLD)
+                              </button>
+                              <button
+                                type="button"
+                                className="dock-btn"
+                                aria-pressed={guidedMtgColorMatch === 'exact'}
+                                onClick={() => {
+                                  playKeyClick();
+                                  setGuidedMtgColorMatch('exact');
+                                }}
+                              >
+                                MULTICOLOR GOLD ONLY
+                              </button>
+                            </div>
+                          )}
+
+                          {game.id === 'mtg' && (
+                            <>
+                              <span className="muted-note" style={{ fontSize: '0.74rem' }}>
+                                Optional: Focus on a species / creature type (Humans, Vampires, Goblins…)
+                              </span>
+                              <div className="gallery-menu-row">
+                                <select
+                                  className="select-input gallery-chip-select"
+                                  aria-label="Guided Magic species filter"
+                                  value={
+                                    MTG_GUIDED_SPECIES.includes(guidedMtgSubtype as (typeof MTG_GUIDED_SPECIES)[number])
+                                      ? guidedMtgSubtype
+                                      : ''
+                                  }
+                                  onChange={(e) => {
+                                    playKeyClick();
+                                    setGuidedMtgSubtype(e.target.value);
+                                  }}
+                                >
+                                  <option value="">Any Species / Tribe</option>
+                                  {MTG_GUIDED_SPECIES.map((sp) => (
+                                    <option key={sp} value={sp}>
+                                      {sp}
+                                    </option>
+                                  ))}
+                                </select>
+                                <input
+                                  type="text"
+                                  className="select-input gallery-chip-select"
+                                  aria-label="Custom species or creature type"
+                                  placeholder="Or type any species…"
+                                  value={guidedMtgSubtype}
+                                  onChange={(e) => setGuidedMtgSubtype(e.target.value)}
+                                />
+                              </div>
+                            </>
+                          )}
+
+                          <textarea
+                            rows={2}
+                            className="select-input deck-desc-textarea"
+                            aria-label="Guided deck description"
+                            placeholder={`Description (optional): ${suggestedMeta.description}`}
+                            value={guidedDeckDesc}
+                            onChange={(e) => setGuidedDeckDesc(e.target.value)}
+                          />
+
                           <button
                             type="button"
                             className="dock-btn primary"
@@ -8182,48 +8766,65 @@ export function App() {
                       );
                     })()}
 
-                    {/* Inline Rename (and Delete for custom decks) */}
-                    {activeGalleryDeck && !creatingDeckOpen && !guidedSetupOpen && (
-                      <form
-                        className="gallery-menu-row"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          void handleRenameActiveDeck(deckNameDraft);
-                        }}
-                      >
-                        <input
-                          type="text"
-                          className="select-input gallery-menu-search"
-                          aria-label="Deck name"
-                          placeholder="Deck name…"
-                          value={deckNameDraft}
-                          onChange={(e) => setDeckNameDraft(e.target.value)}
-                        />
-                        <button
-                          type="submit"
-                          className="dock-btn"
-                          disabled={!deckNameDraft.trim() || deckNameDraft.trim() === activeGalleryDeck.name}
+                    {/* Inline Deck Name & Description Editor (and Delete for custom decks) */}
+                    {activeGalleryDeck && !creatingDeckOpen && !guidedSetupOpen && (() => {
+                      const isCustom = virtualDecks.some((d) => d.id === activeGalleryDeck.id);
+                      const isDirty =
+                        deckNameDraft.trim() !== activeGalleryDeck.name ||
+                        deckDescDraft.trim() !== (activeGalleryDeck.description ?? '').trim();
+                      return (
+                        <form
+                          className="stack deck-details-editor"
+                          style={{ gap: 7 }}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleSaveActiveDeckDetails(deckNameDraft, deckDescDraft);
+                          }}
                         >
-                          {virtualDecks.some((d) => d.id === activeGalleryDeck.id) ? 'RENAME' : 'SAVE COPY'}
-                        </button>
-                        {virtualDecks.some((d) => d.id === activeGalleryDeck.id) && (
-                          <button
-                            type="button"
-                            className="dock-btn ghost"
-                            onClick={() => {
-                              playKeyClick();
-                              void deleteVirtualDeck(activeGalleryDeck.id).then(async () => {
-                                await refreshVirtualDecks();
-                                setGalleryDeckId('');
-                                flashHoloCallout('DECK DELETED', '#FF5422', 950);
-                              });
-                            }}
-                          >
-                            DELETE
-                          </button>
-                        )}
-                      </form>
-                    )}
+                          <div className="gallery-menu-row">
+                            <input
+                              type="text"
+                              className="select-input gallery-menu-search"
+                              aria-label="Deck name"
+                              placeholder="Deck name…"
+                              value={deckNameDraft}
+                              onChange={(e) => setDeckNameDraft(e.target.value)}
+                            />
+                            <button
+                              type="submit"
+                              className={isDirty ? 'dock-btn primary' : 'dock-btn'}
+                              disabled={!deckNameDraft.trim() || (!isDirty && isCustom)}
+                            >
+                              {isCustom ? 'SAVE' : 'SAVE COPY'}
+                            </button>
+                            {isCustom && (
+                              <button
+                                type="button"
+                                className="dock-btn ghost"
+                                onClick={() => {
+                                  playKeyClick();
+                                  void deleteVirtualDeck(activeGalleryDeck.id).then(async () => {
+                                    await refreshVirtualDecks();
+                                    setGalleryDeckId('');
+                                    flashHoloCallout('DECK DELETED', '#FF5422', 950);
+                                  });
+                                }}
+                              >
+                                DELETE
+                              </button>
+                            )}
+                          </div>
+                          <textarea
+                            rows={2}
+                            className="select-input deck-desc-textarea"
+                            aria-label="Deck description"
+                            placeholder="Deck description, gameplan, combos, or win conditions…"
+                            value={deckDescDraft}
+                            onChange={(e) => setDeckDescDraft(e.target.value)}
+                          />
+                        </form>
+                      );
+                    })()}
 
                     {activeGalleryDeck && (() => {
                       const v = validateVirtualDeck(activeGalleryDeck);
@@ -8241,11 +8842,6 @@ export function App() {
                           >
                             {v.label}
                           </span>
-                          {activeGalleryDeck.description && (
-                            <span className="muted-note" style={{ fontSize: '0.72rem' }}>
-                              {activeGalleryDeck.description}
-                            </span>
-                          )}
                         </div>
                       );
                     })()}
@@ -8417,13 +9013,44 @@ export function App() {
                             onClick={() => {
                               const prev = galleryFilters.mtgColors ?? [];
                               const next = active ? prev.filter((x) => x !== c.id) : [...prev, c.id];
-                              updateGalleryFilters({ mtgColors: next });
+                              updateGalleryFilters({
+                                mtgColors: next,
+                                mtgColorIdentity: undefined,
+                                mtgColorMatch: galleryFilters.mtgColorMatch ?? 'blended',
+                              });
                             }}
                           >
                             {c.label}
                           </button>
                         );
                       })}
+                      {(galleryFilters.mtgColors?.length ?? 0) >= 2 && (
+                        <button
+                          type="button"
+                          className="dock-btn active"
+                          title="Switch between Blended colors (mono + gold cards in your colors) and Multicolor Gold only"
+                          onClick={() => {
+                            playKeyClick();
+                            updateGalleryFilters({
+                              mtgColorMatch:
+                                galleryFilters.mtgColorMatch === 'exact' ? 'blended' : 'exact',
+                            });
+                          }}
+                        >
+                          {galleryFilters.mtgColorMatch === 'exact' ? 'GOLD ONLY' : 'BLENDED'}
+                        </button>
+                      )}
+                      <select
+                        className="select-input gallery-chip-select"
+                        aria-label="Filter by MTG species or creature type"
+                        value={galleryFilters.mtgSubtype ?? ''}
+                        onChange={(e) => updateGalleryFilters({ mtgSubtype: e.target.value || undefined })}
+                      >
+                        <option value="">All Species</option>
+                        {MTG_CREATURE_TYPES.map((sp) => (
+                          <option key={sp} value={sp}>{sp}</option>
+                        ))}
+                      </select>
                       <select
                         className="select-input gallery-chip-select"
                         aria-label="Filter by MTG type"
@@ -8806,6 +9433,7 @@ export function App() {
                     className={[
                       'void-action-pill',
                       'void-turn-trigger',
+                      confirmPassWithoutPlay ? 'warn-confirm' : '',
                       turnGuidance.emphasis === 'end-turn' ||
                       (game.id === 'playing-cards' && duel.variant === 'blackjack' && turnGuidance.emphasis === 'pull-utility')
                         ? 'pulse-hint'
@@ -8824,7 +9452,9 @@ export function App() {
                   >
                     {game.id === 'playing-cards' && duel.variant === 'blackjack'
                       ? 'STAND ▸'
-                      : 'END TURN ▸'}
+                      : confirmPassWithoutPlay
+                        ? 'PASS ANYWAY ▸'
+                        : 'END TURN ▸'}
                   </button>
                 )}
               </>
@@ -9672,15 +10302,24 @@ export function App() {
               }}
               title="Deck options (shuffle, search, mulligan, switch deck)"
             >
-              HAND {virtualHand.length} · DECK {virtualPile.length} ▾
+              HAND {virtualHand.length}
+              {getStandardHandLimit(game.id) && !duel.handLimitDisabled?.[player]
+                ? `/${getStandardHandLimit(game.id)}`
+                : ''}{' '}
+              · DECK {virtualPile.length} ▾
             </button>
             <button
               type="button"
-              className="hand-void-pill primary"
+              className={
+                (duel.drawsThisTurn?.[player] ?? 0) >= 1 && !duel.casualMode
+                  ? 'hand-void-pill'
+                  : 'hand-void-pill primary'
+              }
               disabled={virtualPile.length === 0}
               onClick={() => drawFromVirtualDeck(1)}
+              title="1 normal draw per turn (use Deck Options for card-effect draws)"
             >
-              + DRAW
+              {(duel.drawsThisTurn?.[player] ?? 0) >= 1 && !duel.casualMode ? 'DRAWN (1/TURN)' : '+ DRAW'}
             </button>
             {virtualCommander && !commanderOnBoard && (
               <button
@@ -9688,10 +10327,12 @@ export function App() {
                 className="hand-void-pill active"
                 title={`Cast Commander ${virtualCommander.name} from Command Zone`}
                 onClick={() => {
-                  handleSummon(player, virtualCommander, true);
-                  setHandCardMenuOpen(false);
-                  setHandDeckMenuOpen(false);
-                  setVirtualHandOpen(false);
+                  const res = handleSummon(player, virtualCommander, true);
+                  if (!res.blocked) {
+                    setHandCardMenuOpen(false);
+                    setHandDeckMenuOpen(false);
+                    setVirtualHandOpen(false);
+                  }
                 }}
               >
                 CMD: {virtualCommander.name.split(',')[0].slice(0, 14)}
@@ -9699,24 +10340,113 @@ export function App() {
             )}
           </div>
 
-          {/* Glowing Void Drop Zones when dragging a card UP from Virtual Hand */}
-          {handDragUi && handDragUi.dy < -20 && (
-            <div className="hand-drop-zones" aria-live="polite">
-              <div className={`hand-drop-zone primary ${handDragUi.zone === 'play' ? 'armed' : ''}`}>
-                ▲ {game.id === 'yugioh' ? 'DROP TO SUMMON' : game.id === 'mtg' ? 'DROP TO PLAY / CAST' : 'DROP TO PLAY'}
+          {/* Hand Limit End-Phase Discard Banner (5 in Yu-Gi-Oh!, 7 in MTG; bypassable for irregular card effects) */}
+          {endTurnDiscardPending && (() => {
+            const lim = getStandardHandLimit(game.id) ?? 5;
+            const excess = Math.max(0, virtualHand.length - lim);
+            return (
+              <div className="hand-limit-banner" role="alert" onClick={(e) => e.stopPropagation()}>
+                <span>
+                  {excess > 0
+                    ? `HAND LIMIT (${lim}): HOLD ANY CARD → SEND TO GY (DISCARD ${excess} MORE)`
+                    : `HAND AT ${virtualHand.length}/${lim} — READY TO END TURN`}
+                </span>
+                <div className="row-gap" style={{ gap: 6 }}>
+                  {excess > 0 && selectedHandIdx !== null && (
+                    <button
+                      type="button"
+                      className="dock-btn primary"
+                      onClick={() => playFromVirtualHand(selectedHandIdx, 'discard')}
+                    >
+                      DISCARD SELECTED
+                    </button>
+                  )}
+                  {excess === 0 ? (
+                    <button
+                      type="button"
+                      className="dock-btn primary"
+                      onClick={() => {
+                        setEndTurnDiscardPending(false);
+                        setVirtualHandOpen(false);
+                        handleStepOrTurn(true);
+                      }}
+                    >
+                      END TURN ▸
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="dock-btn ghost"
+                      title="Use if a card effect removes your hand size limit"
+                      onClick={() => {
+                        setDuel((prev) => ({
+                          ...prev,
+                          handLimitDisabled: {
+                            p1: prev.handLimitDisabled?.p1 ?? false,
+                            p2: prev.handLimitDisabled?.p2 ?? false,
+                            [player]: true,
+                          },
+                        }));
+                        setEndTurnDiscardPending(false);
+                        setVirtualHandOpen(false);
+                        flashHoloCallout('HAND LIMIT REMOVED (CARD EFFECT)', '#38BDF8', 1500);
+                      }}
+                    >
+                      NO LIMIT (EFFECT)
+                    </button>
+                  )}
+                </div>
               </div>
-              {game.id === 'yugioh' && (
-                <div className={`hand-drop-zone set ${handDragUi.zone === 'set' ? 'armed' : ''}`}>
-                  ◆ DROP TO SET FACE-DOWN
+            );
+          })()}
+
+          {/* Glowing Void Drop Zones when dragging a card UP from Virtual Hand */}
+          {handDragUi && handDragUi.dy < -20 && (() => {
+            const dragCard = virtualHand[handDragUi.idx];
+            const ygoKind = game.id === 'yugioh' && dragCard ? getYgoSpellTrapKind(dragCard) : null;
+            const ygoTribs =
+              game.id === 'yugioh' && dragCard && ygoKind === 'monster'
+                ? requiredYgoTributes(dragCard)
+                : 0;
+            const primaryDropLabel =
+              game.id === 'yugioh'
+                ? ygoKind === 'normal-spell' || ygoKind === 'continuous-spell'
+                  ? 'DROP TO ACTIVATE SPELL'
+                  : ygoKind === 'normal-trap' || ygoKind === 'continuous-trap'
+                    ? dragCard && isYgoHandActivatableTrap(dragCard, myField)
+                      ? 'DROP TO ACTIVATE FROM HAND'
+                      : 'DROP TO SET TRAP'
+                    : ygoTribs > 0
+                      ? `TRIBUTE (${ygoTribs}) & SUMMON`
+                      : 'DROP TO SUMMON'
+                : game.id === 'pokemon' && dragCard
+                  ? isPkmnEnergyCard(dragCard)
+                    ? 'DROP TO ATTACH ENERGY ⚡'
+                    : isPkmnTrainerCard(dragCard)
+                      ? 'DROP TO PLAY TRAINER'
+                      : 'DROP TO PLAY POKÉMON'
+                  : game.id === 'mtg'
+                    ? 'DROP TO PLAY / CAST'
+                    : 'DROP TO PLAY';
+
+            return (
+              <div className="hand-drop-zones" aria-live="polite">
+                <div className={`hand-drop-zone primary ${handDragUi.zone === 'play' ? 'armed' : ''}`}>
+                  ▲ {primaryDropLabel}
                 </div>
-              )}
-              {game.id === 'pokemon' && myField.length > 0 && (
-                <div className={`hand-drop-zone evolve ${handDragUi.zone === 'evolve' ? 'armed' : ''}`}>
-                  ✦ DROP TO EVOLVE ACTIVE
-                </div>
-              )}
-            </div>
-          )}
+                {game.id === 'yugioh' && (
+                  <div className={`hand-drop-zone set ${handDragUi.zone === 'set' ? 'armed' : ''}`}>
+                    ◆ {ygoKind === 'monster' ? 'DROP TO SET DEF' : 'DROP TO SET FACE-DOWN'}
+                  </div>
+                )}
+                {game.id === 'pokemon' && myField.length > 0 && dragCard && !isPkmnEnergyCard(dragCard) && !isPkmnTrainerCard(dragCard) && (
+                  <div className={`hand-drop-zone evolve ${handDragUi.zone === 'evolve' ? 'armed' : ''}`}>
+                    ✦ DROP TO EVOLVE ACTIVE
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <div
             className="virtual-hand-fan"
@@ -10071,7 +10801,19 @@ export function App() {
                     playFromVirtualHand(selectedHandIdx, 'summon');
                   }}
                 >
-                  SUMMON / PLAY
+                  {game.id === 'yugioh'
+                    ? (() => {
+                        const k = getYgoSpellTrapKind(selectedHandCard);
+                        if (k === 'normal-spell' || k === 'continuous-spell') return 'ACTIVATE SPELL';
+                        if (k === 'normal-trap' || k === 'continuous-trap') return 'SET TRAP';
+                        const req = requiredYgoTributes(selectedHandCard);
+                        return req > 0 ? `TRIBUTE (${req}) & SUMMON` : 'SUMMON';
+                      })()
+                    : game.id === 'pokemon' && isPkmnEnergyCard(selectedHandCard)
+                      ? 'ATTACH ENERGY ⚡'
+                      : game.id === 'pokemon' && isPkmnTrainerCard(selectedHandCard)
+                        ? 'PLAY TRAINER'
+                        : 'PLAY / CAST'}
                 </button>
                 {game.id === 'yugioh' && (
                   <button
@@ -10209,6 +10951,50 @@ export function App() {
                 <button
                   type="button"
                   className="dock-btn"
+                  disabled={virtualPile.length === 0}
+                  title="Draw 1 extra card for a card effect (bypasses normal 1/turn limit)"
+                  onClick={() => {
+                    drawFromVirtualDeck(1, { byEffect: true });
+                    setHandDeckMenuOpen(false);
+                  }}
+                >
+                  EFFECT DRAW +1
+                </button>
+                {getStandardHandLimit(game.id) !== null && (
+                  <button
+                    type="button"
+                    className={duel.handLimitDisabled?.[player] ? 'dock-btn active' : 'dock-btn'}
+                    onClick={() => {
+                      playKeyClick();
+                      setDuel((prev) => {
+                        const curOff = Boolean(prev.handLimitDisabled?.[player]);
+                        const nextOff = !curOff;
+                        flashHoloCallout(
+                          nextOff
+                            ? 'HAND LIMIT: OFF (CARD EFFECT)'
+                            : `HAND LIMIT: ${getStandardHandLimit(game.id)} CARDS`,
+                          '#38BDF8',
+                          1250,
+                        );
+                        return {
+                          ...prev,
+                          handLimitDisabled: {
+                            p1: prev.handLimitDisabled?.p1 ?? false,
+                            p2: prev.handLimitDisabled?.p2 ?? false,
+                            [player]: nextOff,
+                          },
+                        };
+                      });
+                    }}
+                  >
+                    {duel.handLimitDisabled?.[player]
+                      ? 'HAND LIMIT: OFF'
+                      : `HAND LIMIT: ${getStandardHandLimit(game.id)}`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="dock-btn"
                   disabled={virtualPile.length < 2}
                   onClick={() => {
                     shuffleVirtualPile();
@@ -10317,6 +11103,169 @@ export function App() {
             </section>
           )}
         </aside>
+      )}
+
+      {/* Interactive Yu-Gi-Oh! Tribute Selection Picker (strictly enforces 1 or 2 tributes & sends sacrifices to GY) */}
+      {holoScreen === 'duel' && pendingTribute && (() => {
+        const myMonsters = myField.filter((fc) => fc.zone === 'monster');
+        const ready = pendingTribute.selectedIds.length === pendingTribute.required;
+        return (
+          <section
+            className={`handheld-popover tribute-picker-sheet ${mirrorClass}`}
+            role="dialog"
+            aria-label="Select monsters to tribute"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="handheld-popover-head">
+              <div className="row-gap" style={{ gap: 8, minWidth: 0 }}>
+                <strong className="handheld-popover-title">
+                  TRIBUTE FOR {pendingTribute.card.name.toUpperCase()} ({pendingTribute.selectedIds.length}/{pendingTribute.required})
+                </strong>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Cancel tribute summon"
+                onClick={() => setPendingTribute(null)}
+              >
+                ×
+              </button>
+            </div>
+            <p className="tribute-picker-sub">
+              Tap {pendingTribute.required} monster{pendingTribute.required > 1 ? 's' : ''} on your field to sacrifice to the Graveyard:
+            </p>
+            <div className="tribute-picker-grid">
+              {myMonsters.map((fc) => {
+                const picked = pendingTribute.selectedIds.includes(fc.instanceId);
+                return (
+                  <button
+                    key={fc.instanceId}
+                    type="button"
+                    aria-pressed={picked}
+                    className={picked ? 'tribute-pick-btn picked' : 'tribute-pick-btn'}
+                    onClick={() => {
+                      playKeyClick();
+                      setPendingTribute((cur) => {
+                        if (!cur) return null;
+                        const exists = cur.selectedIds.includes(fc.instanceId);
+                        if (exists) {
+                          return {
+                            ...cur,
+                            selectedIds: cur.selectedIds.filter((id) => id !== fc.instanceId),
+                          };
+                        }
+                        if (cur.selectedIds.length >= cur.required) {
+                          return {
+                            ...cur,
+                            selectedIds: [...cur.selectedIds.slice(1), fc.instanceId],
+                          };
+                        }
+                        return { ...cur, selectedIds: [...cur.selectedIds, fc.instanceId] };
+                      });
+                    }}
+                  >
+                    <strong>{fc.card.name}</strong>
+                    <span>
+                      ATK {fc.card.stats.atk ?? 0} · LV {fc.card.stats.level ?? '?'}
+                    </span>
+                    <em className="tribute-pick-state">{picked ? '✓ SACRIFICE' : 'TAP TO PICK'}</em>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="gallery-menu-footer" style={{ marginTop: 10 }}>
+              <button
+                type="button"
+                className="dock-btn ghost"
+                onClick={() => setPendingTribute(null)}
+              >
+                CANCEL
+              </button>
+              <button
+                type="button"
+                className="dock-btn primary"
+                disabled={!ready}
+                onClick={() => {
+                  const pt = pendingTribute;
+                  setPendingTribute(null);
+                  const res = handleSummon(player, pt.card, true, {
+                    faceDown: pt.faceDown,
+                    tributeIds: pt.selectedIds,
+                    removeHandIdx: pt.handIdx,
+                  });
+                  if (!res.blocked) {
+                    setVirtualHandOpen(false);
+                  }
+                }}
+              >
+                TRIBUTE &amp; SUMMON
+              </button>
+            </div>
+          </section>
+        );
+      })()}
+
+      {/* Interactive Graveyard Target Picker (Monster Reborn, Return of the Dragon Lords, etc.) */}
+      {holoScreen === 'duel' && pendingGyTarget && (
+        <section
+          className={`handheld-popover tribute-picker-sheet ${mirrorClass}`}
+          role="dialog"
+          aria-label="Choose monster from Graveyard"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="handheld-popover-head">
+            <strong className="handheld-popover-title">{pendingGyTarget.title}</strong>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Cancel graveyard target"
+              onClick={() => setPendingGyTarget(null)}
+            >
+              ×
+            </button>
+          </div>
+          <p className="tribute-picker-sub">
+            Tap any monster below to Special Summon it onto your field (Spell goes to GY):
+          </p>
+          <div className="tribute-picker-grid">
+            {pendingGyTarget.candidates.map((cand) => (
+              <button
+                key={`${cand.owner}-${cand.graveIndex}-${cand.card.id}`}
+                type="button"
+                className="tribute-pick-btn"
+                onClick={() => {
+                  const pg = pendingGyTarget;
+                  setPendingGyTarget(null);
+                  const res = handleSummon(player, pg.card, true, {
+                    faceDown: false,
+                    gyTarget: { owner: cand.owner, graveIndex: cand.graveIndex },
+                    removeHandIdx: pg.handIdx,
+                  });
+                  if (!res.blocked) {
+                    setVirtualHandOpen(false);
+                  }
+                }}
+              >
+                <strong>{cand.card.name}</strong>
+                <span>
+                  ATK {cand.card.stats.atk ?? 0} / DEF {cand.card.stats.def ?? 0}
+                </span>
+                <em className="tribute-pick-state">
+                  {cand.owner === player ? 'YOUR GY · REVIVE' : 'OPP GY · STEAL'}
+                </em>
+              </button>
+            ))}
+          </div>
+          <div className="gallery-menu-footer" style={{ marginTop: 10 }}>
+            <button
+              type="button"
+              className="dock-btn ghost"
+              onClick={() => setPendingGyTarget(null)}
+            >
+              CANCEL
+            </button>
+          </div>
+        </section>
       )}
 
       {/* Portrait Rotation Recommendation Overlay (dismissible, auto-hides on landscape) */}

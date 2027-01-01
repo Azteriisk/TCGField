@@ -22,6 +22,8 @@ import {
   createAutoFillEntries,
   getGuidedFormats,
   getGuidedThemeChoices,
+  getMtgColorBlendName,
+  suggestGuidedDeckMeta,
 } from './guidedDeck.ts';
 import {
   STARTER_PRECON_DECKS,
@@ -392,4 +394,46 @@ test('guidedDeck generates game-native steps, Basic Land/Energy auto-fill, and c
   assert.equal(pkmnSetUrl.searchParams.get('set.id'), 'sv03.5');
 
   assert.match(buildScryfallQuery({ query: '', sort: 'edhrec', mtgSet: 'blb' }), /e:blb/);
+
+  // MTG species (Vampire / Goblin / Human) + Blended vs Gold-only color query
+  assert.equal(
+    buildScryfallQuery({
+      query: '',
+      sort: 'edhrec',
+      mtgColors: ['B', 'R'],
+      mtgColorMatch: 'blended',
+      mtgSubtype: 'Vampire',
+      mtgType: 'Creature',
+    }),
+    'id<=br t:creature t:vampire',
+  );
+  assert.equal(
+    buildScryfallQuery({
+      query: '',
+      sort: 'edhrec',
+      mtgColors: ['B', 'R'],
+      mtgColorMatch: 'exact',
+      mtgSubtype: 'Vampire',
+    }),
+    'c:br t:vampire',
+  );
+
+  assert.equal(getMtgColorBlendName(['R', 'B']), 'Rakdos');
+  assert.equal(getMtgColorBlendName(['W', 'U', 'B']), 'Esper');
+
+  const vampSteps = buildGuidedSteps('mtg', 'commander-100', ['B', 'R'], {
+    mtgSubtype: 'Vampire',
+    mtgColorMatch: 'blended',
+  });
+  assert.equal(vampSteps[0].title, 'PICK VAMPIRE COMMANDER');
+  assert.equal(vampSteps[2].title, 'ADD VAMPIRES');
+  assert.match(buildScryfallQuery(vampSteps[2].filters), /id<=br/);
+  assert.match(buildScryfallQuery(vampSteps[2].filters), /t:vampire/);
+
+  const meta = suggestGuidedDeckMeta('mtg', 'standard-60', ['B', 'R'], {
+    mtgSubtype: 'Vampire',
+    mtgColorMatch: 'blended',
+  });
+  assert.equal(meta.name, 'Rakdos Vampires');
+  assert.match(meta.description, /Rakdos Vampire/i);
 });

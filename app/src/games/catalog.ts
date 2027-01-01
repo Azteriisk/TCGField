@@ -97,6 +97,38 @@ export const MTG_TYPES = [
   'Land',
 ] as const;
 
+export const MTG_CREATURE_TYPES = [
+  'Human',
+  'Vampire',
+  'Goblin',
+  'Dragon',
+  'Elf',
+  'Zombie',
+  'Angel',
+  'Wizard',
+  'Merfolk',
+  'Dinosaur',
+  'Knight',
+  'Sliver',
+  'Cat',
+  'Demon',
+  'Spirit',
+  'Soldier',
+  'Rogue',
+  'Eldrazi',
+  'Elemental',
+  'Faerie',
+  'Pirate',
+  'Ninja',
+  'Beast',
+  'Cleric',
+  'Druid',
+  'Warrior',
+  'Shaman',
+  'Bird',
+  'Phyrexian',
+] as const;
+
 export const MTG_RARITIES = ['common', 'uncommon', 'rare', 'mythic'] as const;
 
 export const MTG_CMCS = [
@@ -182,7 +214,7 @@ export const PKMN_COLLECTIONS = [
 ] as const;
 
 export function createDefaultCatalogFilters(sourceType: GameConfig['cardSource']['type']): CatalogFilters {
-  if (sourceType === 'scryfall') return { query: '', sort: 'edhrec', mtgColors: [] };
+  if (sourceType === 'scryfall') return { query: '', sort: 'edhrec', mtgColors: [], mtgColorMatch: 'blended' };
   if (sourceType === 'pokemontcg') return { query: '', sort: '-set.releaseDate' };
   if (sourceType === 'ygoprodeck') return { query: '', sort: 'name' };
   return { query: '', sort: 'name' };
