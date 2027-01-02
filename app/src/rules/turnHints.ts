@@ -8,10 +8,21 @@ import {
 import {
   getSpecialSummonEligibility,
   getYgoSpellTrapKind,
+  isHomebrewCounterCard,
+  isHomebrewSpellCard,
   isPkmnEnergyCard,
   isPkmnEvolutionCard,
   isPkmnTrainerCard,
 } from './cardEffects.ts';
+import { getTotalAvailableMtgMana, isMtgLandCard, planMtgManaPayment } from './mtgMechanics.ts';
+import {
+  canPokemonEvolve,
+  getPokemonAbilityLabel,
+  getPokemonRetreatCost,
+  getPokemonTrainerSubtype,
+} from './pokemonMechanics.ts';
+import { findYgoFusionOptions, getYgoFieldAbilityLabel } from './ygoMechanics.ts';
+import { getHomebrewCardCost, getHomebrewTurnEnergy } from './homebrewMechanics.ts';
 
 export type TurnEmphasis = 'hand' | 'push-attack' | 'pull-utility' | 'end-turn' | 'neutral';
 
@@ -36,7 +47,7 @@ export interface GuideSection {
 }
 
 function isMtgLand(card: ActiveCard): boolean {
-  return extractCardMechanics('mtg', card).cardClass === 'land';
+  return isMtgLandCard(card);
 }
 
 function isPkmnEnergy(card: ActiveCard): boolean {
@@ -195,7 +206,6 @@ export function computeTurnGuidance(params: {
       };
     }
 
-    // War
     return {
       text: isGlassConsole
         ? 'YOUR TURN · PRESS ACTION TO FLIP & CLASH'
@@ -208,16 +218,14 @@ export function computeTurnGuidance(params: {
     };
   }
 
-  // Check whether focused card or ANY card on your field can legally attack right now
   const focusedGuard = focusedFieldCard
     ? getAttackGuardReason(duel, game, player, focusedFieldCard.instanceId)
     : 'PLAY A CARD FIRST';
   const heroReadyToAttack = Boolean(focusedFieldCard && focusedGuard === null);
-  const anyOtherReadyAttacker = myField.some(
-    (fc) =>
-      fc.instanceId !== focusedFieldCard?.instanceId &&
-      getAttackGuardReason(duel, game, player, fc.instanceId) === null,
+  const readyAttackers = myField.filter(
+    (fc) => getAttackGuardReason(duel, game, player, fc.instanceId) === null,
   );
+  const anyOtherReadyAttacker = readyAttackers.some((fc) => fc.instanceId !== focusedFieldCard?.instanceId);
 
   // ---- Yu-Gi-Oh! ----
   if (game.id === 'yugioh') {
@@ -234,6 +242,9 @@ export function computeTurnGuidance(params: {
       const cls = extractCardMechanics('yugioh', c).cardClass;
       return cls === 'spell' || cls === 'trap';
     });
+    const focusedAbility = focusedFieldCard && !focusedFieldCard.usedAbilityThisTurn
+      ? getYgoFieldAbilityLabel(focusedFieldCard, duel)
+      : null;
 
     if (myField.length === 0) {
       return {
@@ -247,7 +258,7 @@ export function computeTurnGuidance(params: {
         highlightLandsInHand: false,
       };
     }
-    if (playsDone === 0 && (canNormalSummon && hasPlayableMonster || hasSpellTrapInHand)) {
+    if (playsDone === 0 && ((canNormalSummon && hasPlayableMonster) || hasSpellTrapInHand)) {
       return {
         text: heroReadyToAttack
           ? isGlassConsole
@@ -265,9 +276,11 @@ export function computeTurnGuidance(params: {
     }
     if (heroReadyToAttack) {
       return {
-        text: isGlassConsole
-          ? 'MONSTER CAN ATTACK · PRESS ACTION · PHASE TO END'
-          : 'MONSTER CAN ATTACK · PUSH ↑ TO ATTACK · PULL ↓ FOR DEF',
+        text: focusedAbility
+          ? `MONSTER CAN ATTACK (PUSH ↑) · HOLD CARD FOR ${focusedAbility}`
+          : isGlassConsole
+            ? 'MONSTER CAN ATTACK · PRESS ACTION · PHASE TO END'
+            : 'MONSTER CAN ATTACK · PUSH ↑ TO ATTACK · PULL ↓ FOR DEF',
         emphasis: 'push-attack',
         heroReadyToAttack: true,
         heroAttackLabel: 'ATTACK',
@@ -325,22 +338,36 @@ export function computeTurnGuidance(params: {
 
   // ---- Magic: The Gathering ----
   if (game.id === 'mtg') {
-    const playedLandThisTurn = myField.some(
-      (fc) => fc.summonedOnTurn === turnNum && isMtgLand(fc.card),
-    );
+    const playedLandThisTurn = (duel.landsPlayedThisTurn?.[player] ?? 0) > 0;
     const hasLandInHand = hand.some((c) => isMtgLand(c));
     const highlightLandsInHand = !playedLandThisTurn && hasLandInHand;
+    const availMana = getTotalAvailableMtgMana(duel, player);
+    const hasAffordableSpell = hand.some(
+      (c) => !isMtgLand(c) && planMtgManaPayment(c, duel, player).canPay,
+    );
 
     if (highlightLandsInHand) {
       return {
         text: isGlassConsole
-          ? 'YOU CAN PLAY A LAND THIS TURN · ACTION FOR HAND'
-          : 'YOU CAN PLAY A LAND THIS TURN · TAP ▲ HAND',
+          ? `YOU CAN PLAY A LAND (${availMana} MANA OPEN) · ACTION FOR HAND`
+          : `PLAY 1 LAND THIS TURN (${availMana} MANA OPEN) · TAP ▲ HAND`,
         emphasis: 'hand',
         heroReadyToAttack,
         heroAttackLabel: 'ATTACK',
         pullActionLabel,
         highlightLandsInHand: true,
+      };
+    }
+    if (readyAttackers.length >= 2) {
+      return {
+        text: isGlassConsole
+          ? `${readyAttackers.length} CREATURES CAN ATTACK · ACTION TO ATTACK`
+          : `${readyAttackers.length} CREATURES READY · PUSH ↑ OR TAP ⚔ ATTACK ALL`,
+        emphasis: 'push-attack',
+        heroReadyToAttack,
+        heroAttackLabel: 'ATTACK',
+        pullActionLabel,
+        highlightLandsInHand: false,
       };
     }
     if (heroReadyToAttack) {
@@ -367,11 +394,9 @@ export function computeTurnGuidance(params: {
         highlightLandsInHand: false,
       };
     }
-    if (myField.length === 0) {
+    if (hasAffordableSpell) {
       return {
-        text: isGlassConsole
-          ? 'PRESS ACTION TO OPEN HAND & PLAY A CARD'
-          : 'TAP ▲ HAND TO PLAY A LAND OR CAST A SPELL',
+        text: `${availMana} MANA READY (AUTO-TAPS LANDS) · CAST FROM ▲ HAND`,
         emphasis: 'hand',
         heroReadyToAttack: false,
         heroAttackLabel: 'ATTACK',
@@ -379,10 +404,12 @@ export function computeTurnGuidance(params: {
         highlightLandsInHand: false,
       };
     }
-    if (focusedFieldCard && isMtgLand(focusedFieldCard.card) && !focusedFieldCard.tapped) {
+    if (myField.length === 0) {
       return {
-        text: 'PULL LAND ↓ TO TAP FOR MANA · OR TAP ▲ HAND / END TURN ▸',
-        emphasis: 'pull-utility',
+        text: isGlassConsole
+          ? 'PRESS ACTION TO OPEN HAND & PLAY A LAND'
+          : 'TAP ▲ HAND TO PLAY A LAND',
+        emphasis: 'hand',
         heroReadyToAttack: false,
         heroAttackLabel: 'ATTACK',
         pullActionLabel,
@@ -391,7 +418,7 @@ export function computeTurnGuidance(params: {
     }
     if (focusedGuard && /summoning sickness/i.test(focusedGuard)) {
       return {
-        text: 'SUMMONING SICKNESS (ATTACKS NEXT TURN) · ▲ HAND OR END TURN ▸',
+        text: 'SUMMONING SICKNESS (ATTACKS NEXT TURN) · END TURN ▸',
         emphasis: 'end-turn',
         heroReadyToAttack: false,
         heroAttackLabel: 'ATTACK',
@@ -402,7 +429,7 @@ export function computeTurnGuidance(params: {
     return {
       text: isGlassConsole
         ? 'NO ATTACKS READY · PRESS PHASE TO END TURN'
-        : 'CAST FROM ▲ HAND OR TAP END TURN ▸',
+        : `ALL SET (${availMana} MANA) · TAP END TURN ▸`,
       emphasis: 'end-turn',
       heroReadyToAttack: false,
       heroAttackLabel: 'ATTACK',
@@ -415,6 +442,11 @@ export function computeTurnGuidance(params: {
   if (game.id === 'pokemon') {
     const activePkmn = myField.find((fc) => fc.zone === 'active') ?? null;
     const attachedEnergyThisTurn = Boolean(duel.energyAttachedThisTurn?.[player]);
+    const hasEnergyInHand = hand.some((c) => isPkmnEnergy(c));
+    const focusedAb = focusedFieldCard && !focusedFieldCard.usedAbilityThisTurn
+      ? getPokemonAbilityLabel(focusedFieldCard)
+      : null;
+
     if (!activePkmn) {
       return {
         text: isGlassConsole
@@ -427,12 +459,12 @@ export function computeTurnGuidance(params: {
         highlightLandsInHand: false,
       };
     }
-    if (!attachedEnergyThisTurn) {
+    if (!attachedEnergyThisTurn && hasEnergyInHand) {
       return {
         text:
           turnNum > 1 && heroReadyToAttack
-            ? 'CAN ATTACH 1 ENERGY (PULL ↓) · OR PUSH ↑ TO ATTACK'
-            : 'YOU CAN ATTACH 1 ENERGY THIS TURN · PULL CARD ↓',
+            ? 'ATTACH 1 ENERGY (PULL ↓ OR ▲ HAND) · OR PUSH ↑ TO ATTACK'
+            : 'YOU CAN ATTACH 1 ENERGY THIS TURN · PULL CARD ↓ OR PLAY FROM ▲ HAND',
         emphasis: 'pull-utility',
         heroReadyToAttack,
         heroAttackLabel: 'ATTACK',
@@ -442,9 +474,11 @@ export function computeTurnGuidance(params: {
     }
     if (heroReadyToAttack) {
       return {
-        text: isGlassConsole
-          ? 'ACTIVE POKÉMON CAN ATTACK · PRESS ACTION'
-          : 'ACTIVE POKÉMON CAN ATTACK · PUSH ↑ TO ATTACK',
+        text: focusedAb
+          ? `ACTIVE CAN ATTACK (PUSH ↑) · HOLD CARD FOR ${focusedAb}`
+          : isGlassConsole
+            ? 'ACTIVE POKÉMON CAN ATTACK · PRESS ACTION'
+            : 'ACTIVE POKÉMON CAN ATTACK · PUSH ↑ TO ATTACK',
         emphasis: 'push-attack',
         heroReadyToAttack: true,
         heroAttackLabel: 'ATTACK',
@@ -452,9 +486,19 @@ export function computeTurnGuidance(params: {
         highlightLandsInHand: false,
       };
     }
+    if (focusedGuard && /NEEDS \d+ ENERGY/i.test(focusedGuard)) {
+      return {
+        text: `${focusedGuard} · ATTACH ENERGY OR END TURN ▸`,
+        emphasis: attachedEnergyThisTurn ? 'end-turn' : 'pull-utility',
+        heroReadyToAttack: false,
+        heroAttackLabel: 'ATTACK',
+        pullActionLabel,
+        highlightLandsInHand: false,
+      };
+    }
     if (turnNum === 1) {
       return {
-        text: 'TURN 1: NO ATTACKS · ADD BENCH IN ▲ HAND OR END TURN ▸',
+        text: 'TURN 1: NO ATTACKS · ADD BENCH / TRAINERS IN ▲ HAND OR END TURN ▸',
         emphasis: 'end-turn',
         heroReadyToAttack: false,
         heroAttackLabel: 'ATTACK',
@@ -463,7 +507,9 @@ export function computeTurnGuidance(params: {
       };
     }
     return {
-      text: 'ATTACK DONE · TAP END TURN ▸',
+      text: focusedAb
+        ? `HOLD CARD FOR ${focusedAb} · OR TAP END TURN ▸`
+        : 'ALL SET · PLAY FROM ▲ HAND OR TAP END TURN ▸',
       emphasis: 'end-turn',
       heroReadyToAttack: false,
       heroAttackLabel: 'ATTACK',
@@ -473,11 +519,17 @@ export function computeTurnGuidance(params: {
   }
 
   // ---- Homebrew / Custom ----
+  const haveEnergy =
+    duel.manaPool?.[player] !== undefined
+      ? duel.manaPool[player]
+      : getHomebrewTurnEnergy(turnNum);
+  const canPlayAny = hand.some((c) => getHomebrewCardCost(c) <= haveEnergy);
+
   if (myField.length === 0) {
     return {
       text: isGlassConsole
-        ? 'PRESS ACTION TO OPEN HAND & PLAY A CARD'
-        : 'TAP ▲ HAND & DRAG A CARD UP TO PLAY',
+        ? `ENERGY ${haveEnergy} · PRESS ACTION TO OPEN HAND`
+        : `ENERGY ${haveEnergy} · TAP ▲ HAND & DRAG A CARD UP TO PLAY`,
       emphasis: 'hand',
       heroReadyToAttack: false,
       heroAttackLabel: 'STRIKE',
@@ -488,8 +540,8 @@ export function computeTurnGuidance(params: {
   if (heroReadyToAttack) {
     return {
       text: isGlassConsole
-        ? 'READY TO STRIKE · PRESS ACTION · PHASE TO END'
-        : 'CARD CAN ATTACK · PUSH ↑ TO STRIKE · PULL ↓ FOR SHIELD',
+        ? `ENERGY ${haveEnergy} · PRESS ACTION TO STRIKE`
+        : `ENERGY ${haveEnergy} · PUSH ↑ TO STRIKE · PULL ↓ FOR SHIELD`,
       emphasis: 'push-attack',
       heroReadyToAttack: true,
       heroAttackLabel: 'STRIKE',
@@ -498,8 +550,10 @@ export function computeTurnGuidance(params: {
     };
   }
   return {
-    text: 'PLAY FROM ▲ HAND OR TAP END TURN ▸',
-    emphasis: 'end-turn',
+    text: canPlayAny
+      ? `ENERGY ${haveEnergy} · PLAY FROM ▲ HAND OR END TURN ▸`
+      : `ENERGY ${haveEnergy} · TAP END TURN ▸`,
+    emphasis: canPlayAny ? 'hand' : 'end-turn',
     heroReadyToAttack: false,
     heroAttackLabel: 'STRIKE',
     pullActionLabel,
@@ -518,7 +572,9 @@ export function getHandCardHintBadge(
   if (gameId === 'mtg') {
     const cls = extractCardMechanics('mtg', card).cardClass;
     if (cls === 'land') return { label: highlightLands ? 'PLAY LAND' : 'LAND', tone: 'land' };
-    if (cls === 'instant') return { label: 'SPELL', tone: 'neutral' };
+    const cost = String(card.stats.manaCost ?? '').trim();
+    if (cls === 'instant') return { label: cost ? `SPELL ${cost}` : 'SPELL', tone: 'neutral' };
+    if (cost) return { label: cost, tone: 'neutral' };
     return null;
   }
   if (gameId === 'yugioh') {
@@ -534,16 +590,24 @@ export function getHandCardHintBadge(
     if (isPkmnEnergy(card)) return { label: 'ENERGY', tone: 'energy' };
     if (isPkmnEvolution(card)) return { label: 'EVOLVE', tone: 'evolve' };
     if (isPkmnBasic(card)) return { label: 'BASIC', tone: 'land' };
-    if (isPkmnTrainer(card)) return { label: 'TRAINER', tone: 'neutral' };
+    if (isPkmnTrainer(card)) {
+      const sub = getPokemonTrainerSubtype(card);
+      return { label: sub === 'supporter' ? 'SUPPORTER' : sub === 'tool' ? 'TOOL' : 'ITEM', tone: 'neutral' };
+    }
     return null;
+  }
+  if (gameId !== 'playing-cards') {
+    const cost = getHomebrewCardCost(card);
+    if (isHomebrewCounterCard(card)) return { label: `COUNTER · ${cost}⚡`, tone: 'set' };
+    if (isHomebrewSpellCard(card)) return { label: `SPELL · ${cost}⚡`, tone: 'neutral' };
+    if (cost > 0) return { label: `${cost}⚡`, tone: 'energy' };
   }
   return null;
 }
 
 /**
- * Returns true if the player is trying to end their turn without having played any card
- * yet while holding at least one playable card in hand — used to show a gentle, non-blocking
- * reminder before passing the turn.
+ * Returns true ONLY if the player holds at least one LEGALLY PLAYABLE / AFFORDABLE card
+ * in hand and hasn't played any card yet this turn.
  */
 export function shouldRemindPlayBeforeEndTurn(params: {
   duel: DuelState;
@@ -551,8 +615,9 @@ export function shouldRemindPlayBeforeEndTurn(params: {
   player: PlayerId;
   myField: FieldCard[];
   hand: ActiveCard[];
+  deckPile?: ActiveCard[];
 }): boolean {
-  const { duel, game, player, myField, hand } = params;
+  const { duel, game, player, myField, hand, deckPile } = params;
   if (duel.turn !== player || duel.winner) return false;
   if (game.id === 'playing-cards') return false;
   if ((duel.playsThisTurn?.[player] ?? 0) > 0) return false;
@@ -569,7 +634,11 @@ export function shouldRemindPlayBeforeEndTurn(params: {
       if (kind === 'normal-trap' || kind === 'continuous-trap') return myBackrow < 5;
       if (kind === 'continuous-spell') return myBackrow < 5;
       if (kind === 'normal-spell') {
-        if (/monster reborn/i.test(c.name)) return allGyMonsters && myMonsters < 5;
+        const nm = c.name.trim().toLowerCase();
+        if (nm === 'monster reborn') return allGyMonsters && myMonsters < 5;
+        if (nm === 'branded fusion') {
+          return findYgoFusionOptions({ mode: 'branded-fusion', state: duel, actor: player, hand, deckPile, sourceHandIndex: idx }).length > 0;
+        }
         return true;
       }
       const spec = getSpecialSummonEligibility(c, player, duel, hand, idx);
@@ -578,15 +647,31 @@ export function shouldRemindPlayBeforeEndTurn(params: {
     });
   }
 
+  if (game.id === 'mtg') {
+    const playedLand = (duel.landsPlayedThisTurn?.[player] ?? 0) > 0;
+    return hand.some((c) => {
+      if (isMtgLand(c)) return !playedLand;
+      return planMtgManaPayment(c, duel, player).canPay;
+    });
+  }
+
   if (game.id === 'pokemon') {
     return hand.some((c) => {
       if (isPkmnEnergy(c)) return myField.length > 0 && !duel.energyAttachedThisTurn?.[player];
-      if (isPkmnEvolution(c)) return myField.length > 0;
+      if (isPkmnEvolution(c)) return myField.some((fc) => canPokemonEvolve(fc, c, duel).ok);
+      if (isPkmnTrainer(c)) {
+        if (getPokemonTrainerSubtype(c) === 'supporter' && duel.supporterPlayedThisTurn?.[player]) return false;
+        return true;
+      }
       return true;
     });
   }
 
-  return true;
+  const haveEnergy =
+    duel.manaPool?.[player] !== undefined
+      ? duel.manaPool[player]
+      : getHomebrewTurnEnergy(duel.turnNumber ?? 1);
+  return hand.some((c) => getHomebrewCardCost(c) <= haveEnergy);
 }
 
 export function getHowToPlayGuide(
@@ -601,7 +686,7 @@ export function getHowToPlayGuide(
             { key: 'PUSH ↑', desc: 'Hit — draw another card toward 21' },
             { key: 'PULL ↓', desc: 'Stand — lock your hand for Dealer showdown' },
             { key: 'TAP CARD', desc: 'Flip card to view value breakdown' },
-            { key: '••• MENU', desc: 'New Round, Bot Difficulty, Card Theme & Exit' },
+            { key: '••• MENU', desc: 'Double Down, New Round, Card Theme & Exit' },
           ]
         : [
             { key: 'PUSH ↑ / TAP', desc: 'Flip your next card into the War clash' },
@@ -611,7 +696,7 @@ export function getHowToPlayGuide(
       : [
           {
             key: 'PUSH CARD ↑',
-            desc: 'Push your centered card forward to Attack (shows rule note if blocked)',
+            desc: 'Push your centered card forward to Attack (shows exact rule note if blocked)',
           },
           {
             key: 'PULL CARD ↓',
@@ -619,7 +704,7 @@ export function getHowToPlayGuide(
               game.id === 'yugioh'
                 ? 'Rotate between Attack / Defense 90° (or Flip Set card face-up)'
                 : game.id === 'mtg'
-                  ? 'Tap / Untap 90° (tapping a Land adds +1 Mana)'
+                  ? 'Tap / Untap 90° (Lands & Mana Rocks auto-tap when casting spells!)'
                   : game.id === 'pokemon'
                     ? 'Attach +1 Energy ⚡ to your Active Pokémon'
                     : 'Toggle between Attack stance and Shield stance 90°',
@@ -628,12 +713,12 @@ export function getHowToPlayGuide(
             key: '▲ HAND / DRAG ↑',
             desc:
               game.id === 'yugioh'
-                ? 'Open hand, then drag a card ↑ to Summon or ↗ to Set Face-Down'
+                ? 'Open hand (or EXTRA deck), drag ↑ to Play/Summon or ↗ to Set Face-Down'
                 : 'Open hand, then drag any card ↑ to play it onto the field',
           },
           {
-            key: 'TAP / END TURN',
-            desc: 'Tap center card to flip & read · Tap side cards to focus · Tap END TURN ▸ to pass',
+            key: 'HOLD CARD',
+            desc: 'Open Ability, Retreat, Target, or Flip options anytime',
           },
         ];
 
@@ -647,40 +732,40 @@ export function getHowToPlayGuide(
   let rules: string[] = [];
   if (game.id === 'yugioh') {
     rules = [
-      'Start with 5 cards (standard hand limit 5) and draw 1 card per turn (going first skips Turn 1 draw).',
-      '1 Normal Summon per turn. Level 5–6 monsters require 1 Tribute; Level 7+ require 2 (sacrificed monsters go to GY).',
-      'Normal Spells (like Monster Reborn & Raigeki) resolve their effect and go to the Graveyard; Traps are Set face-down first.',
-      'No Battle Phase on Turn 1 — summon or set your defenses, then End Turn.',
+      'Start with 5 cards (standard hand limit 5) and draw 1 per turn; 1 Normal Summon per turn (Lv5–6 = 1 Tribute, Lv7+ = 2 Tributes).',
+      'Extra Deck Fusion Spells (Branded Fusion, Super Poly, Secrets of Dark Magic) fuse directly from your Extra Deck!',
+      'Hand Traps (Kuriboh, Ash Blossom, Effect Veiler) prompt automatically when your opponent attacks, searches, or summons.',
+      'Hold monsters with field abilities (Mirrorjade, Dragoon, Blue-Eyes Alternative) to trigger their effects.',
     ];
   } else if (game.id === 'mtg') {
     rules = [
-      'Play up to 1 Land per turn and pull Lands ↓ to tap them for Mana.',
-      'New Creatures have Summoning Sickness — they can attack starting your next turn (unless Haste).',
-      'Untapped Creatures can block incoming attacks (Flying can only be blocked by Flying or Reach).',
+      'Play 1 Land per turn; casting spells automatically taps your Lands, Mana Rocks & Dorks to pay exact mana costs.',
+      'New Creatures have Summoning Sickness until your next turn (unless Haste). Use ⚔ ATTACK ALL to swing with multiple creatures!',
+      'Removal & burn spells open a Target Picker; untapped Creatures block (Flying requires Flying/Reach); Counterspells trigger from hand.',
     ];
   } else if (game.id === 'pokemon') {
     rules = [
-      'Put a Basic Pokémon in Active first; extra Basics go to your Bench.',
-      'Attach 1 Energy per turn (pull Active card ↓). No attacks on Turn 1.',
-      'Knock out defending Pokémon to take Prizes — Prizes count DOWN (6 → 0 wins!).',
+      'Play a Basic Pokémon to Active first (extras go to Bench); attach 1 Energy per turn & play at most 1 Supporter per turn.',
+      'Attacks enforce real Energy costs, Weakness/Resistance, Special Conditions, and Abilities (hold card to activate Abilities!).',
+      'Evolutions require matching pre-evolutions in play for 1+ turn (or Rare Candy for Stage 2); Retreating pays Retreat Cost Energy.',
     ];
   } else if (game.id === 'playing-cards' && variant === 'blackjack') {
     rules = [
-      'Get closer to 21 than the Dealer without going over (Bust).',
-      'Face cards count as 10; Aces count as 11 or 1 automatically.',
-      'Push ↑ to Hit for another card, or Pull ↓ to Stand and reveal the Dealer hand.',
+      'Get closer to 21 than the Dealer without busting. Dealer shows 1 Upcard and 1 hidden Hole Card until Showdown.',
+      'Face cards count as 10; Aces count as 11 or 1 automatically; Natural 21 stands immediately.',
+      'Push ↑ to Hit, Pull ↓ to Stand, or open Match Menu to Double Down on a 2-card hand.',
     ];
   } else if (game.id === 'playing-cards') {
     rules = [
       'Both players flip their top card — higher rank wins the round (Ace is highest).',
-      'Equal ranks trigger WAR: the pot grows and the next winner takes the whole pot.',
+      'Equal ranks trigger WAR: the pot grows and the next winner takes the whole pot (52 total cards conserved).',
       'First player to reach 52 PTS (or reduce opponent to 0) wins.',
     ];
   } else {
     rules = [
-      'Play cards from your Hand to build your front line.',
-      'Push a card ↑ to strike using its Power (PWR); pull ↓ to brace with Shield (SHD).',
-      'Shield stance blocks incoming Power up to the card’s SHD value. Drop opponent HP to 0 to win.',
+      'Arena Energy refills and grows each turn (up to 10 ⚡); cards cost Energy to play.',
+      'Units wait 1 turn to attack unless they have Rush (Pulse Striker); Iron Bastion forces opponents to attack it first (Taunt).',
+      'Counters (Mirror Ward, Gravity Well) auto-set face-down and trigger when your opponent attacks!',
     ];
   }
 
@@ -690,3 +775,4 @@ export function getHowToPlayGuide(
     rules,
   };
 }
+export { getPokemonRetreatCost };

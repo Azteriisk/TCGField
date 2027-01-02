@@ -179,6 +179,17 @@ export interface FieldCard {
   counters?: number;
   atkMod?: number;
   defMod?: number;
+  tempAtkMod?: number;
+  tempDefMod?: number;
+  hpMod?: number;
+  loyalty?: number;
+  protectedUntilTurn?: number;
+  effectsNegatedUntilTurn?: number;
+  cannotAttackUntilTurn?: number;
+  usedAbilityThisTurn?: boolean;
+  isCommander?: boolean;
+  isToken?: boolean;
+  keywordsGrantedUntilTurn?: Record<string, number>;
   statusCondition?: StatusCondition | null;
 }
 
@@ -201,14 +212,21 @@ export interface UtilityRollEvent {
 
 export interface PendingReaction {
   id: number;
-  kind: 'trap-response' | 'declare-blocker' | 'counter-spell' | 'promote-bench';
+  kind: 'trap-response' | 'declare-blocker' | 'counter-spell' | 'promote-bench' | 'hand-trap';
   actor: PlayerId;
   responder: PlayerId;
   sourceInstanceId?: string;
   targetInstanceId?: string;
+  attackerIds?: string[];
+  blockerAssignments?: Record<string, string | null>;
   attackIndex?: number;
   sourceCard: ActiveCard;
   detail: string;
+  handTrapCardName?: string;
+  handTrapIndex?: number;
+  handTrapReason?: 'attack' | 'search-draw' | 'summon-effect' | 'cast-spell';
+  pendingSpellTargetId?: string;
+  pendingSpellPlayerTarget?: PlayerId;
 }
 
 export interface CardSpotlight {
@@ -370,11 +388,21 @@ export interface DuelState {
   targetSlot?: Record<PlayerId, string | null>;
   normalSummonedThisTurn?: Record<PlayerId, boolean>;
   energyAttachedThisTurn?: Record<PlayerId, boolean>;
+  supporterPlayedThisTurn?: Record<PlayerId, boolean>;
+  retreatedThisTurn?: Record<PlayerId, boolean>;
   landsPlayedThisTurn?: Record<PlayerId, number>;
   drawsThisTurn?: Record<PlayerId, number>;
   playsThisTurn?: Record<PlayerId, number>;
   handLimitDisabled?: Record<PlayerId, boolean>;
   manaPool?: Record<PlayerId, number>;
+  opponentLostLifeThisTurn?: Record<PlayerId, boolean>;
+  permanentLeftThisTurn?: Record<PlayerId, boolean>;
+  damageAbsorbedThisTurn?: Record<PlayerId, number>;
+  lifeGainedThisTurn?: Record<PlayerId, number>;
+  commanderCastCount?: Record<PlayerId, number>;
+  extraDeck?: Record<PlayerId, ActiveCard[]>;
+  playerProtectedUntilTurn?: Record<PlayerId, number>;
+  sentToGyThisTurn?: Record<PlayerId, string[]>;
   pendingReaction?: PendingReaction | null;
   spotlight?: CardSpotlight | null;
   chainStack?: ChainLinkEntry[];

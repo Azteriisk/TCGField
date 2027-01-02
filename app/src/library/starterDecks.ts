@@ -323,6 +323,58 @@ export const STARTER_PRECON_DECKS: VirtualDeck[] = [
         "effect": "When an opponent's monster declares an attack: Destroy all your opponent's Attack Position monsters.",
         "accentColor": "#EC4899",
         "count": 1
+      },
+      {
+        "cardId": "yugioh:50237654",
+        "externalCardId": "50237654",
+        "name": "The Dark Magicians",
+        "type": "Fusion Monster",
+        "imageUrl": "https://images.ygoprodeck.com/images/cards/50237654.jpg",
+        "thumbUrl": "https://images.ygoprodeck.com/images/cards_small/50237654.jpg",
+        "stats": { "atk": 2800, "def": 2300, "level": 8, "attribute": "DARK", "race": "Spellcaster" },
+        "effect": "\"Dark Magician\" or \"Dark Magician Girl\" + 1 Spellcaster monster\nOnce per turn, if a Spell/Trap Card or effect is activated: You can draw 1 card. If this card is destroyed: You can Special Summon both 1 \"Dark Magician\" and 1 \"Dark Magician Girl\" from your hand, Deck, and/or GY.",
+        "accentColor": "#A855F7",
+        "count": 2,
+        "section": "extra"
+      },
+      {
+        "cardId": "yugioh:37818794",
+        "externalCardId": "37818794",
+        "name": "Red-Eyes Dark Dragoon",
+        "type": "Fusion Monster",
+        "imageUrl": "https://images.ygoprodeck.com/images/cards/37818794.jpg",
+        "thumbUrl": "https://images.ygoprodeck.com/images/cards_small/37818794.jpg",
+        "stats": { "atk": 3000, "def": 2500, "level": 8, "attribute": "DARK", "race": "Spellcaster" },
+        "effect": "\"Dark Magician\" + \"Red-Eyes Black Dragon\" or 1 Dragon Effect Monster\nCannot be destroyed by card effects. Neither player can target this card with card effects. During your Main Phase: You can destroy 1 monster your opponent controls, and if you do, inflict damage to your opponent equal to that monster's original ATK.",
+        "accentColor": "#A855F7",
+        "count": 1,
+        "section": "extra"
+      },
+      {
+        "cardId": "yugioh:75380687",
+        "externalCardId": "75380687",
+        "name": "Amulet Dragon",
+        "type": "Fusion Monster",
+        "imageUrl": "https://images.ygoprodeck.com/images/cards/75380687.jpg",
+        "thumbUrl": "https://images.ygoprodeck.com/images/cards_small/75380687.jpg",
+        "stats": { "atk": 2900, "def": 2500, "level": 8, "attribute": "DARK", "race": "Dragon" },
+        "effect": "\"Dark Magician\" + 1 Dragon monster\nIf this card is Special Summoned: Banish Spells in any GY(s), and this card gains 100 ATK for each card banished.",
+        "accentColor": "#A855F7",
+        "count": 1,
+        "section": "extra"
+      },
+      {
+        "cardId": "yugioh:85059922",
+        "externalCardId": "85059922",
+        "name": "Master of Chaos",
+        "type": "Fusion Monster",
+        "imageUrl": "https://images.ygoprodeck.com/images/cards/85059922.jpg",
+        "thumbUrl": "https://images.ygoprodeck.com/images/cards_small/85059922.jpg",
+        "stats": { "atk": 3000, "def": 2500, "level": 8, "attribute": "DARK", "race": "Spellcaster" },
+        "effect": "\"Dark Magician\" + 1 \"Chaos\" or \"Black Luster Soldier\" Ritual Monster\nIf this card is Fusion Summoned: You can target 1 LIGHT or DARK monster in your GY; Special Summon it. You can Tribute 1 LIGHT and 1 DARK monster; banish all monsters your opponent controls.",
+        "accentColor": "#A855F7",
+        "count": 1,
+        "section": "extra"
       }
     ]
   },
@@ -622,6 +674,45 @@ export const STARTER_PRECON_DECKS: VirtualDeck[] = [
         "effect": "Activate by paying 1000 LP. Negate the effects of all face-up monsters while they are face-up on the field (but their effects can still be activated).",
         "accentColor": "#EF4444",
         "count": 2
+      },
+      {
+        "cardId": "yugioh:2129638",
+        "externalCardId": "2129638",
+        "name": "Blue-Eyes Twin Burst Dragon",
+        "type": "Fusion Monster",
+        "imageUrl": "https://images.ygoprodeck.com/images/cards/2129638.jpg",
+        "thumbUrl": "https://images.ygoprodeck.com/images/cards_small/2129638.jpg",
+        "stats": { "atk": 3000, "def": 2500, "level": 10, "attribute": "LIGHT", "race": "Dragon" },
+        "effect": "\"Blue-Eyes White Dragon\" + \"Blue-Eyes White Dragon\"\nMust be either Fusion Summoned, or Special Summoned by sending 2 \"Blue-Eyes White Dragon\" you control to the GY. Cannot be destroyed by battle. Can make up to 2 attacks on monsters during each Battle Phase.",
+        "accentColor": "#38BDF8",
+        "count": 2,
+        "section": "extra"
+      },
+      {
+        "cardId": "yugioh:23995346",
+        "externalCardId": "23995346",
+        "name": "Blue-Eyes Ultimate Dragon",
+        "type": "Fusion Monster",
+        "imageUrl": "https://images.ygoprodeck.com/images/cards/23995346.jpg",
+        "thumbUrl": "https://images.ygoprodeck.com/images/cards_small/23995346.jpg",
+        "stats": { "atk": 4500, "def": 3800, "level": 12, "attribute": "LIGHT", "race": "Dragon" },
+        "effect": "\"Blue-Eyes White Dragon\" + \"Blue-Eyes White Dragon\" + \"Blue-Eyes White Dragon\"",
+        "accentColor": "#38BDF8",
+        "count": 1,
+        "section": "extra"
+      },
+      {
+        "cardId": "yugioh:56532353",
+        "externalCardId": "56532353",
+        "name": "Neo Blue-Eyes Ultimate Dragon",
+        "type": "Fusion Monster",
+        "imageUrl": "https://images.ygoprodeck.com/images/cards/56532353.jpg",
+        "thumbUrl": "https://images.ygoprodeck.com/images/cards_small/56532353.jpg",
+        "stats": { "atk": 4500, "def": 3800, "level": 12, "attribute": "LIGHT", "race": "Dragon" },
+        "effect": "\"Blue-Eyes White Dragon\" + \"Blue-Eyes White Dragon\" + \"Blue-Eyes White Dragon\"\nAt the end of the Damage Step, if this is the only face-up card you control and it attacked: Send 1 \"Blue-Eyes\" Fusion Monster from your Extra Deck to the GY; this card can attack again.",
+        "accentColor": "#38BDF8",
+        "count": 1,
+        "section": "extra"
       }
     ]
   },
@@ -938,6 +1029,97 @@ export const STARTER_PRECON_DECKS: VirtualDeck[] = [
         "effect": "When a Spell/Trap Card, or monster effect, is activated that includes an effect that Special Summons a monster(s): Return to the Extra Deck, 1 face-up Fusion Monster you control, or 2 Fusion Monsters in your GY, that mention \"Fallen of Albaz\" as material, and if you do, negate the activation, and if you do that, destroy that card. You can banish this card from your GY, then target 1 \"Branded\" Spell/Trap in your GY, except \"Branded Retribution\"; add it to your hand. You can only use 1 \"Branded Retribution\" effect per turn, and only once that turn.",
         "accentColor": "#EC4899",
         "count": 2
+      },
+      {
+        "cardId": "yugioh:44146295",
+        "externalCardId": "44146295",
+        "name": "Mirrorjade the Iceblade Dragon",
+        "type": "Fusion Monster",
+        "imageUrl": "https://images.ygoprodeck.com/images/cards/44146295.jpg",
+        "thumbUrl": "https://images.ygoprodeck.com/images/cards_small/44146295.jpg",
+        "stats": { "atk": 3000, "def": 2500, "level": 8, "attribute": "DARK", "race": "Wyrm" },
+        "effect": "\"Fallen of Albaz\" + 1 Fusion, Synchro, Xyz, or Link Monster\nOnce per turn (Quick Effect): Send 1 Fusion Monster from your Extra Deck to the GY that mentions \"Fallen of Albaz\"; banish 1 monster on the field. If this card leaves the field because of an opponent's card: Destroy all opponent's monsters during the End Phase.",
+        "accentColor": "#38BDF8",
+        "count": 2,
+        "section": "extra"
+      },
+      {
+        "cardId": "yugioh:70534340",
+        "externalCardId": "70534340",
+        "name": "Lubellion the Searing Dragon",
+        "type": "Fusion Monster",
+        "imageUrl": "https://images.ygoprodeck.com/images/cards/70534340.jpg",
+        "thumbUrl": "https://images.ygoprodeck.com/images/cards_small/70534340.jpg",
+        "stats": { "atk": 2500, "def": 3000, "level": 8, "attribute": "LIGHT", "race": "Dragon" },
+        "effect": "1 DARK monster + \"Fallen of Albaz\"\nIf this card is Fusion Summoned: You can discard 1 card; Fusion Summon 1 Level 8 or lower Fusion Monster from your Extra Deck (except \"Lubellion the Searing Dragon\") using field/GY materials. Cannot attack the turn this effect is used.",
+        "accentColor": "#FF5422",
+        "count": 2,
+        "section": "extra"
+      },
+      {
+        "cardId": "yugioh:87746184",
+        "externalCardId": "87746184",
+        "name": "Albion the Branded Dragon",
+        "type": "Fusion Monster",
+        "imageUrl": "https://images.ygoprodeck.com/images/cards/87746184.jpg",
+        "thumbUrl": "https://images.ygoprodeck.com/images/cards_small/87746184.jpg",
+        "stats": { "atk": 2500, "def": 2000, "level": 8, "attribute": "DARK", "race": "Dragon" },
+        "effect": "\"Fallen of Albaz\" + 1 LIGHT monster\nIf this card is Fusion Summoned: You can Fusion Summon 1 Level 8 or lower Fusion Monster from your Extra Deck by banishing materials from hand, field, or GY. During the End Phase if sent to GY this turn: Add 1 \"Branded\" Spell/Trap from your Deck.",
+        "accentColor": "#A855F7",
+        "count": 2,
+        "section": "extra"
+      },
+      {
+        "cardId": "yugioh:24915933",
+        "externalCardId": "24915933",
+        "name": "Granguignol the Dusk Dragon",
+        "type": "Fusion Monster",
+        "imageUrl": "https://images.ygoprodeck.com/images/cards/24915933.jpg",
+        "thumbUrl": "https://images.ygoprodeck.com/images/cards_small/24915933.jpg",
+        "stats": { "atk": 2500, "def": 2500, "level": 8, "attribute": "LIGHT", "race": "Spellcaster" },
+        "effect": "\"Blazing Cartesia, the Virtuous\" + 1 LIGHT or DARK monster\nIf this card is Fusion Summoned: Send 1 Level 6 or higher LIGHT or DARK monster from your Deck or Extra Deck to the GY.",
+        "accentColor": "#E5A93B",
+        "count": 1,
+        "section": "extra"
+      },
+      {
+        "cardId": "yugioh:11321089",
+        "externalCardId": "11321089",
+        "name": "Guardian Chimera",
+        "type": "Fusion Monster",
+        "imageUrl": "https://images.ygoprodeck.com/images/cards/11321089.jpg",
+        "thumbUrl": "https://images.ygoprodeck.com/images/cards_small/11321089.jpg",
+        "stats": { "atk": 3300, "def": 3300, "level": 9, "attribute": "DARK", "race": "Beast" },
+        "effect": "3 monsters with different names\nIf Fusion Summoned by a Spell: Draw cards equal to hand materials used and destroy opponent cards equal to field materials used.",
+        "accentColor": "#FF5422",
+        "count": 1,
+        "section": "extra"
+      },
+      {
+        "cardId": "yugioh:41209827",
+        "externalCardId": "41209827",
+        "name": "Starving Venom Fusion Dragon",
+        "type": "Fusion Monster",
+        "imageUrl": "https://images.ygoprodeck.com/images/cards/41209827.jpg",
+        "thumbUrl": "https://images.ygoprodeck.com/images/cards_small/41209827.jpg",
+        "stats": { "atk": 2800, "def": 2000, "level": 8, "attribute": "DARK", "race": "Dragon" },
+        "effect": "2 DARK monsters on the field\nIf Fusion Summoned: Gains ATK equal to 1 opponent's Special Summoned monster until end of turn. If destroyed: Destroy all opponent's Special Summoned monsters.",
+        "accentColor": "#A855F7",
+        "count": 1,
+        "section": "extra"
+      },
+      {
+        "cardId": "yugioh:54757758",
+        "externalCardId": "54757758",
+        "name": "Mudragon of the Swamp",
+        "type": "Fusion Monster",
+        "imageUrl": "https://images.ygoprodeck.com/images/cards/54757758.jpg",
+        "thumbUrl": "https://images.ygoprodeck.com/images/cards_small/54757758.jpg",
+        "stats": { "atk": 1900, "def": 1600, "level": 4, "attribute": "WATER", "race": "Wyrm" },
+        "effect": "2 monsters with the same Attribute\nYour opponent cannot target this card or monsters sharing its Attribute with card effects.",
+        "accentColor": "#38BDF8",
+        "count": 1,
+        "section": "extra"
       }
     ]
   },
@@ -1118,6 +1300,32 @@ export const STARTER_PRECON_DECKS: VirtualDeck[] = [
         "effect": "Activate 1 or both of these effects (simultaneously).\n● When an opponent's monster declares an attack: Target the attacking monster; change that target to Defense Position.\n● Target 1 face-up monster you control; equip this card to that target. It gains 500 ATK.",
         "accentColor": "#E5A93B",
         "count": 1
+      },
+      {
+        "cardId": "yugioh:11901678",
+        "externalCardId": "11901678",
+        "name": "Black Skull Dragon",
+        "type": "Fusion Monster",
+        "imageUrl": "https://images.ygoprodeck.com/images/cards/11901678.jpg",
+        "thumbUrl": "https://images.ygoprodeck.com/images/cards_small/11901678.jpg",
+        "stats": { "atk": 3200, "def": 2500, "level": 9, "attribute": "DARK", "race": "Dragon" },
+        "effect": "\"Summoned Skull\" + \"Red-Eyes Black Dragon\"\n(Always treated as an \"Archfiend\" card.)",
+        "accentColor": "#FF5422",
+        "count": 2,
+        "section": "extra"
+      },
+      {
+        "cardId": "yugioh:21140872",
+        "externalCardId": "21140872",
+        "name": "Red-Eyes Slash Dragon",
+        "type": "Fusion Monster",
+        "imageUrl": "https://images.ygoprodeck.com/images/cards/21140872.jpg",
+        "thumbUrl": "https://images.ygoprodeck.com/images/cards_small/21140872.jpg",
+        "stats": { "atk": 2800, "def": 2400, "level": 7, "attribute": "DARK", "race": "Dragon" },
+        "effect": "\"Red-Eyes Black Dragon\" + 1 Warrior monster\nWhen a \"Red-Eyes\" monster declares an attack: Equip 1 monster from GY (+200 ATK). Negates targeting effects by sending an Equip Card to GY.",
+        "accentColor": "#FF5422",
+        "count": 1,
+        "section": "extra"
       }
     ]
   },
@@ -7500,7 +7708,11 @@ export interface DeckValidationResult {
  * Advisory format & copy-limit checker for virtual decks.
  */
 export function validateVirtualDeck(deck: VirtualDeck): DeckValidationResult {
-  const total = deck.entries.reduce((s, e) => s + Math.max(0, e.count), 0);
+  const isExtra = (e: VirtualDeck['entries'][number]) =>
+    e.section === 'extra' || (deck.gameId === 'yugioh' && Boolean(e.type && /\b(fusion|synchro|xyz|link)\b/i.test(e.type)));
+  const mainTotal = deck.entries.reduce((s, e) => (isExtra(e) || e.section === 'side' ? s : s + Math.max(0, e.count)), 0);
+  const extraTotal = deck.entries.reduce((s, e) => (isExtra(e) ? s + Math.max(0, e.count) : s), 0);
+  const total = mainTotal;
   if (total === 0) {
     return {
       status: 'build',
@@ -7544,10 +7756,20 @@ export function validateVirtualDeck(deck: VirtualDeck): DeckValidationResult {
   }
 
   if (deck.gameId === 'yugioh') {
+    const extraCap = total <= 30 ? 6 : 15;
+    if (extraTotal > extraCap) {
+      return {
+        status: 'warn',
+        label: `EXTRA DECK OVER ${extraCap} (${extraTotal})`,
+        detail: `Yu-Gi-Oh! Extra Deck holds up to ${extraCap} Fusion/Synchro/Xyz/Link monsters.`,
+        overLimitCards: [],
+      };
+    }
+    const extraSuffix = extraTotal > 0 ? ` + ${extraTotal} EXTRA` : '';
     if (total >= 20 && total <= 30) {
       return {
         status: 'ready',
-        label: `SPEED DUEL READY (${total})`,
+        label: `SPEED DUEL READY (${total}${extraSuffix})`,
         detail: 'Valid 20–30 card Speed Duel deck size (max 3 copies each).',
         overLimitCards: [],
       };
@@ -7555,7 +7777,7 @@ export function validateVirtualDeck(deck: VirtualDeck): DeckValidationResult {
     if (total >= 40 && total <= 60) {
       return {
         status: 'ready',
-        label: `MASTER DUEL READY (${total})`,
+        label: `MASTER DUEL READY (${total}${extraSuffix})`,
         detail: 'Valid 40–60 card Yu-Gi-Oh! Main Deck size (max 3 copies each).',
         overLimitCards: [],
       };

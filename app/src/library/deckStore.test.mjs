@@ -6,6 +6,8 @@ import {
   dealVirtualDeckOpening,
   findOwnedLibraryCard,
   getDeckSummary,
+  getExtraDeckCount,
+  getMainDeckCount,
   getOpeningHandSize,
   shuffleCards,
   upsertDeckEntryCount,
@@ -196,7 +198,10 @@ test('STARTER_PRECON_DECKS contains 16 curated decks including 100-card singleto
     if (deck.gameId === 'custom-template') {
       assert.equal(total, 20, `${deck.id} should have 20 cards`);
     } else if (deck.gameId === 'yugioh') {
-      assert.ok(total === 40 || total === 20, `${deck.id} should have 40 or 20 cards (got ${total})`);
+      const mainTotal = getMainDeckCount(deck);
+      const extraTotal = getExtraDeckCount(deck);
+      assert.ok(mainTotal === 40 || mainTotal === 20, `${deck.id} Main Deck should have 40 or 20 cards (got ${mainTotal})`);
+      assert.ok(extraTotal > 0 && extraTotal <= (mainTotal === 20 ? 6 : 15), `${deck.id} Extra Deck should have legal Fusion count (got ${extraTotal})`);
     } else if (deck.gameId === 'mtg') {
       assert.ok(total === 100 || total === 60, `${deck.id} should have 100 or 60 cards (got ${total})`);
       if (total === 100) {
@@ -227,6 +232,19 @@ test('STARTER_PRECON_DECKS contains 16 curated decks including 100-card singleto
   }
   assert.equal(commanderCount, 3, 'Expected 3 100-card MTG Commander starter decks');
   assert.deepEqual(gameCounts, { yugioh: 4, mtg: 6, pokemon: 4, 'custom-template': 2 });
+});
+
+test('dealVirtualDeckOpening separates Yu-Gi-Oh! Extra Deck Fusions from Main Deck and opening hand', () => {
+  const albazDeck = STARTER_PRECON_DECKS.find((d) => d.id === 'precon-ygo-branded');
+  assert.ok(albazDeck);
+  const lookup = buildOwnedLookup([]);
+  const dealt = dealVirtualDeckOpening(albazDeck, lookup, () => 0.42);
+  assert.equal(dealt.hand.length, 5);
+  assert.equal(dealt.pile.length, 35);
+  assert.equal(dealt.extraDeck.length, 10);
+  const isFusion = (c) => /fusion/i.test(c.type ?? '');
+  assert.equal(dealt.extraDeck.every(isFusion), true, 'All Extra Deck cards should be Fusion Monsters');
+  assert.equal([...dealt.hand, ...dealt.pile].some(isFusion), false, 'Extra Deck Fusions must never shuffle into Main Deck or Hand');
 });
 
 test('dealVirtualDeckOpening separates MTG Commander into Command Zone and shuffles the 99', () => {

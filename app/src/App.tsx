@@ -87,6 +87,7 @@ import {
   defaultMaxCopiesForGame,
   deleteVirtualDeck,
   findOwnedLibraryCard,
+  getMainDeckCount,
   listVirtualDecks,
   saveVirtualDeck,
   shuffleCards,
@@ -110,6 +111,7 @@ import {
 import { ParallaxTracker, type HeadPose } from './parallax/parallaxTracker';
 import {
   advanceTurnStep,
+  canMtgCreatureBlock,
   createShuffledDeckShoe,
   detectWinner,
   drawFromDeckShoe,
@@ -125,6 +127,7 @@ import {
   resolveAdjustMana,
   resolveAttachEnergy,
   resolveAttackRule,
+  resolveBlackjackDoubleDown,
   resolveBlackjackHit,
   resolveBlackjackNewRound,
   resolveBlackjackStand,
@@ -133,6 +136,7 @@ import {
   resolveEvolveCard,
   resolveFlipCard,
   resolveModifyStats,
+  resolveMultiAttackRule,
   resolvePopChainLink,
   resolvePushChainLink,
   resolveReactionResponse,
@@ -145,6 +149,7 @@ import {
   resolveSummonRule,
   resolveSummonToken,
   resolveToggleTap,
+  resolveYgoContactFusion,
   type ReactionChoice,
   type RuleResolution,
   type SummonOptions,
@@ -153,12 +158,24 @@ import {
 import {
   getStandardHandLimit,
   getYgoSpellTrapKind,
+  isHomebrewCounterCard,
   isPkmnEnergyCard,
   isPkmnTrainerCard,
   isYgoHandActivatableTrap,
   type DeckSearchInstruction,
   type GyCandidate,
+  type TargetCandidate,
+  type TargetRequest,
 } from './rules/cardEffects';
+import { getMtgAbilityLabel, getTotalAvailableMtgMana } from './rules/mtgMechanics';
+import {
+  getPokemonAbilityLabel,
+  getPokemonAttackEnergyCost,
+  getPokemonMaxHp,
+  getPokemonRetreatCost,
+} from './rules/pokemonMechanics';
+import { findYgoFusionOptions, getYgoFieldAbilityLabel } from './rules/ygoMechanics';
+import { getHomebrewTurnEnergy, isHomebrewPureSpellCard } from './rules/homebrewMechanics';
 import {
   computeTurnGuidance,
   getHandCardHintBadge,
@@ -225,6 +242,12 @@ interface DeltaFlash {
 function createInitialState(gameId: string, variant?: string): DuelState {
   const game = getGameById(gameId);
   const life = (variant && game.lifeVariants?.[variant]) || game.startingLife;
+  const isHomebrew =
+    game.id !== 'yugioh' &&
+    game.id !== 'mtg' &&
+    game.id !== 'pokemon' &&
+    game.id !== 'playing-cards';
+  const startMana = isHomebrew ? getHomebrewTurnEnergy(1) : 0;
   return {
     gameId: game.id,
     variant: variant ?? 'standard',
@@ -244,11 +267,15 @@ function createInitialState(gameId: string, variant?: string): DuelState {
     targetSlot: { p1: null, p2: null },
     normalSummonedThisTurn: { p1: false, p2: false },
     energyAttachedThisTurn: { p1: false, p2: false },
+    supporterPlayedThisTurn: { p1: false, p2: false },
+    retreatedThisTurn: { p1: false, p2: false },
     landsPlayedThisTurn: { p1: 0, p2: 0 },
     drawsThisTurn: { p1: 1, p2: 1 },
     playsThisTurn: { p1: 0, p2: 0 },
     handLimitDisabled: { p1: false, p2: false },
-    manaPool: { p1: 0, p2: 0 },
+    manaPool: { p1: startMana, p2: startMana },
+    commanderCastCount: { p1: 0, p2: 0 },
+    extraDeck: { p1: [], p2: [] },
     pendingReaction: null,
     spotlight: null,
     warPot: 0,
@@ -722,6 +749,38 @@ export function App() {
     title: string;
     candidates: GyCandidate[];
   } | null>(null);
+  const [pendingTarget, setPendingTarget] = useState<{
+    kind: 'summon' | 'activate';
+    handIdx?: number;
+    instanceId?: string;
+    card: ActiveCard;
+    faceDown?: boolean;
+    isCommanderCast?: boolean;
+    request: TargetRequest;
+  } | null>(null);
+  const [extraDeckOpen, setExtraDeckOpen] = useState(false);
+  const [retreatPickerOpen, setRetreatPickerOpen] = useState(false);
+  const [multiBlockDraft, setMultiBlockDraft] = useState<Record<string, string | null>>({});
+
+  useEffect(() => {
+    setMultiBlockDraft({});
+  }, [duel.pendingReaction?.id]);
+
+  useEffect(() => {
+    if (!pendingTarget && !extraDeckOpen && !retreatPickerOpen && !pendingTribute && !pendingGyTarget) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (pendingTarget) setPendingTarget(null);
+      else if (retreatPickerOpen) setRetreatPickerOpen(false);
+      else if (extraDeckOpen) setExtraDeckOpen(false);
+      else if (pendingTribute) setPendingTribute(null);
+      else if (pendingGyTarget) setPendingGyTarget(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [extraDeckOpen, pendingGyTarget, pendingTarget, pendingTribute, retreatPickerOpen]);
   const [confirmPassWithoutPlay, setConfirmPassWithoutPlay] = useState(false);
   const confirmPassTimerRef = useRef<number | null>(null);
   const [endTurnDiscardPending, setEndTurnDiscardPending] = useState(false);
@@ -1057,6 +1116,26 @@ export function App() {
         : null,
     [duel.variant, game.id, myField],
   );
+  const readyMtgAttackers = useMemo(
+    () =>
+      game.id === 'mtg' && duel.turn === player && !duel.winner
+        ? myField.filter(
+            (fc) =>
+              fc.zone === 'battlefield' &&
+              extractCardMechanics('mtg', fc.card).cardClass === 'creature' &&
+              getAttackGuardReason(duel, game, player, fc.instanceId) === null,
+          )
+        : [],
+    [duel, game, myField, player],
+  );
+  const activeAbilityLabel = useMemo(() => {
+    const fc = seatDisplay.fieldCard;
+    if (!fc || seatDisplay.viewingOpponent || fc.faceDown) return null;
+    if (game.id === 'pokemon') return getPokemonAbilityLabel(fc);
+    if (game.id === 'yugioh') return getYgoFieldAbilityLabel(fc, duel);
+    if (game.id === 'mtg') return getMtgAbilityLabel(fc, duel, player);
+    return null;
+  }, [duel, game.id, player, seatDisplay.fieldCard, seatDisplay.viewingOpponent]);
 
   const resolveActionEffect = useCallback(
     (kind: VfxKind, card?: ActiveCard | null): ActionEffectOverride => {
@@ -1126,20 +1205,94 @@ export function App() {
   }, []);
 
   const applyRuleResolution = useCallback(
-    (res: RuleResolution, broadcast = true) => {
+    (
+      res: Pick<RuleResolution, 'next' | 'summary'> & Partial<RuleResolution>,
+      broadcast = true,
+      actorForDeck: PlayerId = player,
+    ) => {
       const nextLife = { ...res.next.life };
-      for (const ch of res.lifeChanges) {
+      for (const ch of res.lifeChanges ?? []) {
         nextLife[ch.player] = Math.max(0, nextLife[ch.player] + ch.delta);
         flashLifeChange(ch.player, ch.delta);
       }
       const winner = res.next.winner ?? detectWinner(game, nextLife);
-      const finalState: DuelState = { ...res.next, life: nextLife, winner };
+      let finalState: DuelState = { ...res.next, life: nextLife, winner };
+
+      // Handle Hand / Deck side-effects from Reactions, Combat triggers, or Field Abilities!
+      if (actorForDeck === player) {
+        let nextHand = [...virtualHandRef.current];
+        let nextPile = [...virtualPileRef.current];
+        let changedHand = false;
+
+        if (res.discardHandIndices && res.discardHandIndices.length > 0) {
+          const rm = new Set(res.discardHandIndices);
+          nextHand = nextHand.filter((_, i) => !rm.has(i));
+          changedHand = true;
+        }
+        if (res.drawCards && res.drawCards > 0 && nextPile.length > 0) {
+          const take = Math.min(res.drawCards, nextPile.length);
+          nextHand = [...nextHand, ...nextPile.slice(0, take)];
+          nextPile = nextPile.slice(take);
+          changedHand = true;
+        }
+        if (res.drawUntilHandSize && nextHand.length < res.drawUntilHandSize && nextPile.length > 0) {
+          const need = Math.min(res.drawUntilHandSize - nextHand.length, nextPile.length);
+          nextHand = [...nextHand, ...nextPile.slice(0, need)];
+          nextPile = nextPile.slice(need);
+          changedHand = true;
+        }
+        if (res.searchDeck && nextPile.length > 0) {
+          const instr = res.searchDeck;
+          const found: ActiveCard[] = [];
+          const rem: ActiveCard[] = [];
+          for (const c of nextPile) {
+            if (found.length < instr.maxCount && instr.filter(c)) found.push(c);
+            else rem.push(c);
+          }
+          nextPile = shuffleCards(rem);
+          if (instr.destination === 'hand' && found.length > 0) {
+            nextHand = [...nextHand, ...found];
+            changedHand = true;
+          } else if (instr.destination === 'attach-active' && found.length > 0) {
+            const pField = (finalState.field?.[player] ?? []).map((fc) => ({ ...fc }));
+            const act = pField.find((fc) => fc.zone === 'active') ?? pField[0];
+            if (act) act.attachedEnergy = (act.attachedEnergy ?? 0) + found.length;
+            finalState = {
+              ...finalState,
+              field: {
+                p1: player === 'p1' ? pField : (finalState.field?.p1 ?? []),
+                p2: player === 'p2' ? pField : (finalState.field?.p2 ?? []),
+              },
+            };
+          }
+        }
+        if (changedHand || res.searchDeck) {
+          setVirtualHand(nextHand);
+          setVirtualPile(nextPile);
+        }
+        if (res.openDeckTutor) {
+          setVirtualHandOpen(true);
+          setDeckSearchOpen(true);
+        }
+      }
+
+      if (res.returnToOppHand && res.returnToOppHand.length > 0 && botActive && botSessionRef.current) {
+        if (actorForDeck === player) {
+          botSessionRef.current = {
+            ...botSessionRef.current,
+            hand: [...botSessionRef.current.hand, ...res.returnToOppHand],
+          };
+        } else {
+          setVirtualHand((h) => [...h, ...res.returnToOppHand!]);
+        }
+      }
+
       setDuel(finalState);
       if (broadcast) {
         sendMsg({ type: 'STATE_SYNC', state: finalState });
       }
     },
-    [flashLifeChange, game, sendMsg],
+    [botActive, flashLifeChange, game, player, sendMsg],
   );
 
   const applyHumanDeckEffects = useCallback(
@@ -1161,6 +1314,22 @@ export function App() {
         nextHand = nextHand.filter((_, i) => !toRemove.has(i));
       }
 
+      // Remove materials pulled directly from Main Deck (e.g. Branded Fusion)
+      if (res.removeDeckIndices && res.removeDeckIndices.length > 0) {
+        const rmDeck = new Set(res.removeDeckIndices);
+        nextPile = shuffleCards(nextPile.filter((_, i) => !rmDeck.has(i)));
+      }
+
+      // Return cards from Discard Pile back into Deck (e.g. Super Rod)
+      if (res.returnToDeckCards && res.returnToDeckCards.length > 0) {
+        nextPile = shuffleCards([...nextPile, ...res.returnToDeckCards]);
+      }
+
+      // Return cards from Discard/GY to Hand (e.g. Superior Energy Retrieval, Eternal Witness, Branded in Red)
+      if (res.returnToHandCards && res.returnToHandCards.length > 0) {
+        nextHand = [...nextHand, ...res.returnToHandCards];
+      }
+
       if (res.drawCards && res.drawCards > 0 && nextPile.length > 0) {
         const take = Math.min(res.drawCards, nextPile.length);
         nextHand = [...nextHand, ...nextPile.slice(0, take)];
@@ -1168,6 +1337,8 @@ export function App() {
       }
 
       let extraLandOnBoard: ActiveCard[] = [];
+      let extraBenchOnBoard: ActiveCard[] = [];
+      let extraAttachEnergyCount = 0;
       let extraSearchGy: ActiveCard[] = [];
       if (res.searchDeck && nextPile.length > 0) {
         const instr: DeckSearchInstruction = res.searchDeck;
@@ -1186,6 +1357,10 @@ export function App() {
             nextHand = [...nextHand, ...found];
           } else if (instr.destination === 'graveyard') {
             extraSearchGy = found;
+          } else if (instr.destination === 'bench') {
+            extraBenchOnBoard = found;
+          } else if (instr.destination === 'attach-active') {
+            extraAttachEnergyCount = found.length;
           } else if (instr.destination === 'battlefield-tapped') {
             if (instr.secondToHand && found.length >= 2) {
               extraLandOnBoard = [found[0]];
@@ -1195,6 +1370,19 @@ export function App() {
             }
           }
         }
+      }
+
+      // Apply opponent hand bounces / Thoughtseize discards against Bot
+      if (botActive && botSessionRef.current) {
+        let nextBotHand = [...botSessionRef.current.hand];
+        if (res.discardOppHandIndices && res.discardOppHandIndices.length > 0) {
+          const rm = new Set(res.discardOppHandIndices);
+          nextBotHand = nextBotHand.filter((_, i) => !rm.has(i));
+        }
+        if (res.returnToOppHand && res.returnToOppHand.length > 0) {
+          nextBotHand = [...nextBotHand, ...res.returnToOppHand];
+        }
+        botSessionRef.current = { ...botSessionRef.current, hand: nextBotHand };
       }
 
       setVirtualHand(nextHand);
@@ -1229,9 +1417,35 @@ export function App() {
           };
         }
       }
+      if (extraBenchOnBoard.length > 0) {
+        for (const pkCard of extraBenchOnBoard) {
+          const placed = resolveSummonRule(finalState, game, player, pkCard, {
+            isSpecialSummon: true,
+            zone: 'bench',
+          });
+          finalState = placed.next;
+        }
+      }
+      if (extraAttachEnergyCount > 0) {
+        const pField = (finalState.field?.[player] ?? []).map((fc) => ({ ...fc }));
+        const target =
+          pField.find((fc) => fc.instanceId === finalState.selectedSlot?.[player]) ??
+          pField.find((fc) => fc.zone === 'active') ??
+          pField[0];
+        if (target) {
+          target.attachedEnergy = (target.attachedEnergy ?? 0) + extraAttachEnergyCount;
+        }
+        finalState = {
+          ...finalState,
+          field: {
+            p1: player === 'p1' ? pField : (finalState.field?.p1 ?? []),
+            p2: player === 'p2' ? pField : (finalState.field?.p2 ?? []),
+          },
+        };
+      }
       return finalState;
     },
-    [game, player],
+    [botActive, game, player],
   );
 
   const handleSummon = useCallback(
@@ -1250,10 +1464,20 @@ export function App() {
         zone: extraOpts?.zone,
         tributeIds: extraOpts?.tributeIds,
         isSpecialSummon: extraOpts?.isSpecialSummon,
+        isCommanderCast: extraOpts?.isCommanderCast,
+        commanderInZone: extraOpts?.commanderInZone ?? (targetPlayer === player ? virtualCommander : undefined),
         hand: extraOpts?.hand ?? (targetPlayer === player ? virtualHandRef.current : undefined),
+        deckPile: extraOpts?.deckPile ?? (targetPlayer === player ? virtualPileRef.current : undefined),
+        opponentHand:
+          extraOpts?.opponentHand ??
+          (botActive && targetPlayer === player ? botSessionRef.current?.hand : undefined),
         sourceHandIndex: extraOpts?.sourceHandIndex ?? extraOpts?.removeHandIdx,
         gyTarget: extraOpts?.gyTarget,
         targetInstanceId: extraOpts?.targetInstanceId,
+        targetPlayer: extraOpts?.targetPlayer,
+        modeId: extraOpts?.modeId,
+        bypassReaction: extraOpts?.bypassReaction,
+        bypassMana: extraOpts?.bypassMana,
       });
 
       if (res.blocked) {
@@ -1279,9 +1503,21 @@ export function App() {
             });
             return res;
           }
+          if (res.needsTarget) {
+            playKeyClick();
+            setPendingTarget({
+              kind: 'summon',
+              handIdx: extraOpts?.removeHandIdx,
+              card,
+              faceDown: Boolean(extraOpts?.faceDown ?? setFaceDownMode),
+              isCommanderCast: extraOpts?.isCommanderCast,
+              request: res.needsTarget,
+            });
+            return res;
+          }
           playKeyClick();
           flashHoloCallout(
-            (res.blockReason ?? res.summary).slice(0, 42).toUpperCase(),
+            (res.blockReason ?? res.summary).slice(0, 44).toUpperCase(),
             '#E5A93B',
             2000,
           );
@@ -1322,20 +1558,6 @@ export function App() {
           flashHoloCallout('TRAP SET FACE-DOWN', '#E5A93B', 1300);
         } else if (game.id === 'mtg' && mech.cardClass === 'instant') {
           flashHoloCallout(`CAST ${card.name.slice(0, 14).toUpperCase()} → GY`, '#38BDF8', 1350);
-        } else if (game.id === 'mtg' && mech.cardClass !== 'land') {
-          const manaStr = String(card.stats.manaCost ?? '');
-          const cmc = (manaStr.match(/\{([^}]+)\}/g) ?? []).reduce((sum, tok) => {
-            const inner = tok.slice(1, -1).toUpperCase();
-            return sum + (/^\d+$/.test(inner) ? Number(inner) : 1);
-          }, 0);
-          const myLands = (duelRef.current.field?.[player] ?? []).filter(
-            (fc) => extractCardMechanics('mtg', fc.card).cardClass === 'land',
-          ).length;
-          if (cmc > myLands && myLands === 0) {
-            flashHoloCallout(`COSTS ${cmc} MANA · PLAY LANDS`, '#E5A93B', 1650);
-          } else {
-            flashHoloCallout('SUMMONING', '#22FF99', 1150);
-          }
         } else {
           flashHoloCallout('SUMMONING', '#22FF99', 1150);
         }
@@ -1362,6 +1584,7 @@ export function App() {
     },
     [
       applyHumanDeckEffects,
+      botActive,
       fireVfx,
       flashHoloCallout,
       flashLifeChange,
@@ -1372,6 +1595,7 @@ export function App() {
       refreshLibraryCount,
       sendMsg,
       setFaceDownMode,
+      virtualCommander,
     ],
   );
 
@@ -1381,28 +1605,59 @@ export function App() {
       for (let i = 0; i < 2; i++) {
         const d1 = drawFromDeckShoe(cur);
         const c1 = await lookupCard(gameCfg, d1.cardCode);
-        cur = resolveBlackjackHit({ ...cur, deckShoe: d1.nextShoe }, player, c1).next;
+        cur = resolveBlackjackHit({ ...cur, deckShoe: d1.nextShoe }, player, c1, { isOpeningDeal: true }).next;
 
         const d2 = drawFromDeckShoe(cur);
         const c2 = await lookupCard(gameCfg, d2.cardCode);
-        cur = resolveBlackjackHit({ ...cur, deckShoe: d2.nextShoe }, enemyId, c2).next;
+        // Dealer's 1st card is the face-up Upcard; 2nd card is the hidden Hole Card!
+        cur = resolveBlackjackHit({ ...cur, deckShoe: d2.nextShoe }, enemyId, c2, {
+          faceDown: i === 1,
+          isOpeningDeal: true,
+        }).next;
+      }
+      const pScore = evaluateBlackjackHand((cur.field?.[player] ?? []).map((fc) => fc.card));
+      const dScore = evaluateBlackjackHand((cur.field?.[enemyId] ?? []).map((fc) => fc.card));
+      // If Player got Natural Blackjack (21) and Dealer doesn't, immediately hand turn to Dealer so round never stalls!
+      let openingTurn: PlayerId = player;
+      if (pScore.isBlackjack && !dScore.isBlackjack && !cur.winner) {
+        openingTurn = enemyId;
       }
       cur = {
         ...cur,
-        turn: player,
-        lastEvent: 'OPENING HANDS DEALT — PUSH ↑ HIT · PULL ↓ STAND',
+        turn: openingTurn,
+        lastEvent: pScore.isBlackjack
+          ? 'NATURAL BLACKJACK (21)! DEALER TURN'
+          : 'OPENING HANDS DEALT — PUSH ↑ HIT · PULL ↓ STAND',
       };
       setDuel(cur);
       sendMsg({ type: 'STATE_SYNC', state: cur });
-      const score = evaluateBlackjackHand((cur.field?.[player] ?? []).map((fc) => fc.card));
       flashHoloCallout(
-        score.isBlackjack ? 'BLACKJACK · 21!' : `HAND: ${score.soft ? 'SOFT ' : ''}${score.total}`,
-        score.isBlackjack ? '#2FC27B' : '#38BDF8',
+        pScore.isBlackjack ? 'BLACKJACK · 21!' : `HAND: ${pScore.soft ? 'SOFT ' : ''}${pScore.total}`,
+        pScore.isBlackjack ? '#2FC27B' : '#38BDF8',
         1500,
       );
     },
     [enemyId, flashHoloCallout, player, sendMsg],
   );
+
+  const handleBlackjackDoubleDown = useCallback(async () => {
+    const cur = duelRef.current;
+    if (cur.gameId !== 'playing-cards' || cur.variant !== 'blackjack' || cur.winner || cur.blackjackStanding?.[player]) {
+      return;
+    }
+    const { cardCode, nextShoe } = drawFromDeckShoe(cur);
+    const card = await lookupCard(game, cardCode);
+    pushUndo(cur);
+    const res = resolveBlackjackDoubleDown({ ...cur, deckShoe: nextShoe }, player, card);
+    setDuel(res.next);
+    sendMsg({ type: 'STATE_SYNC', state: res.next });
+    fireVfx('summon', player, '#E5A93B', false, card);
+    flashHoloCallout(
+      res.score.isBust ? `DOUBLE DOWN BUST (${res.score.total})!` : `DOUBLE DOWN · STAND (${res.score.total})`,
+      res.score.isBust ? '#FF5422' : '#E5A93B',
+      1500,
+    );
+  }, [fireVfx, flashHoloCallout, game, player, pushUndo, sendMsg]);
 
   const handleDrawRandomCard = useCallback(
     async (targetPlayer: PlayerId = player) => {
@@ -1490,17 +1745,26 @@ export function App() {
   const handleReaction = useCallback(
     (choice: ReactionChoice) => {
       pushUndo(duelRef.current);
-      const res = resolveReactionResponse(duelRef.current, game, player, choice);
-      applyRuleResolution(res, true);
-      if (choice.action === 'activate-trap' || choice.action === 'counter-spell') {
+      const res = resolveReactionResponse(duelRef.current, game, player, {
+        ...choice,
+        responderHand: choice.responderHand ?? virtualHandRef.current,
+      });
+      if (res.consumeResponderHandIndex !== undefined) {
+        const rmIdx = res.consumeResponderHandIndex;
+        setVirtualHand((h) => h.filter((_, i) => i !== rmIdx));
+      }
+      setMultiBlockDraft({});
+      applyRuleResolution(res, true, duelRef.current.pendingReaction?.actor === player ? player : enemyId);
+      if (choice.action === 'activate-trap' || choice.action === 'counter-spell' || choice.action === 'hand-trap') {
         fireVfx('counter', player);
+        flashHoloCallout(res.summary.slice(0, 34).toUpperCase(), '#E5A93B', 1500);
       } else if (choice.action === 'block') {
         fireVfx('defend', player);
       } else if (choice.action === 'pass' && res.lifeChanges.length > 0) {
         fireVfx('attack', enemyId);
       }
     },
-    [applyRuleResolution, enemyId, fireVfx, game, player, pushUndo],
+    [applyRuleResolution, enemyId, fireVfx, flashHoloCallout, game, player, pushUndo],
   );
 
   const handleSelectMySlot = useCallback(
@@ -1538,16 +1802,17 @@ export function App() {
     (actor: PlayerId = player, attackIndex = 0, targetIdOverride?: string) => {
       const res = resolveAttackRule(duelRef.current, game, actor, attackIndex, {
         targetId: targetIdOverride,
+        opponentHand: botActive && actor === player ? botSessionRef.current?.hand : undefined,
       });
       setClashTargetId(null);
       if (res.blocked) {
         playKeyClick();
         setDuel(res.next);
-        flashHoloCallout(res.blockReason ?? res.summary.slice(0, 32).toUpperCase(), '#E5A93B', 1750);
+        flashHoloCallout(res.blockReason ?? res.summary.slice(0, 34).toUpperCase(), '#E5A93B', 1850);
         return;
       }
       pushUndo(duelRef.current);
-      applyRuleResolution(res, true);
+      applyRuleResolution(res, true, actor);
       if (res.next.pendingReaction) {
         flashHoloCallout('WAITING FOR RESPONSE', '#E5A93B', 1200);
       } else if (game.id === 'pokemon' || game.id === 'custom-template' || game.cardSource.type === 'custom') {
@@ -1557,8 +1822,36 @@ export function App() {
       }
       fireVfx('attack', actor);
     },
-    [applyRuleResolution, fireVfx, flashHoloCallout, game, player, pushUndo],
+    [applyRuleResolution, botActive, fireVfx, flashHoloCallout, game, player, pushUndo],
   );
+
+  const handleMultiAttackAll = useCallback(() => {
+    const d = duelRef.current;
+    if (d.gameId !== 'mtg' || d.turn !== player || d.winner) return;
+    const readyIds = (d.field?.[player] ?? [])
+      .filter((fc) => getAttackGuardReason(d, game, player, fc.instanceId) === null)
+      .map((fc) => fc.instanceId);
+    if (readyIds.length === 0) {
+      flashHoloCallout('NO READY CREATURES TO ATTACK', '#E5A93B', 1400);
+      return;
+    }
+    const res = resolveMultiAttackRule(d, game, player, readyIds);
+    if (res.blocked) {
+      playKeyClick();
+      flashHoloCallout(res.blockReason ?? 'ATTACK BLOCKED', '#E5A93B', 1500);
+      return;
+    }
+    pushUndo(d);
+    applyRuleResolution(res, true, player);
+    flashHoloCallout(
+      res.next.pendingReaction
+        ? `ATTACKING WITH ${readyIds.length} · BLOCKERS?`
+        : `ALL-OUT ATTACK (${readyIds.length})!`,
+      '#FF5422',
+      1500,
+    );
+    fireVfx('attack', player);
+  }, [applyRuleResolution, fireVfx, flashHoloCallout, game, player, pushUndo]);
 
   const handlePullHeroAction = useCallback(() => {
     const d = duelRef.current;
@@ -1705,8 +1998,8 @@ export function App() {
   );
 
   const dealVirtualDeck = useCallback(
-    (deck: VirtualDeck, opts?: { applyVariant?: boolean }) => {
-      const { hand, pile, commander, recommendedVariant } = dealVirtualDeckOpening(deck, ownedLookup);
+    (deck: VirtualDeck, opts?: { applyVariant?: boolean; preserveOppExtraDeck?: ActiveCard[] }) => {
+      const { hand, pile, extraDeck, commander, recommendedVariant } = dealVirtualDeckOpening(deck, ownedLookup);
       setVirtualHand(hand);
       setVirtualPile(pile);
       setVirtualCommander(commander);
@@ -1715,19 +2008,41 @@ export function App() {
       setHandCardFlipped(false);
       setDeckSearchOpen(false);
       setDeckSearchQuery('');
+      setExtraDeckOpen(false);
       if (opts?.applyVariant && recommendedVariant) {
         setSelectedVariant(recommendedVariant);
         const fresh = createInitialState(deck.gameId, recommendedVariant);
+        fresh.extraDeck = {
+          p1: player === 'p1' ? extraDeck : (opts.preserveOppExtraDeck ?? []),
+          p2: player === 'p2' ? extraDeck : (opts.preserveOppExtraDeck ?? []),
+        };
         setDuel(fresh);
         sendMsg({ type: 'STATE_SYNC', state: fresh });
+      } else {
+        setDuel((prev) => {
+          const oppExtra = opts?.preserveOppExtraDeck ?? (prev.extraDeck?.[enemyId] ?? []);
+          const next: DuelState = {
+            ...prev,
+            extraDeck: {
+              p1: player === 'p1' ? extraDeck : oppExtra,
+              p2: player === 'p2' ? extraDeck : oppExtra,
+            },
+          };
+          sendMsg({ type: 'STATE_SYNC', state: next });
+          return next;
+        });
       }
       flashHoloCallout(
-        commander ? `COMMANDER SHUFFLED (99+1)` : `SHUFFLED · ${hand.length} DRAWN`,
+        commander
+          ? `COMMANDER SHUFFLED (99+1)`
+          : extraDeck.length > 0
+            ? `SHUFFLED · ${hand.length} HAND + ${extraDeck.length} EXTRA`
+            : `SHUFFLED · ${hand.length} DRAWN`,
         '#2FC27B',
         1300,
       );
     },
-    [flashHoloCallout, ownedLookup, sendMsg],
+    [enemyId, flashHoloCallout, ownedLookup, player, sendMsg],
   );
 
   const shuffleVirtualPile = useCallback(() => {
@@ -2076,13 +2391,39 @@ export function App() {
   );
 
   const handleActivateAction = useCallback(
-    (actor: PlayerId = player) => {
+    (actor: PlayerId = player, instanceIdOverride?: string, targetInstanceId?: string) => {
+      const res = resolveActivateEffect(duelRef.current, game, actor, instanceIdOverride, {
+        hand: actor === player ? virtualHandRef.current : undefined,
+        targetInstanceId,
+      });
+      if (res.blocked) {
+        if (actor === player && res.needsTarget) {
+          const fc =
+            (instanceIdOverride
+              ? (duelRef.current.field?.[actor] ?? []).find((x) => x.instanceId === instanceIdOverride)
+              : undefined) ??
+            (duelRef.current.field?.[actor] ?? []).find((x) => x.instanceId === duelRef.current.selectedSlot?.[actor]);
+          if (fc) {
+            playKeyClick();
+            setPendingTarget({
+              kind: 'activate',
+              instanceId: fc.instanceId,
+              card: fc.card,
+              request: res.needsTarget,
+            });
+            return;
+          }
+        }
+        playKeyClick();
+        flashHoloCallout((res.blockReason ?? res.summary).slice(0, 40).toUpperCase(), '#E5A93B', 1750);
+        return;
+      }
       pushUndo(duelRef.current);
-      const res = resolveActivateEffect(duelRef.current, game, actor);
-      applyRuleResolution(res, true);
+      applyRuleResolution(res, true, actor);
+      flashHoloCallout(res.summary.slice(0, 40).toUpperCase(), '#2FC27B', 1500);
       fireVfx('activate', actor);
     },
-    [applyRuleResolution, fireVfx, game, player, pushUndo],
+    [applyRuleResolution, fireVfx, flashHoloCallout, game, player, pushUndo],
   );
 
   const handleLifeDelta = useCallback(
@@ -2195,6 +2536,7 @@ export function App() {
             player,
             myField: cur.field?.[player] ?? [],
             hand: virtualHandRef.current,
+            deckPile: virtualPileRef.current,
           })
         ) {
           playKeyClick();
@@ -4475,7 +4817,7 @@ export function App() {
                 ? 20
                 : 40
               : null;
-        const deckTotal = (d: VirtualDeck) => d.entries.reduce((s, e) => s + e.count, 0);
+        const deckTotal = (d: VirtualDeck) => getMainDeckCount(d);
         if (
           activeDeck &&
           activeDeck.gameId === g.id &&
@@ -4495,10 +4837,15 @@ export function App() {
       botSessionRef.current = createBotSession(g.id, chosenDeck?.id ?? null, selectedVariant, diff);
       setBotStepTick((n) => n + 1);
 
+      const botExtra = botSessionRef.current.extraDeck ?? [];
       const fresh: DuelState = {
         ...createInitialState(g.id, selectedVariant),
         turn: player,
         turnNumber: 1,
+        extraDeck: {
+          p1: player === 'p1' ? [] : botExtra,
+          p2: player === 'p2' ? [] : botExtra,
+        },
         lastEvent: `VS ${BOT_DIFFICULTY_META[diff].label} BOT — YOUR TURN`,
       };
       lastWinnerPromptedRef.current = null;
@@ -4511,9 +4858,14 @@ export function App() {
       setPrivatePeek(null);
       setCardFlipped(false);
       setInspectScroll(0);
+      setPendingTarget(null);
+      setPendingTribute(null);
+      setPendingGyTarget(null);
+      setRetreatPickerOpen(false);
+      setMultiBlockDraft({});
       setDuel(fresh);
       if (chosenDeck) {
-        dealVirtualDeck(chosenDeck);
+        dealVirtualDeck(chosenDeck, { preserveOppExtraDeck: botExtra });
         setVirtualHandOpen(true);
       } else {
         setVirtualHand([]);
@@ -4551,17 +4903,31 @@ export function App() {
 
     const meta = BOT_DIFFICULTY_META[botDifficulty];
 
-    // Case 1: Bot needs to respond to a pending reaction (Trap / Block / Counter / Promote Bench)
+    // Case 1: Bot needs to respond to a pending reaction (Trap / Hand Trap / Block / Counter / Promote Bench)
     if (duel.pendingReaction && duel.pendingReaction.responder === enemyId) {
       const timer = window.setTimeout(() => {
         const cur = duelRef.current;
         if (!cur.pendingReaction || cur.pendingReaction.responder !== enemyId || cur.winner) return;
-        const choice = chooseBotReaction(cur, game, enemyId, botDifficulty);
-        const res = resolveReactionResponse(cur, game, enemyId, choice);
-        applyRuleResolution(res, false);
-        if (choice.action === 'activate-trap' || choice.action === 'counter-spell') {
+        const bHand = botSessionRef.current?.hand ?? [];
+        const choice = chooseBotReaction(cur, game, enemyId, botDifficulty, undefined, bHand);
+        const res = resolveReactionResponse(cur, game, enemyId, { ...choice, responderHand: bHand });
+        if (res.consumeResponderHandIndex !== undefined && botSessionRef.current) {
+          const rmIdx = res.consumeResponderHandIndex;
+          botSessionRef.current = {
+            ...botSessionRef.current,
+            hand: botSessionRef.current.hand.filter((_, i) => i !== rmIdx),
+          };
+        }
+        applyRuleResolution(res, false, cur.pendingReaction.actor === player ? player : enemyId);
+        if (choice.action === 'activate-trap' || choice.action === 'counter-spell' || choice.action === 'hand-trap') {
           fireVfx('counter', enemyId);
-          flashHoloCallout('BOT COUNTERS!', '#E5A93B', 1100);
+          flashHoloCallout(
+            choice.action === 'hand-trap'
+              ? `BOT: ${(cur.pendingReaction.handTrapCardName ?? 'HAND TRAP').slice(0, 18).toUpperCase()}!`
+              : 'BOT COUNTERS!',
+            '#E5A93B',
+            1300,
+          );
         } else if (choice.action === 'block') {
           fireVfx('defend', enemyId);
           flashHoloCallout('BOT BLOCKS!', '#38BDF8', 1100);
@@ -4620,7 +4986,13 @@ export function App() {
           tributeIds: action.tributeIds,
           isSpecialSummon: action.isSpecialSummon,
           gyTarget: action.gyTarget,
+          targetInstanceId: action.targetInstanceId,
+          targetPlayer: action.targetPlayer,
+          modeId: action.modeId,
+          commanderInZone: bot.commander,
           hand: bot.hand,
+          deckPile: bot.pile,
+          opponentHand: virtualHandRef.current,
           sourceHandIndex: action.handIndex,
         });
         if (res.blocked) {
@@ -4631,6 +5003,16 @@ export function App() {
         const removeSet = new Set<number>([action.handIndex, ...(res.discardHandIndices ?? [])]);
         let nextHand = res.discardHandFirst ? [] : bot.hand.filter((_, i) => !removeSet.has(i));
         let nextPile = [...bot.pile];
+        if (res.removeDeckIndices && res.removeDeckIndices.length > 0) {
+          const rmD = new Set(res.removeDeckIndices);
+          nextPile = shuffleCards(nextPile.filter((_, i) => !rmD.has(i)));
+        }
+        if (res.returnToDeckCards && res.returnToDeckCards.length > 0) {
+          nextPile = shuffleCards([...nextPile, ...res.returnToDeckCards]);
+        }
+        if (res.returnToHandCards && res.returnToHandCards.length > 0) {
+          nextHand = [...nextHand, ...res.returnToHandCards];
+        }
         if (res.drawCards && res.drawCards > 0 && nextPile.length > 0) {
           const take = Math.min(res.drawCards, nextPile.length);
           nextHand = [...nextHand, ...nextPile.slice(0, take)];
@@ -4654,6 +5036,21 @@ export function App() {
               ...nextState,
               graveyard: { ...curGy, [enemyId]: [...found, ...curGy[enemyId]] },
             };
+          } else if (instr.destination === 'bench' && found.length > 0) {
+            for (const pk of found) {
+              nextState = resolveSummonRule(nextState, game, enemyId, pk, { isSpecialSummon: true, zone: 'bench' }).next;
+            }
+          } else if (instr.destination === 'attach-active' && found.length > 0) {
+            const bf = (nextState.field?.[enemyId] ?? []).map((fc) => ({ ...fc }));
+            const act = bf.find((fc) => fc.zone === 'active') ?? bf[0];
+            if (act) act.attachedEnergy = (act.attachedEnergy ?? 0) + found.length;
+            nextState = {
+              ...nextState,
+              field: {
+                p1: enemyId === 'p1' ? bf : (nextState.field?.p1 ?? []),
+                p2: enemyId === 'p2' ? bf : (nextState.field?.p2 ?? []),
+              },
+            };
           } else if (instr.destination === 'battlefield-tapped' && found.length > 0) {
             const toBoard = instr.secondToHand && found.length >= 2 ? [found[0]] : found;
             if (instr.secondToHand && found.length >= 2) nextHand = [...nextHand, ...found.slice(1)];
@@ -4662,11 +5059,19 @@ export function App() {
             }
           }
         }
+        if (res.returnToOppHand && res.returnToOppHand.length > 0) {
+          setVirtualHand((h) => [...h, ...res.returnToOppHand!]);
+        }
+        if (res.discardOppHandIndices && res.discardOppHandIndices.length > 0) {
+          const rmH = new Set(res.discardOppHandIndices);
+          setVirtualHand((h) => h.filter((_, i) => !rmH.has(i)));
+        }
         const isLand = /\bland\b/i.test(card.type ?? '') || /\bland\b/i.test(String(card.stats?.typeLine ?? ''));
         botSessionRef.current = {
           ...bot,
           hand: nextHand,
           pile: nextPile,
+          extraDeck: nextState.extraDeck?.[enemyId] ?? bot.extraDeck,
           playsThisTurn: bot.playsThisTurn + 1,
           landsPlayedThisTurn: bot.landsPlayedThisTurn + (isLand ? 1 : 0),
         };
@@ -4685,15 +5090,38 @@ export function App() {
 
       if (action.type === 'cast-commander' && bot.commander) {
         const cmd = bot.commander;
+        const res = resolveSummonRule(cur, game, enemyId, cmd, {
+          faceDown: false,
+          isCommanderCast: true,
+          commanderInZone: bot.commander,
+          opponentHand: virtualHandRef.current,
+        });
+        if (res.blocked) {
+          botSessionRef.current = { ...bot, playsThisTurn: bot.playsThisTurn + 1 };
+          setBotStepTick((n) => n + 1);
+          return;
+        }
         botSessionRef.current = {
           ...bot,
           playsThisTurn: bot.playsThisTurn + 1,
           commanderCastCount: bot.commanderCastCount + 1,
         };
-        const res = resolveSummonRule(cur, game, enemyId, cmd, { faceDown: false });
         setDuel(res.next);
         flashHoloCallout(`BOT CMD: ${cmd.name.slice(0, 16).toUpperCase()}`, '#E5A93B', 1200);
         fireVfx('summon', enemyId, '#E5A93B', false, cmd);
+        return;
+      }
+
+      if (action.type === 'activate-field') {
+        const res = resolveActivateEffect(cur, game, enemyId, action.instanceId, { hand: bot.hand });
+        botSessionRef.current = { ...bot, playsThisTurn: bot.playsThisTurn + 1 };
+        if (!res.blocked) {
+          applyRuleResolution(res, false, enemyId);
+          flashHoloCallout(res.summary.slice(0, 32).toUpperCase(), '#A855F7', 1250);
+          fireVfx('activate', enemyId);
+        } else {
+          setBotStepTick((n) => n + 1);
+        }
         return;
       }
 
@@ -4718,23 +5146,53 @@ export function App() {
       if (action.type === 'evolve') {
         const evo = bot.hand[action.handIndex];
         if (evo) {
+          const res = resolveEvolveCard(cur, game, enemyId, action.targetInstanceId, evo);
+          if (res.blocked) {
+            botSessionRef.current = { ...bot, playsThisTurn: bot.playsThisTurn + 1 };
+            setBotStepTick((n) => n + 1);
+            return;
+          }
+          let nextPile = [...bot.pile];
+          let nextState = res.next;
+          if (res.searchDeck && res.searchDeck.destination === 'attach-active') {
+            let added = 0;
+            const rem: ActiveCard[] = [];
+            for (const c of nextPile) {
+              if (added < res.searchDeck.maxCount && res.searchDeck.filter(c)) added += 1;
+              else rem.push(c);
+            }
+            nextPile = shuffleCards(rem);
+            if (added > 0) {
+              const bf = (nextState.field?.[enemyId] ?? []).map((fc) => ({ ...fc }));
+              const target = bf.find((fc) => fc.instanceId === action.targetInstanceId) ?? bf[0];
+              if (target) target.attachedEnergy = (target.attachedEnergy ?? 0) + added;
+              nextState = {
+                ...nextState,
+                field: {
+                  p1: enemyId === 'p1' ? bf : (nextState.field?.p1 ?? []),
+                  p2: enemyId === 'p2' ? bf : (nextState.field?.p2 ?? []),
+                },
+              };
+            }
+          }
           botSessionRef.current = {
             ...bot,
             hand: bot.hand.filter((_, i) => i !== action.handIndex),
+            pile: nextPile,
             playsThisTurn: bot.playsThisTurn + 1,
           };
-          const res = resolveEvolveCard(cur, game, enemyId, action.targetInstanceId, evo);
-          setDuel(res.next);
-          flashHoloCallout(`BOT EVOLVES: ${evo.name.slice(0, 14).toUpperCase()}`, '#A855F7', 1100);
+          setDuel(nextState);
+          flashHoloCallout(res.callout ?? `BOT EVOLVES: ${evo.name.slice(0, 14).toUpperCase()}`, '#A855F7', 1150);
           fireVfx('summon', enemyId, evo.accentColor ?? '#A855F7', false, evo);
         }
         return;
       }
 
       if (action.type === 'attack') {
+        const idsToMark = action.attackerIds && action.attackerIds.length > 0 ? action.attackerIds : [action.attackerInstanceId];
         botSessionRef.current = {
           ...bot,
-          attackedIds: [...bot.attackedIds, action.attackerInstanceId],
+          attackedIds: [...bot.attackedIds, ...idsToMark],
         };
         const preSelected: DuelState = {
           ...cur,
@@ -4744,11 +5202,16 @@ export function App() {
             [enemyId]: action.attackerInstanceId,
           },
         };
-        const res = resolveAttackRule(preSelected, game, enemyId, 0, {
-          targetId: action.targetInstanceId,
-        });
-        applyRuleResolution(res, false);
-        flashHoloCallout(action.label.slice(0, 26), '#FF5422', 1150);
+        const res =
+          game.id === 'mtg' && action.attackerIds && action.attackerIds.length > 1
+            ? resolveMultiAttackRule(preSelected, game, enemyId, action.attackerIds)
+            : resolveAttackRule(preSelected, game, enemyId, action.attackIndex ?? 0, {
+                attackerId: action.attackerInstanceId,
+                targetId: action.targetInstanceId,
+                opponentHand: virtualHandRef.current,
+              });
+        applyRuleResolution(res, false, enemyId);
+        flashHoloCallout(action.label.slice(0, 28), '#FF5422', 1150);
         fireVfx('attack', enemyId);
         return;
       }
@@ -7469,6 +7932,17 @@ export function App() {
               >
                 STAND
               </button>
+              {myField.filter((f) => f.zone === 'hand').length === 2 &&
+                !duel.blackjackStanding?.[player] &&
+                !duel.winner && (
+                  <button
+                    type="button"
+                    className="dock-btn active"
+                    onClick={() => void handleBlackjackDoubleDown()}
+                  >
+                    DOUBLE DOWN
+                  </button>
+                )}
               <button
                 type="button"
                 className="dock-btn"
@@ -7477,6 +7951,7 @@ export function App() {
                   const next = resolveBlackjackNewRound(duelRef.current);
                   setDuel(next);
                   sendMsg({ type: 'STATE_SYNC', state: next });
+                  void dealBlackjackOpeningHands(next, game);
                 }}
               >
                 NEW ROUND
@@ -7609,22 +8084,35 @@ export function App() {
               >
                 +ENERGY
               </button>
-              {myField.some((f) => f.zone === 'bench') && (
-                <button
-                  type="button"
-                  className="dock-btn"
-                  onClick={() => {
-                    playKeyClick();
-                    const bench = myField.find((f) => f.zone === 'bench');
-                    if (!bench) return;
-                    const r = resolveRetreatSwitch(duelRef.current, player, bench.instanceId);
-                    setDuel(r.next);
-                    sendMsg({ type: 'STATE_SYNC', state: r.next });
-                  }}
-                >
-                  RETREAT
-                </button>
-              )}
+              {myField.some((f) => f.zone === 'bench') && (() => {
+                const activeMon = myField.find((f) => f.zone === 'active') ?? myField[0];
+                const retCost = activeMon ? getPokemonRetreatCost(activeMon.card) : 1;
+                const benchMons = myField.filter((f) => f.zone === 'bench');
+                return (
+                  <button
+                    type="button"
+                    className="dock-btn"
+                    onClick={() => {
+                      playKeyClick();
+                      if (benchMons.length >= 2) {
+                        setRetreatPickerOpen(true);
+                        return;
+                      }
+                      const bench = benchMons[0];
+                      if (!bench) return;
+                      const r = resolveRetreatSwitch(duelRef.current, player, bench.instanceId);
+                      if (r.blocked) {
+                        flashHoloCallout((r.blockReason ?? r.summary).slice(0, 42).toUpperCase(), '#E5A93B', 1750);
+                        return;
+                      }
+                      pushUndo(duelRef.current);
+                      applyRuleResolution(r, true, player);
+                    }}
+                  >
+                    {retCost === 0 ? 'FREE RETREAT' : `RETREAT (${retCost}⚡)`}
+                  </button>
+                );
+              })()}
               <button
                 type="button"
                 className="dock-btn"
@@ -7656,16 +8144,23 @@ export function App() {
             {duel.casualMode ? 'CASUAL' : 'STRICT'}
           </button>
           {cardMechanics && cardMechanics.attacks.length > 1 ? (
-            cardMechanics.attacks.slice(0, 3).map((atk, idx) => (
-              <button
-                key={`${atk.name}-${idx}`}
-                type="button"
-                className="dock-btn primary"
-                onClick={() => handleSmartAttackOrClash(idx)}
-              >
-                ATK {idx + 1}: {atk.name.slice(0, 10)} ({atk.damage})
-              </button>
-            ))
+            cardMechanics.attacks.slice(0, 3).map((atk, idx) => {
+              const eCost =
+                game.id === 'pokemon' && seatDisplay.fieldCard
+                  ? getPokemonAttackEnergyCost(seatDisplay.fieldCard, atk, duel, player, game.startingLife)
+                  : null;
+              return (
+                <button
+                  key={`${atk.name}-${idx}`}
+                  type="button"
+                  className="dock-btn primary"
+                  onClick={() => handleSmartAttackOrClash(idx)}
+                >
+                  ATK {idx + 1}: {atk.name.slice(0, 10)} ({atk.damage}
+                  {eCost !== null ? ` · ${eCost}⚡` : ''})
+                </button>
+              );
+            })
           ) : (
             <button
               type="button"
@@ -9233,34 +9728,115 @@ export function App() {
                         ACTIVATE SET
                       </button>
                     )}
+                    {duel.pendingReaction.kind === 'hand-trap' && (
+                      <button
+                        type="button"
+                        className="dock-btn primary"
+                        onClick={() => handleReaction({ action: 'hand-trap' })}
+                      >
+                        ACTIVATE {(duel.pendingReaction.handTrapCardName ?? 'HAND TRAP').slice(0, 18).toUpperCase()}
+                      </button>
+                    )}
                     {duel.pendingReaction.kind === 'counter-spell' && (
                       <button
                         type="button"
                         className="dock-btn primary"
                         onClick={() => handleReaction({ action: 'counter-spell' })}
                       >
-                        COUNTER
+                        CAST {(duel.pendingReaction.handTrapCardName ?? 'COUNTER').slice(0, 18).toUpperCase()}
                       </button>
                     )}
                     {duel.pendingReaction.kind === 'declare-blocker' &&
-                      myField
-                        .filter(
+                      ((duel.pendingReaction.attackerIds?.length ?? 0) > 1 ? (() => {
+                        const incomingIds = duel.pendingReaction!.attackerIds ?? [];
+                        const untappedCreatures = myField.filter(
                           (fc) =>
                             fc.zone === 'battlefield' &&
                             !fc.tapped &&
                             extractCardMechanics('mtg', fc.card).cardClass === 'creature',
-                        )
-                        .slice(0, 3)
-                        .map((fc) => (
-                          <button
-                            key={fc.instanceId}
-                            type="button"
-                            className="dock-btn active"
-                            onClick={() => handleReaction({ action: 'block', instanceId: fc.instanceId })}
-                          >
-                            BLK: {fc.card.name.slice(0, 16)}
-                          </button>
-                        ))}
+                        );
+                        return (
+                          <div className="multi-block-list">
+                            {incomingIds.map((atkId) => {
+                              const atkFc = oppField.find((f) => f.instanceId === atkId);
+                              if (!atkFc) return null;
+                              const assignedId = multiBlockDraft[atkId] ?? null;
+                              const assignedFc = assignedId
+                                ? untappedCreatures.find((b) => b.instanceId === assignedId) ?? null
+                                : null;
+                              const takenByOthers = new Set(
+                                Object.entries(multiBlockDraft)
+                                  .filter(([k, v]) => k !== atkId && Boolean(v))
+                                  .map(([, v]) => v as string),
+                              );
+                              const legalBlockers = untappedCreatures.filter(
+                                (b) =>
+                                  (!takenByOthers.has(b.instanceId) || b.instanceId === assignedId) &&
+                                  canMtgCreatureBlock(atkFc, b, duel, enemyId, player),
+                              );
+                              const atkEff = getEffectiveStats(atkFc, duel);
+                              return (
+                                <button
+                                  key={atkId}
+                                  type="button"
+                                  className={assignedFc ? 'dock-btn active' : 'dock-btn'}
+                                  disabled={legalBlockers.length === 0}
+                                  onClick={() => {
+                                    playKeyClick();
+                                    const curIdx = assignedId
+                                      ? legalBlockers.findIndex((b) => b.instanceId === assignedId)
+                                      : -1;
+                                    const nextBlocker =
+                                      curIdx + 1 < legalBlockers.length
+                                        ? legalBlockers[curIdx + 1].instanceId
+                                        : null;
+                                    setMultiBlockDraft((prev) => ({ ...prev, [atkId]: nextBlocker }));
+                                  }}
+                                >
+                                  {atkFc.card.name.slice(0, 12)} ({atkEff.atk}/{atkEff.def}) →{' '}
+                                  {assignedFc
+                                    ? `BLK: ${assignedFc.card.name.slice(0, 11)}`
+                                    : legalBlockers.length > 0
+                                      ? 'UNBLOCKED (TAP)'
+                                      : 'UNBLOCKABLE'}
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              className="dock-btn primary"
+                              onClick={() =>
+                                handleReaction({ action: 'block', blockerAssignments: multiBlockDraft })
+                              }
+                            >
+                              CONFIRM BLOCKS
+                            </button>
+                          </div>
+                        );
+                      })() : (() => {
+                        const atkId =
+                          duel.pendingReaction!.attackerIds?.[0] ?? duel.pendingReaction!.sourceInstanceId;
+                        const atkFc = atkId ? oppField.find((f) => f.instanceId === atkId) : undefined;
+                        return myField
+                          .filter(
+                            (fc) =>
+                              fc.zone === 'battlefield' &&
+                              !fc.tapped &&
+                              extractCardMechanics('mtg', fc.card).cardClass === 'creature' &&
+                              (!atkFc || canMtgCreatureBlock(atkFc, fc, duel, enemyId, player)),
+                          )
+                          .slice(0, 4)
+                          .map((fc) => (
+                            <button
+                              key={fc.instanceId}
+                              type="button"
+                              className="dock-btn active"
+                              onClick={() => handleReaction({ action: 'block', instanceId: fc.instanceId })}
+                            >
+                              BLK: {fc.card.name.slice(0, 16)}
+                            </button>
+                          ));
+                      })())}
                     {duel.pendingReaction.kind === 'promote-bench' &&
                       myField
                         .filter((fc) => fc.zone === 'bench')
@@ -9427,6 +10003,19 @@ export function App() {
                     : `▲ HAND (${virtualHand.length})`}
                 </button>
 
+                {readyMtgAttackers.length >= 2 && !duel.pendingReaction && (
+                  <button
+                    type="button"
+                    className="void-action-pill void-multi-attack-trigger"
+                    onClick={() => {
+                      dismissTouchHint();
+                      handleMultiAttackAll();
+                    }}
+                  >
+                    ⚔ ATTACK ALL ({readyMtgAttackers.length})
+                  </button>
+                )}
+
                 {duel.turn === player && (
                   <button
                     type="button"
@@ -9574,19 +10163,26 @@ export function App() {
               ) : (
                 <div className="handheld-btn-grid">
                   {cardMechanics && cardMechanics.attacks.length > 1 ? (
-                    cardMechanics.attacks.slice(0, 3).map((atk, idx) => (
-                      <button
-                        key={`${atk.name}-${idx}`}
-                        type="button"
-                        className="dock-btn primary"
-                        onClick={() => {
-                          handleSmartAttackOrClash(idx);
-                          setCardSheetOpen(false);
-                        }}
-                      >
-                        ATK: {atk.name.slice(0, 12)} ({atk.damage})
-                      </button>
-                    ))
+                    cardMechanics.attacks.slice(0, 3).map((atk, idx) => {
+                      const eCost =
+                        game.id === 'pokemon' && seatDisplay.fieldCard
+                          ? getPokemonAttackEnergyCost(seatDisplay.fieldCard, atk, duel, player, game.startingLife)
+                          : null;
+                      return (
+                        <button
+                          key={`${atk.name}-${idx}`}
+                          type="button"
+                          className="dock-btn primary"
+                          onClick={() => {
+                            handleSmartAttackOrClash(idx);
+                            setCardSheetOpen(false);
+                          }}
+                        >
+                          ATK: {atk.name.slice(0, 11)} ({atk.damage}
+                          {eCost !== null ? ` · ${eCost}⚡` : ''})
+                        </button>
+                      );
+                    })
                   ) : (
                     <button
                       type="button"
@@ -9597,6 +10193,19 @@ export function App() {
                       }}
                     >
                       {clashTargetId ? 'CONFIRM ATK' : viewScope === 'my-gy' ? 'REVIVE' : 'ATTACK'}
+                    </button>
+                  )}
+
+                  {activeAbilityLabel && seatDisplay.fieldCard && !seatDisplay.viewingOpponent && (
+                    <button
+                      type="button"
+                      className="dock-btn active"
+                      onClick={() => {
+                        handleActivateAction(player, seatDisplay.fieldCard!.instanceId);
+                        setCardSheetOpen(false);
+                      }}
+                    >
+                      ABILITY: {activeAbilityLabel}
                     </button>
                   )}
 
@@ -9731,23 +10340,37 @@ export function App() {
                       >
                         +ENERGY
                       </button>
-                      {myField.some((f) => f.zone === 'bench') && (
-                        <button
-                          type="button"
-                          className="dock-btn"
-                          onClick={() => {
-                            playKeyClick();
-                            const bench = myField.find((f) => f.zone === 'bench');
-                            if (!bench) return;
-                            const r = resolveRetreatSwitch(duelRef.current, player, bench.instanceId);
-                            setDuel(r.next);
-                            sendMsg({ type: 'STATE_SYNC', state: r.next });
-                            setCardSheetOpen(false);
-                          }}
-                        >
-                          RETREAT
-                        </button>
-                      )}
+                      {myField.some((f) => f.zone === 'bench') && (() => {
+                        const activeMon = myField.find((f) => f.zone === 'active') ?? myField[0];
+                        const retCost = activeMon ? getPokemonRetreatCost(activeMon.card) : 1;
+                        const benchMons = myField.filter((f) => f.zone === 'bench');
+                        return (
+                          <button
+                            type="button"
+                            className="dock-btn"
+                            onClick={() => {
+                              playKeyClick();
+                              if (benchMons.length >= 2) {
+                                setCardSheetOpen(false);
+                                setRetreatPickerOpen(true);
+                                return;
+                              }
+                              const bench = benchMons[0];
+                              if (!bench) return;
+                              const r = resolveRetreatSwitch(duelRef.current, player, bench.instanceId);
+                              if (r.blocked) {
+                                flashHoloCallout((r.blockReason ?? r.summary).slice(0, 42).toUpperCase(), '#E5A93B', 1750);
+                                return;
+                              }
+                              pushUndo(duelRef.current);
+                              applyRuleResolution(r, true, player);
+                              setCardSheetOpen(false);
+                            }}
+                          >
+                            {retCost === 0 ? 'FREE RETREAT' : `RETREAT (${retCost}⚡)`}
+                          </button>
+                        );
+                      })()}
                       <button
                         type="button"
                         className="dock-btn"
@@ -10014,6 +10637,20 @@ export function App() {
                         >
                           STAND
                         </button>
+                        {myField.filter((f) => f.zone === 'hand').length === 2 &&
+                          !duel.blackjackStanding?.[player] &&
+                          !duel.winner && (
+                            <button
+                              type="button"
+                              className="dock-btn active"
+                              onClick={() => {
+                                setToolsPopoverOpen(false);
+                                void handleBlackjackDoubleDown();
+                              }}
+                            >
+                              DOUBLE DOWN
+                            </button>
+                          )}
                         <button
                           type="button"
                           className="dock-btn"
@@ -10306,8 +10943,29 @@ export function App() {
               {getStandardHandLimit(game.id) && !duel.handLimitDisabled?.[player]
                 ? `/${getStandardHandLimit(game.id)}`
                 : ''}{' '}
-              · DECK {virtualPile.length} ▾
+              · DECK {virtualPile.length}
+              {game.id === 'mtg'
+                ? ` · MANA ${getTotalAvailableMtgMana(duel, player)}`
+                : game.id === 'custom-template'
+                  ? ` · ENERGY ${duel.manaPool?.[player] ?? getHomebrewTurnEnergy(duel.turnNumber ?? 1)}⚡`
+                  : ''}{' '}
+              ▾
             </button>
+            {game.id === 'yugioh' && (duel.extraDeck?.[player]?.length ?? 0) > 0 && (
+              <button
+                type="button"
+                className="hand-void-pill active"
+                title="View your Extra Deck Fusion monsters & Contact Fusions"
+                onClick={() => {
+                  playKeyClick();
+                  setHandCardMenuOpen(false);
+                  setHandDeckMenuOpen(false);
+                  setExtraDeckOpen(true);
+                }}
+              >
+                EXTRA ({duel.extraDeck?.[player]?.length ?? 0})
+              </button>
+            )}
             <button
               type="button"
               className={
@@ -10327,7 +10985,7 @@ export function App() {
                 className="hand-void-pill active"
                 title={`Cast Commander ${virtualCommander.name} from Command Zone`}
                 onClick={() => {
-                  const res = handleSummon(player, virtualCommander, true);
+                  const res = handleSummon(player, virtualCommander, true, { isCommanderCast: true });
                   if (!res.blocked) {
                     setHandCardMenuOpen(false);
                     setHandDeckMenuOpen(false);
@@ -10636,11 +11294,17 @@ export function App() {
                         } else if (lastZone === 'evolve' && game.id === 'pokemon' && myField.length > 0) {
                           const targetSlot =
                             myField.find((fc) => fc.zone === 'active') ?? myField[0];
-                          setVirtualHand((h) => h.filter((_, i) => i !== idx));
-                          pushUndo(duelRef.current);
                           const evoRes = resolveEvolveCard(duelRef.current, game, player, targetSlot.instanceId, card);
-                          setDuel(evoRes.next);
-                          sendMsg({ type: 'STATE_SYNC', state: evoRes.next });
+                          if (evoRes.blocked) {
+                            playKeyClick();
+                            flashHoloCallout((evoRes.blockReason ?? evoRes.summary).slice(0, 44).toUpperCase(), '#E5A93B', 1850);
+                            return;
+                          }
+                          pushUndo(duelRef.current);
+                          const nextHandAfterEvo = virtualHandRef.current.filter((_, i) => i !== idx);
+                          virtualHandRef.current = nextHandAfterEvo;
+                          setVirtualHand(nextHandAfterEvo);
+                          applyRuleResolution(evoRes, true, player);
                           fireVfx('summon', player, card.accentColor ?? '#A855F7', true, card);
                           flashHoloCallout(`EVOLVED → ${card.name.slice(0, 14).toUpperCase()}`, '#A855F7', 1350);
                           setVirtualHandOpen(false);
@@ -10813,7 +11477,11 @@ export function App() {
                       ? 'ATTACH ENERGY ⚡'
                       : game.id === 'pokemon' && isPkmnTrainerCard(selectedHandCard)
                         ? 'PLAY TRAINER'
-                        : 'PLAY / CAST'}
+                        : game.id === 'custom-template' && isHomebrewCounterCard(selectedHandCard)
+                          ? 'SET COUNTER'
+                          : game.id === 'custom-template' && isHomebrewPureSpellCard(selectedHandCard)
+                            ? 'CAST SPELL'
+                            : 'PLAY / CAST'}
                 </button>
                 {game.id === 'yugioh' && (
                   <button
@@ -11267,6 +11935,247 @@ export function App() {
           </div>
         </section>
       )}
+
+      {/* Unified Interactive Target / Mode Picker (MTG, Pokémon, Yu-Gi-Oh!, Homebrew) */}
+      {holoScreen === 'duel' && pendingTarget && (
+        <section
+          className={`handheld-popover target-picker-sheet ${mirrorClass}`}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="target-picker-heading"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="handheld-popover-head">
+            <strong id="target-picker-heading" className="handheld-popover-title">
+              {pendingTarget.request.title}
+            </strong>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Cancel target selection"
+              onClick={() => setPendingTarget(null)}
+            >
+              ×
+            </button>
+          </div>
+          {pendingTarget.request.subtitle && (
+            <p className="tribute-picker-sub">{pendingTarget.request.subtitle}</p>
+          )}
+          <div className="tribute-picker-grid">
+            {pendingTarget.request.candidates.map((cand: TargetCandidate) => (
+              <button
+                key={cand.id}
+                type="button"
+                className={`tribute-pick-btn${cand.tone ? ` tone-${cand.tone}` : ''}`}
+                onClick={() => {
+                  playKeyClick();
+                  const pt = pendingTarget;
+                  setPendingTarget(null);
+                  if (pt.kind === 'summon') {
+                    const res = handleSummon(player, pt.card, true, {
+                      faceDown: pt.faceDown,
+                      isCommanderCast: pt.isCommanderCast,
+                      removeHandIdx: pt.handIdx,
+                      targetInstanceId: cand.kind === 'field' ? cand.instanceId : undefined,
+                      targetPlayer: cand.kind === 'player' ? cand.owner : undefined,
+                      gyTarget:
+                        cand.kind === 'gy' && cand.owner && cand.graveIndex !== undefined
+                          ? { owner: cand.owner, graveIndex: cand.graveIndex }
+                          : undefined,
+                      modeId: cand.kind === 'mode' ? cand.modeId : undefined,
+                    });
+                    if (!res.blocked) {
+                      setVirtualHandOpen(false);
+                    }
+                  } else if (pt.kind === 'activate') {
+                    handleActivateAction(
+                      player,
+                      pt.instanceId,
+                      cand.kind === 'field' ? cand.instanceId : undefined,
+                    );
+                  }
+                }}
+              >
+                <strong>{cand.label}</strong>
+                {cand.sublabel && <span>{cand.sublabel}</span>}
+                <em className="tribute-pick-state">TAP TO SELECT</em>
+              </button>
+            ))}
+          </div>
+          <div className="gallery-menu-footer" style={{ marginTop: 10 }}>
+            <button
+              type="button"
+              className="dock-btn ghost"
+              onClick={() => setPendingTarget(null)}
+            >
+              CANCEL
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* Yu-Gi-Oh! Extra Deck Sheet (Fusion Monsters & Contact Fusion) */}
+      {holoScreen === 'duel' && extraDeckOpen && game.id === 'yugioh' && (() => {
+        const extraCards = duel.extraDeck?.[player] ?? [];
+        const contactOptions = findYgoFusionOptions({
+          mode: 'contact',
+          state: duel,
+          actor: player,
+          hand: virtualHand,
+        });
+        const contactByIdx = new Map(contactOptions.map((o) => [o.extraIndex, o]));
+        return (
+          <section
+            className={`handheld-popover target-picker-sheet ${mirrorClass}`}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="extra-deck-heading"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="handheld-popover-head">
+              <strong id="extra-deck-heading" className="handheld-popover-title">
+                EXTRA DECK ({extraCards.length})
+              </strong>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Close Extra Deck"
+                onClick={() => setExtraDeckOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+            <p className="tribute-picker-sub">
+              Cast Fusion Spells (Branded Fusion, Secrets of Dark Magic, Super Polymerization, Polymerization) from hand to Fusion Summon — or Contact Fuse below when eligible.
+            </p>
+            <div className="extra-deck-grid">
+              {extraCards.length === 0 ? (
+                <p className="tribute-picker-sub">Extra Deck is empty.</p>
+              ) : (
+                extraCards.map((fc, idx) => {
+                  const contact = contactByIdx.get(idx);
+                  return (
+                    <div key={`${fc.id}-${idx}`} className="extra-deck-card-row">
+                      <div className="extra-deck-card-meta">
+                        <strong>{fc.name}</strong>
+                        <span>
+                          ATK {fc.stats.atk ?? '?'} / DEF {fc.stats.def ?? '?'} · LV {fc.stats.level ?? '?'}
+                        </span>
+                        {fc.effect && <small>{fc.effect.slice(0, 96)}{fc.effect.length > 96 ? '…' : ''}</small>}
+                      </div>
+                      {contact && (
+                        <button
+                          type="button"
+                          className="dock-btn primary"
+                          onClick={() => {
+                            playKeyClick();
+                            const r = resolveYgoContactFusion(duelRef.current, player, idx);
+                            if (r.blocked) {
+                              flashHoloCallout((r.blockReason ?? r.summary).slice(0, 42).toUpperCase(), '#E5A93B', 1750);
+                              return;
+                            }
+                            pushUndo(duelRef.current);
+                            applyRuleResolution(r, true, player);
+                            fireVfx('summon', player, '#A855F7', true, fc);
+                            flashHoloCallout(`CONTACT FUSION: ${fc.name.slice(0, 16).toUpperCase()}`, '#A855F7', 1650);
+                            setExtraDeckOpen(false);
+                            setVirtualHandOpen(false);
+                          }}
+                        >
+                          CONTACT FUSION
+                        </button>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+            <div className="gallery-menu-footer" style={{ marginTop: 10 }}>
+              <button
+                type="button"
+                className="dock-btn ghost"
+                onClick={() => setExtraDeckOpen(false)}
+              >
+                CLOSE
+              </button>
+            </div>
+          </section>
+        );
+      })()}
+
+      {/* Pokémon Bench Retreat Picker (shows Retreat Cost & lets player pick exact Benched Pokémon) */}
+      {holoScreen === 'duel' && retreatPickerOpen && game.id === 'pokemon' && (() => {
+        const activeMon = myField.find((f) => f.zone === 'active') ?? myField[0];
+        const retCost = activeMon ? getPokemonRetreatCost(activeMon.card) : 1;
+        const benchMons = myField.filter((f) => f.zone === 'bench');
+        return (
+          <section
+            className={`handheld-popover target-picker-sheet ${mirrorClass}`}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="retreat-picker-heading"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="handheld-popover-head">
+              <strong id="retreat-picker-heading" className="handheld-popover-title">
+                RETREAT {activeMon?.card.name.toUpperCase() ?? 'ACTIVE'} ({retCost === 0 ? 'FREE' : `${retCost}⚡`})
+              </strong>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Cancel retreat"
+                onClick={() => setRetreatPickerOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+            <p className="tribute-picker-sub">
+              {retCost === 0
+                ? 'Free Retreat (0 Energy). Pick which Benched Pokémon becomes Active:'
+                : `Discards ${retCost} attached Energy from ${activeMon?.card.name ?? 'Active'} (has ${activeMon?.attachedEnergy ?? 0}⚡). Pick new Active:`}
+            </p>
+            <div className="tribute-picker-grid">
+              {benchMons.map((bm) => {
+                const remHp = Math.max(0, getPokemonMaxHp(bm) - (bm.damageTaken ?? 0));
+                return (
+                  <button
+                    key={bm.instanceId}
+                    type="button"
+                    className="tribute-pick-btn"
+                    onClick={() => {
+                      playKeyClick();
+                      const r = resolveRetreatSwitch(duelRef.current, player, bm.instanceId);
+                      if (r.blocked) {
+                        flashHoloCallout((r.blockReason ?? r.summary).slice(0, 42).toUpperCase(), '#E5A93B', 1750);
+                        return;
+                      }
+                      pushUndo(duelRef.current);
+                      applyRuleResolution(r, true, player);
+                      flashHoloCallout(`SWITCHED → ${bm.card.name.slice(0, 14).toUpperCase()}`, '#38BDF8', 1300);
+                      setRetreatPickerOpen(false);
+                    }}
+                  >
+                    <strong>{bm.card.name}</strong>
+                    <span>
+                      HP {remHp} · {bm.attachedEnergy ?? 0}⚡
+                    </span>
+                    <em className="tribute-pick-state">MAKE ACTIVE</em>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="gallery-menu-footer" style={{ marginTop: 10 }}>
+              <button
+                type="button"
+                className="dock-btn ghost"
+                onClick={() => setRetreatPickerOpen(false)}
+              >
+                CANCEL
+              </button>
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Portrait Rotation Recommendation Overlay (dismissible, auto-hides on landscape) */}
       {isPortrait && !portraitDismissed && mirrorMode === 'none' && (

@@ -11,6 +11,7 @@ import {
   resetBotTurnCounters,
 } from './botEngine.ts';
 import { resolveAttackRule, resolveSummonRule } from './rulesEngine.ts';
+import { getExtraDeckCount, getMainDeckCount } from '../library/deckStore.ts';
 
 const GAMES_DIR = path.resolve(import.meta.dirname, '..', '..', '..', 'games');
 const getGameById = (id) => JSON.parse(fs.readFileSync(path.join(GAMES_DIR, id, 'game.json'), 'utf8'));
@@ -51,7 +52,8 @@ test('pickBotRivalDeck selects format-matched rival starter decks across all 3 d
 
   const ygoRival = pickBotRivalDeck('yugioh', 'precon-ygo-yugi', 'standard', 'hard');
   assert.ok(ygoRival);
-  assert.equal(ygoRival.entries.reduce((s, e) => s + e.count, 0), 40);
+  assert.equal(getMainDeckCount(ygoRival), 40);
+  assert.ok(getExtraDeckCount(ygoRival) > 0, 'Yu-Gi-Oh! rival starter should include Extra Deck Fusions');
   assert.notEqual(ygoRival.id, 'precon-ygo-yugi');
 
   assert.equal(BOT_DIFFICULTY_META.easy.paceMs > BOT_DIFFICULTY_META.hard.paceMs, true);
@@ -138,9 +140,9 @@ test('MTG Hard bot blocks cleanly with favorable blocker while respecting Flying
     source: 'api',
   };
 
-  state = resolveSummonRule(state, game, 'p1', attacker).next;
-  state = resolveSummonRule(state, game, 'p2', groundBear).next;
-  state = resolveSummonRule(state, game, 'p2', angelBlocker).next;
+  state = resolveSummonRule(state, game, 'p1', attacker, { isSpecialSummon: true }).next;
+  state = resolveSummonRule(state, game, 'p2', groundBear, { isSpecialSummon: true }).next;
+  state = resolveSummonRule(state, game, 'p2', angelBlocker, { isSpecialSummon: true }).next;
   state = { ...state, turnNumber: 2 }; // clear summoning sickness
 
   const atkRes = resolveAttackRule(state, game, 'p1', 0);
@@ -183,4 +185,87 @@ test('Pokémon bot plays Basic, attaches Energy, and attacks across turns', () =
   }
   assert.equal(sawSummonOrEnergy, true);
   assert.equal(sawEnd, true);
+});
+
+test('MTG bot enforces Mana Costs, plays Land first, and multi-attacks when 2+ creatures are ready', () => {
+  const game = getGameById('mtg');
+  const mountain = { id: 'm1', name: 'Mountain', type: 'Basic Land — Mountain', stats: { typeLine: 'Basic Land — Mountain' }, source: 'api' };
+  const dragon = { id: 'drg', name: 'Shivan Dragon', type: 'Creature — Dragon', stats: { power: '5', toughness: '5', manaCost: '{4}{R}{R}', typeLine: 'Creature — Dragon' }, effect: 'Flying', source: 'api' };
+  const guide = { id: 'gg', name: 'Goblin Guide', type: 'Creature — Goblin', stats: { power: '2', toughness: '2', manaCost: '{R}', typeLine: 'Creature — Goblin' }, effect: 'Haste', source: 'api' };
+
+  let state = { ...createInitialState('mtg', 'standard'), turn: 'p2', turnNumber: 2 };
+  let bot = {
+    deckId: 'test-mtg',
+    deckName: 'Test Red',
+    difficulty: 'hard',
+    hand: [dragon, guide, mountain],
+    pile: [],
+    extraDeck: [],
+    commander: null,
+    drewThisTurn: true,
+    playsThisTurn: 0,
+    energyAttachedThisTurn: false,
+    attackedIds: [],
+    lastTurnNumber: 2,
+  };
+
+  // Step 1: Must play Land first (cannot cast 6-mana Dragon or 1-mana Guide on 0 lands!)
+  const step1 = decideNextBotStep(state, bot, game, 'p2', () => 0.5);
+  assert.equal(step1.type, 'summon');
+  assert.equal(bot.hand[step1.handIndex].name, 'Mountain');
+  state = resolveSummonRule(state, game, 'p2', mountain).next;
+  bot = { ...bot, hand: bot.hand.filter((_, i) => i !== step1.handIndex), playsThisTurn: 1 };
+
+  // Step 2: Now with 1 Mountain, can cast Goblin Guide ({R}), NEVER 6-mana Shivan Dragon!
+  const step2 = decideNextBotStep(state, bot, game, 'p2', () => 0.5);
+  assert.equal(step2.type, 'summon');
+  assert.equal(bot.hand[step2.handIndex].name, 'Goblin Guide');
+  state = resolveSummonRule(state, game, 'p2', guide).next;
+  bot = { ...bot, hand: bot.hand.filter((_, i) => i !== step2.handIndex), playsThisTurn: 2 };
+
+  // Step 3: With 2 ready creatures on board, bot triggers multi-attack!
+  const bear = { id: 'b2', name: 'Goblin Piker', type: 'Creature — Goblin', stats: { power: '2', toughness: '1', manaCost: '{1}{R}', typeLine: 'Creature — Goblin' }, effect: 'Haste', source: 'api' };
+  state = resolveSummonRule(state, game, 'p2', bear, { isSpecialSummon: true }).next;
+  const step3 = decideNextBotStep(state, bot, game, 'p2', () => 0.5);
+  assert.equal(step3.type, 'attack');
+  assert.equal(step3.attackerIds?.length, 2);
+});
+
+test('Yu-Gi-Oh! bot session populates Extra Deck separately and Homebrew bot respects Energy & Taunt', () => {
+  const ygoBot = createBotSession('yugioh', 'precon-ygo-yugi', 'standard', 'hard', () => 0.25);
+  assert.equal(ygoBot.hand.length, 5);
+  assert.ok(ygoBot.extraDeck.length > 0, 'YGO bot session should carry Extra Deck Fusions');
+
+  const hbGame = getGameById('custom-template');
+  let hb = { ...createInitialState('custom-template', 'standard'), turn: 'p2', turnNumber: 2, manaPool: { p1: 3, p2: 2 } };
+  const bastion = { id: 'ib', name: 'Iron Bastion', type: 'Unit', stats: { power: 20, shield: 45, cost: 3 }, effect: 'Taunt: Enemies must attack Iron Bastion before targeting other units or your Core.', source: 'custom' };
+  const striker = { id: 'ps', name: 'Pulse Striker', type: 'Unit', stats: { power: 25, shield: 15, cost: 2 }, effect: 'Rush: Strikes immediately.', source: 'custom' };
+  const colossus = { id: 'oc', name: 'Obsidian Colossus', type: 'Unit', stats: { power: 55, shield: 40, cost: 6 }, effect: 'Overwhelm', source: 'custom' };
+  hb = resolveSummonRule(hb, hbGame, 'p1', bastion, { isSpecialSummon: true }).next;
+
+  let hbBot = {
+    deckId: 'test-hb',
+    deckName: 'Test HB',
+    difficulty: 'hard',
+    hand: [colossus, striker],
+    pile: [],
+    extraDeck: [],
+    commander: null,
+    drewThisTurn: true,
+    playsThisTurn: 0,
+    energyAttachedThisTurn: false,
+    attackedIds: [],
+    lastTurnNumber: 2,
+  };
+  // With only 2 Energy, bot MUST play Pulse Striker (cost 2) and NOT Obsidian Colossus (cost 6)!
+  const s1 = decideNextBotStep(hb, hbBot, hbGame, 'p2', () => 0.5);
+  assert.equal(s1.type, 'summon');
+  assert.equal(hbBot.hand[s1.handIndex].name, 'Pulse Striker');
+  hb = resolveSummonRule(hb, hbGame, 'p2', striker).next;
+  hbBot = { ...hbBot, hand: hbBot.hand.filter((_, i) => i !== s1.handIndex), playsThisTurn: 1 };
+
+  // Pulse Striker has Rush -> attacks immediately, and MUST target Iron Bastion (Taunt)!
+  const s2 = decideNextBotStep(hb, hbBot, hbGame, 'p2', () => 0.5);
+  assert.equal(s2.type, 'attack');
+  assert.equal(s2.targetInstanceId, hb.field.p1[0].instanceId);
 });

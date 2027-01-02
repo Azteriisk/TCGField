@@ -4516,9 +4516,92 @@ dialog.tcg-dialog::backdrop {
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.72);
 }
 
-.tribute-picker-sheet {
+.tribute-picker-sheet,
+.target-picker-sheet {
   z-index: 64;
-  max-inline-size: min(92vw, 520px);
+  max-inline-size: min(92vw, 540px);
+  overscroll-behavior: contain;
+}
+
+.void-multi-attack-trigger {
+  left: 50%;
+  transform: translateX(-50%);
+  border-color: rgba(255, 84, 34, 0.72);
+  background: rgba(54, 16, 10, 0.9);
+  color: #fed7aa;
+  box-shadow: 0 0 20px rgba(255, 84, 34, 0.35);
+}
+
+.void-multi-attack-trigger:hover {
+  border-color: #ff5422;
+  background: rgba(88, 22, 12, 0.96);
+}
+
+.multi-block-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.extra-deck-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-block-size: 46vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.extra-deck-card-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(168, 85, 247, 0.34);
+  background: rgba(20, 14, 28, 0.92);
+}
+
+.extra-deck-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-inline-size: 0;
+}
+
+.extra-deck-card-meta strong {
+  font-size: 0.82rem;
+  color: #f5f2ea;
+}
+
+.extra-deck-card-meta span {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: #d8b4fe;
+}
+
+.extra-deck-card-meta small {
+  font-size: 0.7rem;
+  line-height: 1.3;
+  color: rgba(245, 242, 234, 0.68);
+}
+
+.tribute-pick-btn.tone-danger {
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+.tribute-pick-btn.tone-buff {
+  border-color: rgba(47, 194, 123, 0.45);
+}
+
+.tribute-pick-btn.tone-danger .tribute-pick-state {
+  color: #fca5a5;
+}
+
+.tribute-pick-btn.tone-buff .tribute-pick-state {
+  color: #6ee7b7;
 }
 
 .tribute-picker-sub {

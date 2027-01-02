@@ -202,6 +202,31 @@ export function getOpeningHandSize(gameId: string): number {
   return 5;
 }
 
+export function isExtraDeckEntry(
+  gameId: string,
+  entry: Pick<VirtualDeckEntry, 'type' | 'section'>,
+): boolean {
+  if (entry.section === 'extra') return true;
+  if (gameId === 'yugioh' && entry.type) {
+    return /\b(fusion|synchro|xyz|link)\b/i.test(entry.type);
+  }
+  return false;
+}
+
+export function getMainDeckCount(deck: VirtualDeck): number {
+  return deck.entries.reduce(
+    (s, e) => (isExtraDeckEntry(deck.gameId, e) || e.section === 'side' ? s : s + Math.max(0, e.count)),
+    0,
+  );
+}
+
+export function getExtraDeckCount(deck: VirtualDeck): number {
+  return deck.entries.reduce(
+    (s, e) => (isExtraDeckEntry(deck.gameId, e) ? s + Math.max(0, e.count) : s),
+    0,
+  );
+}
+
 export function toVirtualDeckEntry(
   gameId: string,
   card: ActiveCard,
@@ -210,6 +235,10 @@ export function toVirtualDeckEntry(
   const externalCardId = card.id.startsWith(`${gameId}:`)
     ? card.id.slice(gameId.length + 1)
     : card.id;
+  const section: VirtualDeckEntry['section'] =
+    gameId === 'yugioh' && card.type && /\b(fusion|synchro|xyz|link)\b/i.test(card.type)
+      ? 'extra'
+      : 'main';
   return {
     cardId: card.id.startsWith(`${gameId}:`) ? card.id : `${gameId}:${card.id}`,
     externalCardId,
@@ -221,7 +250,7 @@ export function toVirtualDeckEntry(
     effect: card.effect,
     accentColor: card.accentColor,
     count: 1,
-    section: 'main',
+    section,
   };
 }
 
@@ -350,6 +379,7 @@ export function buildShuffledVirtualPile(
 ): ActiveCard[] {
   const pile: ActiveCard[] = [];
   for (const entry of deck.entries) {
+    if (isExtraDeckEntry(deck.gameId, entry) || entry.section === 'side') continue;
     const qty = Math.max(0, entry.count);
     for (let i = 0; i < qty; i++) {
       pile.push(entryToActiveCard(deck, entry, owned));
@@ -361,6 +391,7 @@ export function buildShuffledVirtualPile(
 export interface VirtualDeckOpening {
   hand: ActiveCard[];
   pile: ActiveCard[];
+  extraDeck: ActiveCard[];
   commander: ActiveCard | null;
   recommendedVariant: string | null;
 }
@@ -369,29 +400,39 @@ export interface VirtualDeckOpening {
  * Shuffles a virtual deck using unbiased Fisher-Yates and deals the opening hand.
  * For 100-card MTG Commander decks, separates the Commander (first Legendary
  * Creature/Planeswalker) into the Command Zone and shuffles the remaining 99.
+ * For Yu-Gi-Oh! decks, separates Extra Deck monsters (Fusion/Synchro/Xyz/Link)
+ * into `extraDeck` so they are never drawn into the Main Deck hand.
  */
 export function dealVirtualDeckOpening(
   deck: VirtualDeck,
   owned: OwnedLookup,
   rng: () => number = secureRandomFloat,
 ): VirtualDeckOpening {
-  const total = deck.entries.reduce((s, e) => s + Math.max(0, e.count), 0);
+  const mainTotal = getMainDeckCount(deck);
   const firstEntry = deck.entries[0];
   const isMtgCommander =
     deck.gameId === 'mtg' &&
-    total === 100 &&
+    mainTotal === 100 &&
     Boolean(firstEntry && firstEntry.count === 1 && /legendary\s+(creature|planeswalker)/i.test(firstEntry.type ?? ''));
 
   let commander: ActiveCard | null = null;
   const rawPile: ActiveCard[] = [];
+  const extraDeck: ActiveCard[] = [];
 
   for (let idx = 0; idx < deck.entries.length; idx++) {
     const entry = deck.entries[idx];
+    if (entry.section === 'side') continue;
+    const qty = Math.max(0, entry.count);
+    if (isExtraDeckEntry(deck.gameId, entry)) {
+      for (let i = 0; i < qty; i++) {
+        extraDeck.push(entryToActiveCard(deck, entry, owned));
+      }
+      continue;
+    }
     if (isMtgCommander && idx === 0) {
       commander = entryToActiveCard(deck, entry, owned);
       continue;
     }
-    const qty = Math.max(0, entry.count);
     for (let i = 0; i < qty; i++) {
       rawPile.push(entryToActiveCard(deck, entry, owned));
     }
@@ -402,14 +443,15 @@ export function dealVirtualDeckOpening(
 
   let recommendedVariant: string | null = null;
   if (deck.gameId === 'mtg') {
-    recommendedVariant = total === 100 ? 'commander' : 'standard';
+    recommendedVariant = mainTotal === 100 ? 'commander' : 'standard';
   } else if (deck.gameId === 'yugioh') {
-    recommendedVariant = total >= 40 ? 'standard' : 'speed-duel';
+    recommendedVariant = mainTotal >= 40 ? 'standard' : 'speed-duel';
   }
 
   return {
     hand: shuffled.slice(0, opening),
     pile: shuffled.slice(opening),
+    extraDeck,
     commander,
     recommendedVariant,
   };
